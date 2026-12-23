@@ -15,7 +15,6 @@ use aws_lc_rs::{hkdf, hmac};
 use songbird_surreal::Value;
 use songbird_types::AccountId;
 
-use crate::db::DbError;
 use crate::{Registry, RegistryError, bytes, id16, int, rows, var};
 
 /// Most blocks an account may hold (the server's rows; a client's list may be longer only in
@@ -48,16 +47,14 @@ impl Registry {
     /// Returns whether the block is new.
     ///
     /// # Errors
-    /// [`RegistryError::Full`] at the limit; a transaction conflict as a database error (retry).
+    /// [`RegistryError::Full`] at the limit, or [`RegistryError::Busy`] after sustained contention.
     pub async fn add_block(
         &self,
         owner: &[u8; 16],
         pair: &[u8; 16],
     ) -> Result<bool, RegistryError> {
-        let r = self
-            .db
-            .query(
-                "BEGIN TRANSACTION;
+        self.retry(
+            "BEGIN TRANSACTION;
                  LET $new = !record::exists(block:[$p]);
                  IF $new {
                    LET $n = (SELECT VALUE n FROM ONLY blockctr:[$o]) ?? 0;
@@ -67,18 +64,17 @@ impl Registry {
                  };
                  RETURN $new;
                  COMMIT TRANSACTION;",
+            || {
                 vec![
                     var("p", bytes(pair)),
                     var("o", bytes(owner)),
                     var("max", int(MAX_BLOCKS)),
-                ],
-            )
-            .await;
-        match r {
-            Ok(v) => Ok(v.iter().rev().any(|x| matches!(x, Value::Bool(true)))),
-            Err(DbError::Statement(k)) if k == "Thrown:full" => Err(RegistryError::Full),
-            Err(e) => Err(e.into()),
-        }
+                ]
+            },
+            |kind| (kind == "Thrown:full").then_some(RegistryError::Full),
+            |v| Ok(v.iter().rev().any(|x| matches!(x, Value::Bool(true)))),
+        )
+        .await
     }
 
     /// Removes a block (idempotent).
@@ -90,18 +86,18 @@ impl Registry {
         owner: &[u8; 16],
         pair: &[u8; 16],
     ) -> Result<(), RegistryError> {
-        self.db
-            .query(
-                "BEGIN TRANSACTION;
+        self.retry(
+            "BEGIN TRANSACTION;
                  IF record::exists(block:[$p]) {
                    DELETE block:[$p] RETURN NONE;
                    UPSERT blockctr:[$o] SET n = math::max([(n ?? 1) - 1, 0]) RETURN NONE;
                  };
                  COMMIT TRANSACTION;",
-                vec![var("p", bytes(pair)), var("o", bytes(owner))],
-            )
-            .await?;
-        Ok(())
+            || vec![var("p", bytes(pair)), var("o", bytes(owner))],
+            |_| None,
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// Whether the pair is blocked.
@@ -170,28 +166,23 @@ impl Registry {
         account: &AccountId,
         off: bool,
     ) -> Result<(), RegistryError> {
-        // Accepting requests again is refused while a parent's policy refuses them.
-        let r = self
-            .db
-            .query(
-                "BEGIN TRANSACTION;
+        // Parental policy checks run again inside each attempt.
+        self.retry(
+            "BEGIN TRANSACTION;
                  IF !$off AND (account:[$a].sv_requests ?? false) { THROW 'songbird:supervised' };
                  UPDATE account:[$a] SET requests_off = $off WHERE deleting = false RETURN NONE;
                  UPDATE directory:v SET version += 1 RETURN NONE;
                  COMMIT TRANSACTION;",
+            || {
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("off", Value::Bool(off)),
-                ],
-            )
-            .await;
-        match r {
-            Ok(_) => Ok(()),
-            Err(DbError::Statement(k)) if k == "Thrown:supervised" => {
-                Err(RegistryError::Supervised)
-            }
-            Err(e) => Err(e.into()),
-        }
+                ]
+            },
+            |kind| (kind == "Thrown:supervised").then_some(RegistryError::Supervised),
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// Whether an account refuses message requests.

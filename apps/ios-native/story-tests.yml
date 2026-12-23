@@ -1,0 +1,26 @@
+# Optional simulator tests. Generate with xcodegen --spec story-tests.yml.
+# Use a disposable signed-in account with Stories enabled and one eligible
+# direct chat in a list named Team. These tests never post or edit the list.
+include:
+  - project.yml
+name: Songbird
+targets:
+  StoryTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [tests/StoryAudienceTests.swift, tests/ToolbarTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.storytests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Songbird
+    dependencies:
+      - target: Songbird
+schemes:
+  StoryTests:
+    build:
+      targets:
+        Songbird: all
+        StoryTests: [test]
+    test:
+      targets: [StoryTests]

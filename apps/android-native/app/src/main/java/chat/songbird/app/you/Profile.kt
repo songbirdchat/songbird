@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +51,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import chat.songbird.core.Audience
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.copyText
 import chat.songbird.app.media.ProfilePhotoPicker
@@ -93,9 +95,7 @@ fun ProfilePage() {
     var name by rememberSaveable { mutableStateOf(profile.name) }
     var about by rememberSaveable { mutableStateOf(profile.about) }
     var username by rememberSaveable { mutableStateOf(profile.username ?: "") }
-    var link by remember { mutableStateOf<String?>(null) }
     var settingStatus by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
     var claiming by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -116,13 +116,6 @@ fun ProfilePage() {
         AppModel.run { it.setProfile(n, a) }
     }
 
-    suspend fun loadLink() {
-        if (AppModel.profile.username == null) return
-        val kept = AppModel.ask { it.usernameLink() }
-        link = kept ?: AppModel.ask { it.makeUsernameLink() }
-    }
-
-    LaunchedEffect(Unit) { loadLink() }
     // Name and about save once typing pauses (each save uploads the encrypted profile).
     LaunchedEffect(name, about) {
         delay(900)
@@ -182,7 +175,6 @@ fun ProfilePage() {
                             scope.launch {
                                 if (AppModel.run { it.claimUsername(u) }) {
                                     toast("Your username is now @$u")
-                                    link = AppModel.ask { it.usernameLink() }
                                 }
                                 claiming = false
                             }
@@ -194,41 +186,115 @@ fun ProfilePage() {
             }
         }
 
-        val l = link
-        if (l != null) {
-            Box(Modifier.padding(top = 16.dp)) {
-                SBCard {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        QRCode(l, 96.dp, Modifier.semantics { contentDescription = "Your username QR code" })
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Your username link", style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg)
-                            Text(l.removePrefix("https://"), style = sbStyle(SBText.Small), color = t.mutedFg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SBButton("Copy link", { copyText(l, "Link copied") }, Modifier.weight(1f), kind = ButtonKind.Secondary, size = ButtonSize.Small, icon = Icon.Copy)
-                        SBButton("Reset", { confirmReset = true }, Modifier.weight(1f), kind = ButtonKind.Secondary, size = ButtonSize.Small, icon = Icon.Refresh)
-                    }
-                }
-            }
-            Footnote("Anyone with your link or QR code can start a chat with you. Reset it if it gets around.")
-        }
+        if (profile.username != null && !claiming) UsernameLinkCard(large = false)
 
         ProfileLinks()
     }
 
     if (settingStatus) StatusSheet { settingStatus = false }
-    if (confirmReset) {
+}
+
+/** Opens the code without entering the profile editor. */
+@Composable
+fun MyQRCodePage() {
+    SettingsScaffold("My QR code") {
+        if (AppModel.profile.username == null) {
+            Footnote("Set a username to share your QR code.")
+            SBGroup {
+                item {
+                    SBRow("Set username", icon = Icon.AtSign, end = RowEnd.Chevron, onClick = { SettingsIndex.push(SettingsPage.Profile) })
+                }
+            }
+        } else {
+            UsernameLinkCard(large = true)
+        }
+    }
+}
+
+/** Keep link material in the current composition only. A read never replaces a link. */
+@Composable
+internal fun UsernameLinkCard(large: Boolean) {
+    key(AppModel.me?.toList(), AppModel.profile.username, AppModel.core) {
+        UsernameLinkContent(large)
+    }
+}
+
+private data class SavedLink(val value: String?)
+
+@Composable
+private fun UsernameLinkContent(large: Boolean) {
+    val t = sb
+    val scope = rememberCoroutineScope()
+    var saved by remember { mutableStateOf<SavedLink?>(null) }
+    var busy by remember { mutableStateOf(true) }
+    var confirm by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(0) }
+    LaunchedEffect(retry) {
+        busy = true
+        saved = AppModel.ask { SavedLink(it.usernameLink()) }
+        busy = false
+    }
+    val link = saved?.value
+    Box(Modifier.padding(top = 16.dp)) {
+        SBCard {
+            when {
+                busy -> Text("Loading username link…", style = sbStyle(SBText.Body), color = t.fg)
+                saved == null -> {
+                    Text("Couldn't load your link.", style = sbStyle(SBText.Body), color = t.fg)
+                    SBButton("Try again", { retry++ }, kind = ButtonKind.Secondary, size = ButtonSize.Medium)
+                }
+                link == null -> {
+                    Text("No link saved on this device.", style = sbStyle(SBText.Body), color = t.fg)
+                    SBButton("Make a link", { confirm = true }, kind = ButtonKind.Secondary, size = ButtonSize.Medium)
+                }
+                else -> {
+                    if (large) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            QRCode(link, modifier = Modifier.semantics { contentDescription = "Your username QR code" })
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Enlarge your QR code") {
+                                SettingsIndex.push(SettingsPage.MyQRCode)
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            QRCode(link, 96.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Your username link", style = sbStyle(SBText.Body, FontWeight.SemiBold), color = t.fg)
+                                Text("Tap to enlarge", style = sbStyle(SBText.Small), color = t.mutedFg)
+                            }
+                        }
+                    }
+                    Text(link.removePrefix("https://"), style = sbStyle(SBText.Small), color = t.mutedFg, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+                    SBButton("Copy link", { copyText(link, "Link copied") }, kind = ButtonKind.Secondary, size = ButtonSize.Medium)
+                    SBButton("Reset link", { confirm = true }, kind = ButtonKind.Ghost, size = ButtonSize.Medium)
+                }
+            }
+        }
+    }
+    Footnote("Anyone with your link or QR code can start a chat with you.")
+    if (confirm) {
         ConfirmDialog(
-            "Reset your username link?", "Your old link and QR code will stop working.", "Reset",
+            if (link == null) "Make a username link?" else "Reset your username link?",
+            "Any previous username link and QR code will stop working, including on other devices.",
+            if (link == null) "Make a link" else "Reset",
             onConfirm = {
-                scope.launch {
-                    val made = AppModel.ask { it.makeUsernameLink() } ?: return@launch
-                    link = made
-                    toast("New link made. The old one no longer works.")
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val made = AppModel.ask { it.makeUsernameLink() } ?: return@launch
+                            saved = SavedLink(made)
+                            toast("Your new link is ready.")
+                        } finally {
+                            busy = false
+                        }
+                    }
                 }
             },
-            onDismiss = { confirmReset = false },
+            onDismiss = { confirm = false },
         )
     }
 }

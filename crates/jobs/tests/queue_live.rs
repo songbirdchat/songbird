@@ -280,3 +280,148 @@ async fn the_relay_empties_the_outbox_and_the_consumer_runs_every_job() {
     assert_eq!(q.depth(Stream::Deletion).await.unwrap(), 0);
     assert_eq!(q.dead_letters().await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn stale_completions_cannot_remove_or_reschedule_a_reclaimed_job() {
+    let Some(url) = url() else { return };
+    let _g = SERIAL.lock().await;
+    wipe(&url).await;
+    let immediate = |cfg: &mut QueueConfig| cfg.visibility = Duration::ZERO;
+    let a = queue(&url, "replica-a", immediate).await;
+    let b = queue(&url, "replica-b", immediate).await;
+
+    let jobs = [
+        push(7),
+        Job::new(Work::Ring {
+            device: DeviceId::from_bytes([6; 16]),
+            until_ms: 100,
+        })
+        .unwrap(),
+        Job::new(Work::DeleteObject {
+            object: songbird_jobs::ObjectKey([8; 32]),
+        })
+        .unwrap(),
+        Job::new(Work::DeleteAccount {
+            account: AccountId::from_bytes([3; 16]),
+        })
+        .unwrap(),
+    ];
+    a.enqueue(&jobs).await.unwrap();
+    for job in jobs {
+        let stream = job.work.stream();
+        let original = a.read(stream, 1).await.unwrap().pop().unwrap();
+        let taken = b.reclaim(stream, 1).await.unwrap().pop().unwrap();
+        assert_eq!(taken.job, job);
+        a.finish(&original, Outcome::Done).await.unwrap();
+        assert_eq!(a.depth(stream).await.unwrap(), 1);
+        // Ownership returns to A. Its old future is still stale, even on the same connection.
+        let current = a.reclaim(stream, 1).await.unwrap().pop().unwrap();
+        a.finish(&original, Outcome::Dead).await.unwrap();
+        b.finish(&taken, Outcome::Retry(Some(Duration::ZERO)))
+            .await
+            .unwrap();
+        assert_eq!(a.dead_letters().await.unwrap(), 0);
+        assert_eq!(a.promote(stream).await.unwrap(), 0);
+        a.finish(&current, Outcome::Done).await.unwrap();
+        // A lost response must also be safe to repeat after removal.
+        a.finish(&current, Outcome::Retry(None)).await.unwrap();
+        b.finish(&taken, Outcome::Dead).await.unwrap();
+        assert_eq!(a.depth(stream).await.unwrap(), 0);
+        assert_eq!(a.dead_letters().await.unwrap(), 0);
+    }
+    assert_eq!(a.stats().done.load(Ordering::Relaxed), 4);
+    for q in [&a, &b] {
+        assert_eq!(q.stats().dead.load(Ordering::Relaxed), 0);
+        assert_eq!(q.stats().retried.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_reclaimers_dead_letter_each_poison_job_once() {
+    let Some(url) = url() else { return };
+    let _g = SERIAL.lock().await;
+    wipe(&url).await;
+    let limit = |cfg: &mut QueueConfig| {
+        cfg.visibility = Duration::ZERO;
+        cfg.max_deliveries = 1;
+    };
+    let a = queue(&url, "one", limit).await;
+    let b = queue(&url, "two", limit).await;
+    let jobs = (1..=32).map(push).collect::<Vec<_>>();
+    a.enqueue(&jobs).await.unwrap();
+    assert_eq!(a.read(Stream::Push, 32).await.unwrap().len(), 32);
+    let (left, right) = tokio::join!(a.reclaim(Stream::Push, 32), b.reclaim(Stream::Push, 32));
+    assert!(left.unwrap().is_empty() && right.unwrap().is_empty());
+    assert_eq!(a.dead_letters().await.unwrap(), 32);
+    assert_eq!(a.depth(Stream::Push).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_saturated_worker_leaves_ready_jobs_for_a_second_replica() {
+    let Some(url) = url() else { return };
+    let _g = SERIAL.lock().await;
+    wipe(&url).await;
+    let a = Arc::new(queue(&url, "worker-a", |_| {}).await);
+    let b = Arc::new(queue(&url, "worker-b", |_| {}).await);
+    let jobs = (1..=16)
+        .map(|i| {
+            Job::new(Work::DeleteAccount {
+                account: AccountId::from_bytes([i; 16]),
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    a.enqueue(&jobs).await.unwrap();
+
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let slow = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::clone(&slow);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::clone(&started);
+    let first = tokio::spawn(consume(
+        Arc::clone(&a),
+        Stream::Deletion,
+        ConsumeConfig {
+            concurrency: 1,
+            ..ConsumeConfig::default()
+        },
+        move |_| {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                Outcome::Done
+            }
+        },
+        stop.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    let second = tokio::spawn(consume(
+        Arc::clone(&b),
+        Stream::Deletion,
+        ConsumeConfig::default(),
+        |_| async { Outcome::Done },
+        stop,
+    ));
+    let drained = tokio::time::timeout(Duration::from_secs(3), async {
+        while b.stats().done.load(Ordering::Relaxed) < 15 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        drained.is_ok(),
+        "an idle replica could not take the other 15 jobs"
+    );
+    assert_eq!(a.depth(Stream::Deletion).await.unwrap(), 1);
+    stop_tx.send(true).unwrap();
+    slow.notify_one();
+    first.await.unwrap();
+    second.await.unwrap();
+    assert_eq!(a.stats().done.load(Ordering::Relaxed), 1);
+    assert_eq!(b.stats().done.load(Ordering::Relaxed), 15);
+    assert_eq!(a.depth(Stream::Deletion).await.unwrap(), 0);
+}

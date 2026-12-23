@@ -91,9 +91,6 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
 
-/** The timer choices: off, 1 hour, 8 hours, a day, a week, 4 weeks, 90 days. */
-private val convTimerChoices: List<UInt> = listOf(0u, 3600u, 8u * 3600u, 86_400u, 7u * 86_400u, 28u * 86_400u, 90u * 86_400u)
-
 /** The line under a contact's name: "online", "busy", "last seen today at 14:02". */
 private fun presenceLine(p: ContactPresence): String = when (p.state) {
     PresenceState.ONLINE -> "online"
@@ -115,6 +112,7 @@ private fun presenceLine(p: ContactPresence): String = when (p.state) {
 fun ConversationScreen(chatId: ByteArray) {
     val t = sb
     val state = remember(Id.of(chatId)) { ConversationState(chatId) }
+    var opening by remember(state) { mutableStateOf(true) }
     val chat = AppModel.chat(chatId)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -130,6 +128,7 @@ fun ConversationScreen(chatId: ByteArray) {
     val all = state.messages(live)
 
     var deleting by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
+    var revision by remember(Id.of(chatId)) { mutableStateOf<MediaRevision?>(null) }
     var privateReply by remember { mutableStateOf<MessageEntry?>(null) }
     var forwarding by remember { mutableStateOf<List<MessageEntry>>(emptyList()) }
     var info by remember { mutableStateOf<MessageEntry?>(null) }
@@ -142,8 +141,19 @@ fun ConversationScreen(chatId: ByteArray) {
     val shake = remember { Animatable(0f) }
 
     /** A person or a group, not a request or a blocked contact: it can be called. */
-    val callable = chat != null && (chat.kind == ChatKind.DIRECT || chat.kind == ChatKind.GROUP) && !chat.request && !chat.blocked
+    val callable = chat != null && (chat.kind == ChatKind.DIRECT || chat.kind == ChatKind.GROUP) && !chat.request && !chat.blocked && !chat.leftGroup
     fun call(video: Boolean) { chat?.let { CallCenter.call(it, video) } }
+
+    // Only the core's confirmed membership state changes the composer. Loading a
+    // roster or losing the connection must leave the current draft alone.
+    LaunchedEffect(chat?.leftGroup) {
+        if (chat?.leftGroup == true) {
+            state.replyTo = null
+            state.editing = null
+            revision = null
+            reacting = null
+        }
+    }
 
     /** Asked once per device, then sent straight away. */
     fun sendNudge() {
@@ -193,6 +203,9 @@ fun ConversationScreen(chatId: ByteArray) {
                     state.refreshDetails(group)
                 }
             }
+            is MessageAction.ReviseMedia -> if (messages.size == 1 && m.chat.contentEquals(chatId) && m.mayRevise(action.copyImage)) {
+                revision = MediaRevision(m, action.copyImage)
+            }
             MessageAction.Edit -> { state.editing = m; state.replyTo = null }
             MessageAction.Info -> info = m
             MessageAction.Select -> { state.selecting = true; state.selected = messages.map { MessageItem.keyOf(it) }.toSet() }
@@ -234,7 +247,6 @@ fun ConversationScreen(chatId: ByteArray) {
 
     LaunchedEffect(Id.of(chatId)) {
         runCatching { AppModel.core?.openChat(chatId, 80u) }
-        runCatching { AppModel.core?.markRead(chatId) }
         state.refreshDetails(group)
         // Opened from its info's Search, or at a message (Starred messages).
         if (Nav.takeSearch(chatId)) state.searching = true
@@ -243,6 +255,7 @@ fun ConversationScreen(chatId: ByteArray) {
             delay(350)
             state.reveal(target)
         }
+        opening = false
     }
     DisposableEffect(Id.of(chatId)) {
         onDispose {
@@ -255,12 +268,11 @@ fun ConversationScreen(chatId: ByteArray) {
         if (chat?.kind == ChatKind.DIRECT || chat == null) verified = runCatching { AppModel.core?.safetyNumber(chatId)?.verified }.getOrNull() ?: false
     }
     if (group) {
-        LaunchedEffect(Id.of(chatId), AppModel.chatDetailsRevision, AppModel.ready) {
-            if (AppModel.ready) state.refreshDetails(true)
+        LaunchedEffect(Id.of(chatId), AppModel.chatDetailsRevision, AppModel.ready, chat?.leftGroup) {
+            if (AppModel.ready && chat?.leftGroup != true) state.refreshDetails(true)
         }
     }
     LaunchedEffect(live.lastOrNull()?.let { MessageItem.keyOf(it) }) {
-        if (AppModel.inFront) runCatching { AppModel.core?.markRead(chatId) }
         state.refreshDetails(group)
     }
     // An incoming nudge shakes the chat; with reduced motion the buzz carries it alone.
@@ -302,6 +314,7 @@ fun ConversationScreen(chatId: ByteArray) {
                 // so the list is first laid out with its rows, at its end.
                 if (conv.chat?.contentEquals(chatId) == true) MessageList(
                     state = state,
+                    opening = opening,
                     messages = all,
                     security = if (conv.chat?.contentEquals(chatId) == true) conv.security else emptyList(),
                     changes = state.changes,
@@ -320,8 +333,8 @@ fun ConversationScreen(chatId: ByteArray) {
         // The dialog dismisses before invoking its choice. Capture the selection it describes.
         val pendingDelete = deleting
         if (pendingDelete.isNotEmpty()) {
-            val everyone = pendingDelete.all { it.mine && !it.isDeletedBody && convAgeMs(it.sentMs) < 2uL * 86_400_000uL } ||
-                (group && state.details?.mayModerate == true && pendingDelete.size == 1)
+            val everyone = chat?.leftGroup != true && (pendingDelete.all { it.mine && !it.isDeletedBody && convAgeMs(it.sentMs) < 2uL * 86_400_000uL } ||
+                (group && state.details?.mayModerate == true && pendingDelete.size == 1))
             ConvChoiceDialog(
                 if (pendingDelete.size == 1) "Delete message?" else "Delete ${pendingDelete.size} messages?",
                 null,
@@ -330,6 +343,13 @@ fun ConversationScreen(chatId: ByteArray) {
                     ConvChoice("Delete for me") { delete(pendingDelete, false) },
                 ),
             ) { deleting = emptyList() }
+        }
+        revision?.let { draft ->
+            MediaRevisionSheet(draft, close = { revision = null }) { updated ->
+                state.older = state.older.map {
+                    if (it.id.contentEquals(updated.id) && it.author.contentEquals(updated.author)) updated else it
+                }
+            }
         }
         privateReply?.let { m ->
             var words by remember(m) { mutableStateOf("") }
@@ -485,6 +505,7 @@ private fun Header(
 
 @Composable
 private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationState): String {
+    if (chat?.leftGroup == true) return "Read only"
     if (AppModel.isTyping(chatId)) return if (chat?.isGroup == true) AppModel.typingLine(chatId) else "typing…"
     chat ?: return ""
     if (chat.blocked) return "Blocked"
@@ -506,14 +527,14 @@ private fun subtitle(chatId: ByteArray, chat: ChatEntry?, state: ConversationSta
             ?.takeIf { it.status.isNotEmpty() && !expired && (deadline == 0uL || deadline > Times.nowMs) }
             ?.let { (it.statusEmoji + " " + it.status).trim() }
             ?: AppModel.contactPresence[Id.of(chatId)]?.let { presenceLine(it) }
-            ?: if (chat.timerSecs > 0u) "Disappearing messages: ${Times.timer(chat.timerSecs.toULong())}" else "Tap here for contact info"
+            ?: if (chat.timerSecs > 0u) "Disappearing messages: ${Times.timer(chat.timerSecs.toULong())}" else "Contact info"
         ChatKind.CHANNEL -> {
             val n = state.details?.members?.size ?: 0
             if (n == 1) "Channel · 1 follower" else "Channel · $n followers"
         }
         ChatKind.GROUP, ChatKind.ANNOUNCEMENT -> {
             val members = state.details?.members
-            if (members.isNullOrEmpty()) return "Tap here for group info"
+            if (members.isNullOrEmpty()) return "Group info"
             val online = members.count { !it.me && AppModel.contactPresence[Id.of(it.account)]?.state == PresenceState.ONLINE }
             val people = if (members.size == 1) "1 person" else "${members.size} people"
             if (online == 0) people else "$people · $online online"
@@ -552,10 +573,10 @@ private fun HeaderMenu(
     var timers by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf<Asking?>(null) }
     val scope = rememberCoroutineScope()
-    if (timers) {
+    if (timers && !chat.leftGroup) {
         HeaderItem("Back", Icon.ArrowLeft) { timers = false }
         HorizontalDivider(color = t.border, thickness = 0.5.dp)
-        for (secs in convTimerChoices) {
+        for (secs in Times.timerChoices) {
             HeaderItem(Times.timer(secs.toULong()), null, checked = chat.timerSecs == secs) {
                 close()
                 AppModel.launch { it.setTimer(chat.id, secs) }
@@ -574,7 +595,7 @@ private fun HeaderMenu(
         HeaderItem("Mute for 1 week", Icon.BellOff) { close(); ChatActions.setMuted(chat, 7uL * 86_400uL); toast("Muted for 1 week") }
         HeaderItem("Mute always", Icon.BellOff) { close(); ChatActions.setMuted(chat, ULong.MAX_VALUE); toast("Muted until you unmute") }
     }
-    HeaderItem("Disappearing messages", Icon.Timer) { timers = true }
+    if (!chat.leftGroup) HeaderItem("Disappearing messages", Icon.Timer) { timers = true }
     if (chat.kind == ChatKind.DIRECT && (AppModel.settings?.nudges ?: true)) HeaderItem("Send a nudge", Icon.Zap) { close(); onNudge() }
     HorizontalDivider(color = t.border, thickness = 0.5.dp)
     HeaderItem("Clear chat", Icon.Trash, danger = true) { asking = Asking.Clear }
@@ -643,6 +664,13 @@ private fun Bottom(
     when {
         state.searching -> Bar { ChatSearchSteps(state) }
         state.selecting -> SelectionBar(state, all, onDelete, onForward)
+        chat?.leftGroup == true -> Bar {
+            Text(
+                "You’re no longer a member of this group.",
+                style = sbStyle(SBText.Small), color = t.mutedFg, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            )
+        }
         chat != null && chat.request -> RequestBar(chat)
         chat != null && chat.blocked -> Bar {
             Text(

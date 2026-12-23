@@ -12,12 +12,75 @@
 //! Secrets are never values in this table: see [`crate::secret::SecretRef`].
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::SecretRef;
 use crate::error::{ConfigError, Violation};
+
+/// Shared API and worker settings for the internal `RustFS` endpoint.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3Settings {
+    /// `host:port` (the mutual-TLS tunnel in deployments).
+    pub addr: String,
+    /// TLS server name (with `tls_ca`).
+    #[serde(default)]
+    pub tls_domain: Option<String>,
+    /// PEM root of the internal CA; TLS is on when set.
+    #[serde(default)]
+    pub tls_ca: Option<PathBuf>,
+    /// Client certificate chain, leaf first, for the internal tunnel.
+    #[serde(default)]
+    pub tls_cert: Option<PathBuf>,
+    /// PEM private key for this service's leaf.
+    #[serde(default)]
+    pub tls_key: Option<SecretRef>,
+    /// Bucket of attachments.
+    pub bucket: String,
+    /// Access key ID.
+    pub access_key: SecretRef,
+    /// Secret access key.
+    pub secret_key: SecretRef,
+}
+
+impl S3Settings {
+    /// Whether all four settings for authenticated tunnel access are present.
+    #[must_use]
+    pub const fn has_mtls(&self) -> bool {
+        self.tls_domain.is_some()
+            && self.tls_ca.is_some()
+            && self.tls_cert.is_some()
+            && self.tls_key.is_some()
+    }
+}
+
+impl Validate for S3Settings {
+    fn validate(&self, v: &mut Validator) {
+        v.check(self.addr.contains(':'), "addr", "must be host:port");
+        v.check(
+            self.tls_ca.is_some() == self.tls_domain.is_some()
+                && self
+                    .tls_domain
+                    .as_deref()
+                    .is_none_or(|d| !d.trim().is_empty()),
+            "tls_domain",
+            "set tls_ca and a nonempty tls_domain together",
+        );
+        v.check(
+            (self.tls_cert.is_none() && self.tls_key.is_none()) || self.has_mtls(),
+            "tls_cert",
+            "tls_cert and tls_key require each other and tls_ca with tls_domain",
+        );
+        v.check(
+            (3..=63).contains(&self.bucket.len()),
+            "bucket",
+            "must be 3 to 63 characters",
+        );
+    }
+}
 
 /// Largest configuration file accepted.
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;

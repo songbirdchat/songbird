@@ -1,0 +1,23 @@
+include:
+  - project.yml
+name: Songbird
+targets:
+  OnboardingTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [tests/OnboardingTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.onboardingtests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Songbird
+    dependencies:
+      - target: Songbird
+schemes:
+  OnboardingTests:
+    build:
+      targets:
+        Songbird: all
+        OnboardingTests: [test]
+    test:
+      targets: [OnboardingTests]

@@ -17,8 +17,20 @@ path = "junit.xml"
 valkey = { max-threads = 1 }
 # End-to-end tests that run their own job consumers (worker, push) share the job streams and their
 # one consumer group: run together, one test's consumer takes another's jobs (faster reads
-# made it frequent). One at a time.
+# made it frequent). The queue and push integration binaries also delete these
+# fixed streams. A mutex in the test binary cannot protect other nextest processes.
 jobs = { max-threads = 1 }
+
+# CLIENT KILL also disconnects other binaries using valkey-hot, including
+# contact policy and block-list tests in the jobs group. Run these three
+# fault injections alone, regardless of parallelism or profile.
+[[profile.default.overrides]]
+filter = """
+    (binary(iggy_cluster) & test(=leases_keep_renewing_after_valkey_drops_every_connection))
+    | (binary(valkey_live) & (test(=publishing_heals_after_valkey_drops_every_connection)
+        | test(=subscriptions_heal_after_the_connection_drops)))
+"""
+threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
 filter = 'binary(valkey_live) | binary(iggy_cluster)'
@@ -29,10 +41,16 @@ filter = 'binary(valkey_live) | binary(iggy_cluster)'
 test-group = 'valkey'
 
 [[profile.default.overrides]]
-filter = 'package(songbird-e2e) & (binary(background_jobs) | binary(identity) | binary(messaging) | binary(media))'
+filter = '''
+    binary(queue_live) | binary(push_live) | binary(outage_live)
+    | (package(songbird-e2e) & (binary(background_jobs) | binary(identity) | binary(messaging) | binary(media)))
+'''
 test-group = 'jobs'
 
 [[profile.ci.overrides]]
-filter = 'package(songbird-e2e) & (binary(background_jobs) | binary(identity) | binary(messaging) | binary(media))'
+filter = '''
+    binary(queue_live) | binary(push_live) | binary(outage_live)
+    | (package(songbird-e2e) & (binary(background_jobs) | binary(identity) | binary(messaging) | binary(media)))
+'''
 test-group = 'jobs'
 

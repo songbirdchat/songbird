@@ -46,6 +46,13 @@ struct Stack {
 }
 
 async fn stack(per_hour: u32, burst: u32) -> Option<Stack> {
+    let mut secret = SECRET;
+    secret[31] = DeviceId::random().unwrap().as_bytes()[0];
+    let database = format!("plans_{}", DeviceId::random().unwrap().to_hex_unredacted());
+    replica(per_hour, burst, database, secret).await
+}
+
+async fn replica(per_hour: u32, burst: u32, database: String, secret: [u8; 32]) -> Option<Stack> {
     let surreal = env("SONGBIRD_TEST_SURREALDB")?;
     let hot = env("SONGBIRD_TEST_VALKEY")?;
     let jobs = env("SONGBIRD_TEST_VALKEY_JOBS")?;
@@ -57,7 +64,7 @@ async fn stack(per_hour: u32, burst: u32) -> Option<Stack> {
         user: std::env::var("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|_| "root".into()),
         pass: std::env::var("SONGBIRD_TEST_SURREALDB_PASS").unwrap(),
         namespace: "test".into(),
-        database: format!("plans_{}", DeviceId::random().unwrap().to_hex_unredacted()),
+        database,
         // The registry defines its whole schema at connect: slow on a loaded CI runner.
         timeout: Duration::from_secs(30),
         max_message_bytes: 16 << 20,
@@ -84,9 +91,6 @@ async fn stack(per_hour: u32, burst: u32) -> Option<Stack> {
         .await
         .unwrap();
     let (_, push_public) = push_token::key_pair(&[0x77; 32]).unwrap();
-    // A secret per test run for the budget records (they live in the shared valkey-hot).
-    let mut secret = SECRET;
-    secret[31] = DeviceId::random().unwrap().as_bytes()[0];
     let redeemer = Redeemer::new(
         TokenSettings {
             secret: SecretRef::Env("SONGBIRD_UNUSED".into()),
@@ -878,4 +882,80 @@ async fn an_inviter_sees_only_which_of_its_codes_are_live() {
     )
     .await;
     assert_eq!(st, 401);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replicas_redeem_distinct_tokens_and_agree_on_replays() {
+    let database = format!("plans_{}", DeviceId::random().unwrap().to_hex_unredacted());
+    let (left, right) = tokio::join!(
+        replica(1000, 100, database.clone(), SECRET),
+        replica(1000, 100, database, SECRET),
+    );
+    let Some(left) = left else { return };
+    let right = right.unwrap();
+    let month = token::month_of(songbird_entitlements::today());
+    let issued = issue(&left, plan(month), 16).await;
+    // Independent clients, listeners, registry connections and in-memory caches.
+    // Even unrelated purchases update the same entitlement snapshot version.
+    let mut requests = Vec::new();
+    for (i, t) in issued.tokens.into_iter().enumerate() {
+        let (account, client) = device(if i % 2 == 0 { &left } else { &right }).await;
+        requests.push((account, client, t));
+    }
+    let start = Arc::new(tokio::sync::Barrier::new(requests.len()));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (account, client, t) in requests {
+        let start = Arc::clone(&start);
+        tasks.spawn(async move {
+            start.wait().await;
+            (account, redeem(&client, &t).await.0)
+        });
+    }
+    while let Some(result) = tasks.join_next().await {
+        let (account, status) = result.unwrap();
+        assert_eq!(status, 200);
+        for node in [&left, &right] {
+            assert_eq!(
+                node.app
+                    .registry
+                    .entitlement_of(&account)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .level,
+                1
+            );
+        }
+    }
+
+    let (a, c) = device(&left).await;
+    let (b, d) = device(&right).await;
+    let issued = issue(&right, plan(month), 1).await;
+    let t = &issued.tokens[0];
+    let (one, two) = tokio::join!(redeem(&c, t), redeem(&d, t));
+    let (winner, loser, replay) = if one.0 == 200 {
+        (a, b, two)
+    } else {
+        assert_eq!(two.0, 200);
+        (b, a, one)
+    };
+    assert_eq!((replay.0, replay.1["error"].as_str()), (409, Some("spent")));
+    for node in [&left, &right] {
+        assert!(
+            node.app
+                .registry
+                .entitlement_of(&winner)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            node.app
+                .registry
+                .entitlement_of(&loser)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }

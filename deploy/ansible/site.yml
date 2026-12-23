@@ -3,8 +3,15 @@
 - name: Base system
   hosts: all
   become: true
+  pre_tasks:
+    - name: Load credentials before provisioning
+      ansible.builtin.import_role:
+        name: secrets
+    - name: Check topology and configuration before provisioning
+      ansible.builtin.import_role:
+        name: songbird
+        tasks_from: topology
   roles:
-    - secrets
     - common
     - firewall
     - docker

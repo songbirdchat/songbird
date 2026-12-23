@@ -1,5 +1,4 @@
 //! The call controller: who rings whom, with which keys, and the call's state.
-//! Carried over from the NSH app's `backend/calls.rs`, without its UI.
 //!
 //! app-core decides the protocol (tickets, encrypted signalling, the key schedule); this
 //! keeps one call at a time and its policy:
@@ -797,6 +796,13 @@ impl Calls {
     /// # Errors
     /// [`CallError`].
     pub async fn start_group(&self, group: [u8; 16], video: bool) -> Result<[u8; 16], CallError> {
+        // The chat list retains history after removal. Publishing Connecting
+        // for it starts native call services even though no ticket is possible.
+        // This is a local preflight only. The ticket path still syncs the
+        // latest membership and checks the current grant and call policy.
+        if !self.inner.actor.with(move |m| m.in_group(&group)).await?? {
+            return Err(CallError::NotCallable);
+        }
         self.start_any(None, Some(group), video).await
     }
 

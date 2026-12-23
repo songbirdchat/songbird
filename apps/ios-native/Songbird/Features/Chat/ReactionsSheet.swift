@@ -33,7 +33,7 @@ struct ReactionsSheet: View {
     }
 
     /// A reaction's tab: its emoticon picture, or its emoji.
-    static func key(_ r: Reactions) -> String { r.emoji + "/" + (r.picture?.base64EncodedString() ?? "") }
+    nonisolated static func key(_ r: Reactions) -> String { r.emoji + "/" + (r.picture?.base64EncodedString() ?? "") }
 
     /// What a reaction is called: the emoji's name, or the emoticon's shortcode.
     @MainActor static func name(_ r: Reactions) -> String {

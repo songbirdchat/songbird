@@ -1,7 +1,34 @@
-# Jobs, push, api and worker
+# Background jobs, push delivery and account cleanup
 
-Messages never depend on anything here: they are in the mailbox before any job exists. These
-runbooks cover wake-ups, attachments and account deletion.
+A message reaches the mailbox before the service schedules a wake-up. If a
+notification is late, first check whether reconnecting drains the mailbox.
+Use the [delivery runbook](delivery.md) for missing envelopes and the
+[push protocol](../PROTOCOL.md#9-push) for registration or provider issues.
+
+## Scaling queue consumers
+
+- Replicas of `push` and `worker` use the same persistent `valkey-jobs`,
+  stream group, jobs secret and corresponding shared stores. Each process
+  generates its own consumer name. Never create a group per node. A distinct
+  group would receive its own copy of every job.
+- Start one updated replica of each service and check readiness. Drain old
+  replicas gracefully before relying on guarded completions. An old binary
+  can still acknowledge a reclaimed job. Verify the queue ACL allows
+  `EVAL`, `XPENDING`, `XCLAIM` and the existing queue commands. Keep
+  provider credentials on push hosts alone. Configure the transparency
+  publisher key on one worker only. Stop that publisher before transferring
+  its role to a replacement.
+- Check aggregate `XLEN`, `ZCARD` of the delayed sets and `XPENDING`
+  totals for `j:push`, `j:ring`, `j:cleanup` and `j:deletion`. After a
+  crashed consumer, allow the 60-second default visibility timeout plus
+  the housekeeping interval for a healthy consumer to reclaim pending work.
+  Never delete a consumer with pending jobs. Verify the totals drain and
+  dead letters stay flat. Run the replica tests
+  before a staged rollout.
+- A handler can still run twice if it exceeds visibility. Investigate slow
+  dependencies before increasing concurrency. If backlogs or dead letters
+  grow, stop admitting extra replicas, preserve the queue and follow the
+  recovery steps below. Keep at least one healthy consumer per stream.
 
 ## Push jobs dropped (`delivery_push_dropped` rising)
 

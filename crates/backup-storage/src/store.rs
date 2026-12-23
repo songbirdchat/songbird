@@ -22,6 +22,12 @@ pub enum StoreError {
     /// The credentials were refused (a signed-out account, an expired token, a wrong secret).
     #[error("not allowed")]
     Unauthorized,
+    /// The application could not establish trust in a vault pass.
+    #[error("backup pass verification failed")]
+    PassVerification,
+    /// The server declined a vault pass for this device.
+    #[error("backup pass refused")]
+    PassRefused,
     /// The store asked to wait.
     #[error("too many requests (retry in {retry_after_ms} ms)")]
     Throttled {

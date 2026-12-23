@@ -136,7 +136,7 @@ struct ChatListPage: View {
                             get: { model.settings?.keepArchived ?? true },
                             set: { on in Settings.change { $0.keepArchived = on } }
                         ))
-                    } label: { Glyph(.settings, size: 20).accessibilityLabel("Archive settings") }
+                    } label: { Glyph(.settings, size: 20) }.accessibilityLabel("Archive settings")
                 }
             }
         }
@@ -279,7 +279,7 @@ struct LockedChatsPage: View {
     }
 
     private var entry: some View {
-        VStack(spacing: 0) {
+        PasscodeLayout {
             LockHero(icon: .lock).padding(.top, 24)
             Text("Enter your passcode to see locked chats")
                 .sbFont(.body)

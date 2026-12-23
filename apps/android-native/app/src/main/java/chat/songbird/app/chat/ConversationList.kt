@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -86,7 +87,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -112,6 +115,7 @@ import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
 import chat.songbird.app.you.SettingsIndex
+import chat.songbird.app.you.Shield
 import chat.songbird.app.calls.callDirection
 import chat.songbird.app.calls.callLength
 import chat.songbird.core.CallDirection
@@ -269,6 +273,7 @@ private sealed interface ListRow {
 @Composable
 fun MessageList(
     state: ConversationState,
+    opening: Boolean,
     messages: List<MessageEntry>,
     security: List<SecurityLine>,
     changes: List<GroupChange>,
@@ -281,11 +286,20 @@ fun MessageList(
     modifier: Modifier = Modifier,
 ) {
     val t = sb
-    val typing = AppModel.isTyping(state.chatId)
+    val left = AppModel.chat(state.chatId)?.leftGroup == true
+    val typing = !left && AppModel.isTyping(state.chatId)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var unseen by remember { mutableIntStateOf(0) }
     val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex == 0 } }
+    // A small scroll can expose the jump button directly over the newest line.
+    // Keep this visual threshold separate from following new messages and marking read.
+    val grace = with(LocalDensity.current) { 24.dp.roundToPx() }
+    val showJump by remember(list, grace) {
+        derivedStateOf {
+            showJumpToLatest(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, grace, unseen)
+        }
+    }
     val rows = remember(messages, security, changes, calls, typing, state.noMoreOlder) {
         buildRows(state, messages, security, changes, calls, typing)
     }
@@ -336,7 +350,7 @@ fun MessageList(
                     is ListRow.Security -> SecurityNotice(row.line, state.chatId, onSafety)
                     is ListRow.Change -> ChangeNotice(row.text)
                     is ListRow.Call -> CallRecord(row.call, ink, onCallBack)
-                    is ListRow.Message -> MessageRow(state, row, group, ink, onAction,
+                    is ListRow.Message -> MessageRow(state, row, group, ink, left, onAction,
                         motionKey?.takeIf { it == row.key && convAgeMs(row.item.m.sentMs) < 2_000uL })
                     ListRow.Typing -> TypingBubble(ink, if (group) AppModel.typists(state.chatId) else emptyList(), if (group) AppModel.typingLine(state.chatId) else "Typing")
                     ListRow.Bottom -> Spacer(Modifier.fillMaxWidth().height(8.dp))
@@ -344,7 +358,7 @@ fun MessageList(
             }
         }
         AnimatedVisibility(
-            !atBottom,
+            showJump,
             Modifier.align(Alignment.BottomEnd).padding(16.dp),
             enter = fadeIn(tween(200)) + scaleIn(tween(200)),
             exit = fadeOut(tween(200)) + scaleOut(tween(200)),
@@ -353,21 +367,49 @@ fun MessageList(
         }
     }
 
-    // Reaching the end marks the chat read and clears the count.
-    LaunchedEffect(atBottom) {
-        if (atBottom) {
-            unseen = 0
-            runCatching { AppModel.core?.markRead(state.chatId) }
+    // A chat stays composed behind dialogs, during navigation and in the background.
+    // Wait for the actual newest bubble (the album's first key) at the visible end.
+    val last = messages.lastOrNull()
+    val window = LocalWindowInfo.current
+    val rowKey = remember(rows, last) {
+        // An interleaved reply can follow an album row that contains the newest arrival.
+        if (last == null) ListRow.Start.key else rows.lastOrNull { row ->
+            row is ListRow.Message && row.members.any { it.id.contentEquals(last.id) }
+        }?.key
+    }
+    val visibleEnd by remember(list, state, window, rowKey) {
+        val route = Route.Chat(Id.of(state.chatId))
+        derivedStateOf {
+            val layout = list.layoutInfo
+            settled && atBottom && !list.isScrollInProgress && !state.searching && state.jumpTo == null &&
+                AppModel.ready && AppModel.inFront && window.isWindowFocused &&
+                !Shield.locked && !Shield.checking &&
+                Nav.sheet == null && Nav.path(Nav.tab).lastOrNull() == route &&
+                layout.visibleItemsInfo.any {
+                    it.key == rowKey && it.size > 0 && it.offset < layout.viewportEndOffset &&
+                        it.offset + it.size > layout.viewportStartOffset
+                }
         }
     }
+    val newest = last?.let { MessageItem.keyOf(it) }
+    LaunchedEffect(opening, visibleEnd, newest) {
+        if (opening || !visibleEnd) return@LaunchedEffect
+        withFrameNanos { }
+        if (!visibleEnd) return@LaunchedEffect
+        val core = AppModel.core ?: return@LaunchedEffect
+        // Never acknowledge a newer core snapshot before its rows have reached Compose.
+        val current = core.conversation()
+        if (!current.chat.contentEquals(state.chatId) ||
+            !current.messages.lastOrNull()?.id.contentEquals(last?.id)) return@LaunchedEffect
+        unseen = 0
+        runCatching { core.markRead(state.chatId) }
+    }
     // Follows the newest message while at the end, or when it's your own; otherwise counts it.
-    val last = messages.lastOrNull()
-    var lastKey by remember { mutableStateOf(last?.let { MessageItem.keyOf(it) }) }
-    LaunchedEffect(last?.let { MessageItem.keyOf(it) }) {
-        val key = last?.let { MessageItem.keyOf(it) }
+    var lastKey by remember { mutableStateOf(newest) }
+    LaunchedEffect(newest) {
         val before = lastKey
-        lastKey = key
-        if (before == null || key == null || key == before) return@LaunchedEffect
+        lastKey = newest
+        if (before == null || last == null || newest == before) return@LaunchedEffect
         if (atBottom || last.mine) list.animateScrollToItem(0) else unseen++
     }
     LaunchedEffect(typing) { if (typing && atBottom) list.animateScrollToItem(0) }
@@ -375,13 +417,20 @@ fun MessageList(
     LaunchedEffect(state.jumpTo) {
         val target = state.jumpTo ?: return@LaunchedEffect
         val key = Id.of(target).hex
-        state.jumpTo = null
         val index = reversed.indexOfFirst { r -> r is ListRow.Message && (r.key == key || r.members.any { Id.of(it.id).hex == key }) }
-        if (index >= 0) {
-            val view = list.layoutInfo.viewportSize.height
-            list.animateScrollToItem(index, -(view / 3))
+        try {
+            if (index >= 0) {
+                val view = list.layoutInfo.viewportSize.height
+                list.animateScrollToItem(index, -(view / 3))
+            }
+            state.highlight = target
+        } finally {
+            // Clearing the effect key before the scroll finishes cancels the jump.
+            if (state.jumpTo === target) state.jumpTo = null
         }
-        state.highlight = target
+    }
+    LaunchedEffect(state.highlight) {
+        val target = state.highlight ?: return@LaunchedEffect
         delay(1500)
         if (state.highlight?.contentEquals(target) == true) state.highlight = null
     }
@@ -458,7 +507,7 @@ private fun Modifier.holdToOpen(enabled: Boolean, onHold: () -> Unit): Modifier 
 
 /** One message's row: the selection mark, the bubble with its menu and swipe to reply. */
 @Composable
-private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Boolean, ink: BubbleInk, onAction: (MessageAction, List<MessageEntry>) -> Unit, motionKey: String?) {
+private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Boolean, ink: BubbleInk, left: Boolean, onAction: (MessageAction, List<MessageEntry>) -> Unit, motionKey: String?) {
     val t = sb
     val item = row.item
     val m = item.m
@@ -486,8 +535,8 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
         Modifier
             .fillMaxWidth()
             .background(tint)
-            .pointerInput(canAct) {
-                if (!canAct) return@pointerInput
+            .pointerInput(canAct, left) {
+                if (!canAct || left) return@pointerInput
                 val full = 56.dp.toPx()
                 val most = 80.dp.toPx()
                 detectHorizontalDragGestures(
@@ -506,10 +555,10 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
                 }
             }
             .semantics {
-                if (canAct) customActions = listOf(
-                    CustomAccessibilityAction("Reply") { onAction(MessageAction.Reply, listOf(m)); true },
-                    CustomAccessibilityAction("Message actions") { menu = true; true },
-                )
+                if (canAct) customActions = buildList {
+                    if (!left) add(CustomAccessibilityAction("Reply") { onAction(MessageAction.Reply, listOf(m)); true })
+                    add(CustomAccessibilityAction("Message actions") { menu = true; true })
+                }
                 if (state.selecting) stateDescription = if (picked) "Selected" else "Not selected"
             },
     ) {
@@ -535,7 +584,7 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
                     },
                 )
                 DropdownMenu(menu, { menu = false }, containerColor = t.p.popover) {
-                    MessageMenu(m, row.members.size > 1) { action ->
+                    MessageMenu(m, row.members.size > 1, left) { action ->
                         menu = false
                         onAction(action, row.members)
                     }
@@ -553,20 +602,9 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
     }
 }
 
-/** The chat's long-press menu: reactions, then the actions. */
 @Composable
-private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageAction) -> Unit) {
+private fun ReactionMenu(m: MessageEntry, onAction: (MessageAction) -> Unit) {
     val t = sb
-    var pinFor by remember { mutableStateOf(false) }
-    var moreActions by remember { mutableStateOf(false) }
-    if (pinFor) {
-        MenuRow("Back", Icon.ArrowLeft) { pinFor = false }
-        HorizontalDivider(color = t.border, thickness = 0.5.dp)
-        MenuRow("24 hours", null) { onAction(MessageAction.Pin(86_400u)) }
-        MenuRow("7 days", null) { onAction(MessageAction.Pin(7u * 86_400u)) }
-        MenuRow("30 days", null) { onAction(MessageAction.Pin(30u * 86_400u)) }
-        return
-    }
     // The quick six, then yours when it's none of them, then up to three used lately, then +
     // for every emoji. Yours is marked, as WhatsApp does; tapping it takes it away.
     val quick = quickReactions()
@@ -606,6 +644,23 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
         IconButton(Icon.Plus, "More reactions", { onAction(MessageAction.ReactMore) }, size = 20.dp, tint = t.mutedFg)
     }
     HorizontalDivider(color = t.border, thickness = 0.5.dp)
+}
+
+/** The chat's long-press menu: reactions, then the actions. */
+@Composable
+private fun MessageMenu(m: MessageEntry, album: Boolean, left: Boolean, onAction: (MessageAction) -> Unit) {
+    val t = sb
+    var pinFor by remember { mutableStateOf(false) }
+    var moreActions by remember { mutableStateOf(false) }
+    if (pinFor && !left) {
+        MenuRow("Back", Icon.ArrowLeft) { pinFor = false }
+        HorizontalDivider(color = t.border, thickness = 0.5.dp)
+        MenuRow("24 hours", null) { onAction(MessageAction.Pin(86_400u)) }
+        MenuRow("7 days", null) { onAction(MessageAction.Pin(7u * 86_400u)) }
+        MenuRow("30 days", null) { onAction(MessageAction.Pin(30u * 86_400u)) }
+        return
+    }
+    if (!left) ReactionMenu(m, onAction)
     if (m.body is chat.songbird.core.MessageBody.Sticker && !album) {
         // The sticker's own actions, once the core says where it comes from.
         var info by remember { mutableStateOf<chat.songbird.core.MessageStickerInfo?>(null) }
@@ -622,18 +677,25 @@ private fun MessageMenu(m: MessageEntry, album: Boolean, onAction: (MessageActio
         if (!m.mine && AppModel.chat(m.chat)?.kind == chat.songbird.core.ChatKind.GROUP) {
             MenuRow("View sender", Icon.User) { onAction(MessageAction.SenderProfile) }
         }
-        if (m.pinned) MenuRow("Unpin", Icon.Pin) { onAction(MessageAction.Pin(0u)) } else MenuRow("Pin…", Icon.Pin) { pinFor = true }
+        if (!left) {
+            if (m.pinned) MenuRow("Unpin", Icon.Pin) { onAction(MessageAction.Pin(0u)) }
+            else MenuRow("Pin…", Icon.Pin) { pinFor = true }
+        }
         MenuRow("Select", Icon.Check) { onAction(MessageAction.Select) }
     } else {
-        MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
+        if (!left) MenuRow("Reply", Icon.Reply) { onAction(MessageAction.Reply) }
         if (m.canReplyPrivately()) MenuRow("Reply privately", Icon.User) { onAction(MessageAction.ReplyPrivately) }
+        if (!left && !album && m.mayRevise(false)) {
+            MenuRow(if (m.copyWords.isEmpty()) "Add caption" else "Edit caption", Icon.Edit) { onAction(MessageAction.ReviseMedia(false)) }
+        }
+        if (!left && !album && m.mayRevise(true)) MenuRow("Edit a copy", Icon.Image) { onAction(MessageAction.ReviseMedia(true)) }
         if (!album && m.isVisualMedia && !m.removed && saveBlocked(m) == null) {
             MenuRow("Save to gallery", Icon.Download) { onAction(MessageAction.SaveMedia) }
         }
         if (m.copyWords.isNotEmpty()) MenuRow("Copy", Icon.Copy) { onAction(MessageAction.Copy) }
         if (m.forwardable) MenuRow("Forward", Icon.Forward) { onAction(MessageAction.Forward) }
         MenuRow(if (m.starred) "Unstar" else "Star", Icon.Star) { onAction(MessageAction.Star) }
-        if (m.mine && m.isTextBody && !album && convAgeMs(m.sentMs) < 15uL * 60_000uL) MenuRow("Edit", Icon.Edit) { onAction(MessageAction.Edit) }
+        if (!left && m.mine && m.isTextBody && !album && convAgeMs(m.sentMs) < 15uL * 60_000uL) MenuRow("Edit", Icon.Edit) { onAction(MessageAction.Edit) }
         if (m.mine && !album) MenuRow("Message info", Icon.Info) { onAction(MessageAction.Info) }
         HorizontalDivider(color = t.border, thickness = 0.5.dp)
         MenuRow("More", Icon.MoreHorizontal) { moreActions = true }
@@ -681,12 +743,7 @@ fun EncryptionNote(onTap: (() -> Unit)?, modifier: Modifier = Modifier) {
 internal fun timerWords(secs: UInt, by: String?): String {
     val who = by ?: "You"
     if (secs == 0u) return "$who turned off disappearing messages"
-    val span = when (secs) {
-        86_400u -> "1 day"
-        604_800u -> "1 week"
-        2_419_200u -> "4 weeks"
-        else -> if (secs % 86_400u == 0u) "${secs / 86_400u} days" else if (secs % 3600u == 0u) "${secs / 3600u} hours" else "${secs / 60u} minutes"
-    }
+    val span = Times.timer(secs.toULong())
     return "$who set messages to disappear after $span"
 }
 
@@ -1094,8 +1151,25 @@ fun ChatWallpaper(
 ) {
     val t = sb
     val index = (AppModel.settings?.chatWallpaper ?: 0u).toInt()
-    var art by remember { mutableStateOf<SceneArt?>(null) }
-    LaunchedEffect(scene?.let { "${Id.of(it).hex}/$sceneObject" }) { art = if (scene == null) null else SceneFiles.art(scene, sceneObject) }
+    // Byte arrays in updates are fresh instances. Scope the result by value, clear it on
+    // replacement immediately, and retry a missing scene after an unlock or core restart.
+    val pack = scene?.let { Id.of(it) }
+    val owner = AppModel.me?.let { Id.of(it) }
+    var art by remember(owner, pack, sceneObject) { mutableStateOf<SceneArt?>(null) }
+    var resume by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resume++
+        onPauseOrDispose { }
+    }
+    val active = AppModel.ready && AppModel.inFront && !chat.songbird.design.LocalCovered.current &&
+        androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(owner, pack, sceneObject, active, AppModel.core, resume) {
+        if (pack == null || !active) return@LaunchedEffect
+        val current = art
+        if (current is SceneArt.Still) return@LaunchedEffect
+        if (current is SceneArt.Live && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { current.available() }) return@LaunchedEffect
+        art = loadSceneWithRetry { SceneFiles.art(pack.bytes, sceneObject) }
+    }
     Box(modifier.background(ink.canvas)) {
         if (index > 0 && !themed) Box(Modifier.fillMaxSize().background(t.avatarHue(index - 1).copy(alpha = Tokens.WALLPAPER_OPACITY)))
         val shown = art

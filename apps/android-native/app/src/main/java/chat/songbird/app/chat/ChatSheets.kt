@@ -188,7 +188,8 @@ private fun copyTextOf(text: String) = chat.songbird.app.core.copyText(text)
 fun RequestBar(chat: ChatEntry) {
     val t = sb
     val scope = rememberCoroutineScope()
-    var report by remember { mutableStateOf(false) }
+    var report by remember(Id.of(chat.id)) { mutableStateOf(false) }
+    var block by remember(Id.of(chat.id)) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(t.bg).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -199,19 +200,26 @@ fun RequestBar(chat: ChatEntry) {
             style = sbStyle(SBText.Small), color = t.mutedFg, textAlign = TextAlign.Center,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SBButton("Block", {
+            SBButton("Block", { block = true }, Modifier.weight(1f), kind = ButtonKind.Destructive, size = ButtonSize.Medium)
+            SBButton("Report", { report = true }, Modifier.weight(1f), kind = ButtonKind.Secondary, size = ButtonSize.Medium)
+            SBButton("Accept", {
+                scope.launch { if (AppModel.run { it.acceptRequest(chat.id) }) toast("Request accepted") }
+            }, Modifier.weight(1f), size = ButtonSize.Medium)
+        }
+    }
+    if (block) {
+        ConvChoiceDialog(
+            "Block ${chat.displayTitle}?",
+            "They won’t be able to message or call you. This request will be deleted.",
+            listOf(ConvChoice("Block and delete") {
                 scope.launch {
                     if (AppModel.run { it.block(chat.id); it.deleteRequest(chat.id) }) {
                         toast("Blocked and deleted")
                         Nav.pop()
                     }
                 }
-            }, Modifier.weight(1f), kind = ButtonKind.Destructive, size = ButtonSize.Medium)
-            SBButton("Report", { report = true }, Modifier.weight(1f), kind = ButtonKind.Secondary, size = ButtonSize.Medium)
-            SBButton("Accept", {
-                scope.launch { if (AppModel.run { it.acceptRequest(chat.id) }) toast("Request accepted") }
-            }, Modifier.weight(1f), size = ButtonSize.Medium)
-        }
+            }),
+        ) { block = false }
     }
     if (report) {
         ConvChoiceDialog(
@@ -236,7 +244,7 @@ fun ForwardPicker(messages: List<MessageEntry>, done: () -> Unit) {
     val t = sb
     val chosen = remember { mutableStateListOf<ByteArray>() }
     var query by rememberSaveable { mutableStateOf("") }
-    val chats = AppModel.chats.filter { !it.blocked && !it.request && (query.isEmpty() || it.displayTitle.contains(query, ignoreCase = true)) }
+    val chats = AppModel.chats.filter { !it.blocked && !it.request && !it.leftGroup && (query.isEmpty() || it.displayTitle.contains(query, ignoreCase = true)) }
     SBSheet(onDismiss = done) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {

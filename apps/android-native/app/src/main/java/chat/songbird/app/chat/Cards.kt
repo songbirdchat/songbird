@@ -2,7 +2,6 @@ package chat.songbird.app.chat
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.view.WindowManager
 import android.widget.VideoView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -45,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -56,7 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
@@ -83,7 +83,9 @@ import chat.songbird.design.handle
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -259,6 +261,7 @@ fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modi
     val total = poll.options.sumOf { it.votes.toLong() }
     val quiz = poll.correctOption != null
     val reveal = mine.isNotEmpty() || poll.closed
+    val left = AppModel.chat(m.chat)?.leftGroup == true
     val close = if (quiz) "Close quiz" else "Close poll"
     var confirm by remember { mutableStateOf(false) }
     val voted = mine.isNotEmpty()
@@ -275,6 +278,7 @@ fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modi
     }
     val status = when {
         poll.closed -> "Final results"
+        left -> "Read only"
         quiz && voted -> if (poll.correctOption in mine) "Correct!" else "Try again"
         poll.multiple -> "Choose one or more"
         else -> "Choose one"
@@ -301,7 +305,7 @@ fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modi
             Column(
                 Modifier.fillMaxWidth().clip(shape).background(ink.copy(alpha = if (active) 0.13f else 0.055f))
                     .then(if (active) Modifier.border(1.dp, ink.copy(alpha = 0.4f), shape) else Modifier)
-                    .clickable(enabled = !poll.closed, role = if (poll.multiple) Role.Checkbox else Role.RadioButton) { vote(idx) }
+                    .clickable(enabled = !poll.closed && !left, role = if (poll.multiple) Role.Checkbox else Role.RadioButton) { vote(idx) }
                     .clearAndSetSemantics {
                         contentDescription = option.text + (if (reveal) ", ${option.votes} votes" else "") +
                             (if (on) ", your vote" else "") + (if (correct) ", correct answer" else if (wrong) ", incorrect" else "")
@@ -338,11 +342,11 @@ fun PollCard(m: MessageEntry, poll: MessageBody.Poll, ink: Color, modifier: Modi
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(when (total) { 0L -> "No votes yet"; 1L -> "1 vote"; else -> "$total votes" },
                 Modifier.weight(1f), style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.75f))
-            if (m.mine && !poll.closed) Text(close, style = sbStyle(SBText.Small, FontWeight.SemiBold), color = ink,
+            if (m.mine && !poll.closed && !left) Text(close, style = sbStyle(SBText.Small, FontWeight.SemiBold), color = ink,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button) { confirm = true }.padding(vertical = 6.dp))
         }
     }
-    if (confirm && !poll.closed) ConvChoiceDialog("End voting?", "Results will be final.", listOf(
+    if (confirm && !poll.closed && !left) ConvChoiceDialog("End voting?", "Results will be final.", listOf(
         ConvChoice(close) { confirm = false; AppModel.launch { it.closePoll(m.chat, m.id) } },
     )) { confirm = false }
 }
@@ -372,6 +376,7 @@ fun EventCard(m: MessageEntry, e: MessageBody.Event, ink: Color, modifier: Modif
         }
         if (e.description.isNotEmpty()) Text(e.description, style = sbStyle(SBText.Small), color = ink.copy(alpha = 0.8f))
         Text("${e.going} going · ${e.maybe} maybe · ${e.declined} not going", style = sbStyle(SBText.Caption), color = ink.copy(alpha = 0.7f))
+        if (AppModel.chat(m.chat)?.leftGroup == true) return@Column
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((value, label) in listOf(Rsvp.GOING to "Going", Rsvp.MAYBE to "Maybe", Rsvp.DECLINED to "Not going")) {
                 val chosen = e.mine == value
@@ -466,31 +471,78 @@ fun LocationCard(label: String, address: String, lat: Double, lon: Double, ink: 
 @Composable
 fun ViewOnceCard(m: MessageEntry, photo: Boolean, opened: Boolean, ink: Color, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
-    var image by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var video by remember { mutableStateOf<File?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    val enabled = !opened && !m.mine
+    val ref = FileRef.of(m)
+    var image by remember(ref) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var video by remember(ref) { mutableStateOf<File?>(null) }
+    var loading by remember(ref) { mutableStateOf(false) }
+    var interrupted by remember(ref) { mutableStateOf(false) }
+    fun close() {
+        interrupted = true
+        image = null
+        video?.delete()
+        video = null
+    }
+    DisposableEffect(ref) { onDispose { close() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { close() }
+    val enabled = !opened && !m.mine && image == null && video == null
     Row(
         modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled && !loading, role = Role.Button) {
+                if (loading) return@clickable
+                val core = AppModel.core ?: return@clickable
+                loading = true
+                interrupted = false
                 scope.launch {
-                    loading = true
-                    val ref = FileRef.of(m)
-                    if (photo) {
-                        image = MediaCache.image(ref)
-                        if (image == null) { loading = false; toast("Couldn't download the photo. Try again."); return@launch }
-                    } else {
-                        video = MediaCache.temporaryFile(ref, "once.mp4")
-                        if (video == null) { loading = false; toast("Couldn't download the video. Try again."); return@launch }
+                    var pending: File? = null
+                    suspend fun present(reveal: () -> Unit) = revealOnce(
+                        active = { !interrupted && AppModel.core === core },
+                        claim = { AppModel.run { it.consumeViewOnce(m.author, m.id) } },
+                        reveal = reveal,
+                    )
+                    try {
+                        // Bypass the image LRU and the FileProvider's "open" directory. Never
+                        // publish either preview until the core has committed the open.
+                        val data = MediaCache.bytes(ref)
+                        if (data == null) {
+                            toast("Couldn't download the attachment. Try again.")
+                            return@launch
+                        }
+                        if (photo) {
+                            val decoded = withContext(Dispatchers.Default) { MediaCache.decode(data) }
+                            if (decoded == null) {
+                                toast("Couldn't open the photo.")
+                                return@launch
+                            }
+                            present { image = decoded }
+                        } else {
+                            val file = withContext(Dispatchers.IO) {
+                                val dir = File(AppModel.app.cacheDir, "once").apply { mkdirs() }
+                                File.createTempFile("video-", ".mp4", dir).also {
+                                    pending = it
+                                    it.writeBytes(data)
+                                }
+                            }
+                            present {
+                                video = file
+                                pending = null
+                            }
+                        }
+                    } catch (_: java.io.IOException) {
+                        toast("Couldn't open the video. Check your storage and try again.")
+                    } finally {
+                        pending?.delete()
+                        loading = false
                     }
-                    loading = false
-                    runCatching { AppModel.core?.consumeViewOnce(m.author, m.id) }
                 }
             }
             .clearAndSetSemantics {
-                contentDescription = if (opened) (if (photo) "View once photo opened" else "View once video opened")
-                else if (photo) "View once photo, tap to view" else "View once video, tap to view"
+                val kind = if (photo) "View once photo" else "View once video"
+                contentDescription = when {
+                    m.mine -> "$kind sent"
+                    opened -> "$kind opened"
+                    else -> "$kind, tap to view"
+                }
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -499,14 +551,14 @@ fun ViewOnceCard(m: MessageEntry, photo: Boolean, opened: Boolean, ink: Color, m
             if (loading) Spinner(14.dp, ink) else Text("1", style = sbStyle(SBText.Caption, FontWeight.Bold), color = ink)
         }
         Text(
-            if (opened) "Opened" else if (m.mine) "Sent" else if (photo) "View once photo" else "View once video",
+            viewOnceLabel(m.mine, opened, photo),
             style = sbStyle(SBText.Small, FontWeight.Medium),
             color = ink.copy(alpha = if (opened) 0.6f else 1f),
         )
     }
-    image?.let { shown -> ViewOnceViewer({ image = null }) { Image(shown.asImageBitmap(), "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
+    image?.let { shown -> ViewOnceViewer(::close) { Image(shown.asImageBitmap(), "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
     video?.let { f ->
-        ViewOnceViewer({ video = null; f.delete() }) {
+        ViewOnceViewer(::close) {
             AndroidView(
                 factory = { c -> VideoView(c).apply { setVideoPath(f.path); setOnPreparedListener { it.start() } } },
                 modifier = Modifier.fillMaxSize(),
@@ -519,12 +571,7 @@ fun ViewOnceCard(m: MessageEntry, photo: Boolean, opened: Boolean, ink: Color, m
 /** What's seen once, full screen on black, kept out of screenshots and screen recordings. */
 @Composable
 private fun ViewOnceViewer(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        DisposableEffect(window) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
-        }
+    Dialog(onDismiss, DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) { content() }
             IconButton(Icon.Close, "Close", onDismiss, Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp), tint = Color.White)

@@ -43,5 +43,8 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+
 [lints]
 workspace = true

@@ -38,7 +38,7 @@ pub struct Config {
     pub host: String,
     /// TLS client settings; `None` for plain TCP (development and CI only).
     pub tls: Option<Arc<rustls::ClientConfig>>,
-    /// Root user.
+    /// Root username, or `db:<username>` for a database-scoped login.
     pub user: String,
     /// Root password.
     pub pass: String,
@@ -132,11 +132,30 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
-    /// Connects, signs in as the root user and selects the namespace and database.
+    /// Connects, signs in at the configured scope and selects the namespace and database.
     ///
     /// # Errors
     /// [`RpcError`].
     pub async fn connect(cfg: &Config) -> Result<Self, RpcError> {
+        // Simultaneous logins can conflict while the server creates the
+        // namespace or database. Only retry initialization, never caller queries.
+        let mut delay = Duration::from_millis(20);
+        for _ in 0..5 {
+            match Self::connect_once(cfg).await {
+                Err(RpcError::Server {
+                    code: CODE_TRANSACTION_CONFLICT,
+                    ..
+                }) => {
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                }
+                result => return result,
+            }
+        }
+        Self::connect_once(cfg).await
+    }
+
+    async fn connect_once(cfg: &Config) -> Result<Self, RpcError> {
         let t = cfg.timeout;
         let tcp = tokio::time::timeout(t, TcpStream::connect(&cfg.addr))
             .await
@@ -187,14 +206,19 @@ impl Client {
         let c = Self { tx, timeout: t };
         // Order matters here (the server may run concurrent requests in any order), so each
         // step waits for the previous one.
-        c.call(
-            "signin",
-            Value::Array(vec![Value::map([
-                ("user", Value::from(cfg.user.as_str())),
-                ("pass", Value::from(cfg.pass.as_str())),
-            ])]),
-        )
-        .await?;
+        // A database user needs both scopes in the sign-in itself. Never retry
+        // a failed scoped login as a server administrator.
+        let scoped = cfg.user.strip_prefix("db:");
+        let mut credentials = vec![
+            ("user", Value::from(scoped.unwrap_or(&cfg.user))),
+            ("pass", Value::from(cfg.pass.as_str())),
+        ];
+        if scoped.is_some() {
+            credentials.push(("NS", Value::from(cfg.namespace.as_str())));
+            credentials.push(("DB", Value::from(cfg.database.as_str())));
+        }
+        c.call("signin", Value::Array(vec![Value::map(credentials)]))
+            .await?;
         c.call(
             "use",
             Value::Array(vec![

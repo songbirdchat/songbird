@@ -7,7 +7,7 @@ songbird_pki_dir: "/etc/songbird/tls"
 images:
   surrealdb: "surrealdb/surrealdb:v4.0.1@sha256:408eb8e5c9436670525e2bc2634b1e50ba74ce1b447eaf0094c35f73b67f9cb6"
   valkey: "valkey/valkey:9.1.3-alpine3.24@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b"
-  rustfs: "rustfs/rustfs:1.0.5" # digest pending,
+  rustfs: "rustfs/rustfs:1.0.5" # digest pending
   livekit: "livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20"
   iggy: "apache/iggy:0.10.0@sha256:176125a0580f526b0fee8b98ccf4ed5f77e243066183243d87282abce4851bf3"
   ghostunnel: "ghostunnel/ghostunnel:v1.11.5@sha256:65c4e34ec0ee0f30ea1f72b7411ec70a91c32fc50f067a8466ad2adb1e7420f2"
@@ -119,3 +119,61 @@ livekit_valkey_port: 6381
 livekit_webhook_port: 9106
 livekit_turn_relay_range: [30000, 40000]
 livekit_valkey_maxmemory: 512mb
+
+# Fixed at topic creation. Must match across API and delivery for the topic's lifetime.
+songbird_mailbox_partitions: 64
+
+# Per-container file allowlists. Push has its own credential task.
+songbird_secret_files:
+  calls: [calls_secret, livekit_api_secret, valkey_hot_password]
+  api:
+    - registry_db_password_api
+    - push_db_password_api
+    - push_index_secret
+    - jobs_secret
+    - valkey_jobs_password
+    - valkey_hot_password
+    - rustfs_access_key
+    - rustfs_secret_key
+    - registration_secret
+    - keys_secret
+    - system_key
+    - profiles_secret
+    - usernames_secret
+    - storage_secret
+    - media_secret
+    - requests_secret
+    - idempotency_secret
+    - cluster_secret
+    - franking_key
+    - calls_secret
+    - livekit_api_secret
+    - vault_secret
+    - kt_secret
+    - kt_log_key
+    - kt_vrf_key
+    - tokens_secret
+  delivery:
+    - registry_db_password_delivery
+    - iggy_password
+    - jobs_secret
+    - valkey_jobs_password
+    - valkey_hot_password
+    - requests_secret
+    - idempotency_secret
+    - cluster_secret
+    - franking_key
+    - mailbox_master_key
+  worker:
+    - registry_db_password_worker
+    - push_db_password_worker
+    - push_index_secret
+    - jobs_secret
+    - valkey_jobs_password
+    - rustfs_access_key
+    - rustfs_secret_key
+    - requests_secret
+    - deletion_journal_key
+    - journal_s3_access_key
+    - journal_s3_secret_key
+  billing: [billing_secret, billing_db_password, tokens_secret]

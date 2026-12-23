@@ -77,20 +77,39 @@ async fn blocks_are_keyed_pairs_bounded_per_owner_and_deleted_with_it() {
             let mut id = [0u8; 16];
             id[..8].copy_from_slice(&i.to_be_bytes());
             let target = AccountId::from_bytes(id);
-            r.add_block(&owner, &keys.pair(&a, &target)).await
+            let pair = keys.pair(&a, &target);
+            (pair, r.add_block(&owner, &pair).await)
         }));
     }
     let mut full = 0;
+    let mut busy = Vec::new();
     for t in tasks {
-        match t.await.unwrap() {
-            Ok(_) => {}
-            Err(RegistryError::Full | RegistryError::Db(_)) => full += 1,
+        let (pair, result) = t.await.unwrap();
+        match result {
+            Ok(new) => assert!(new),
+            Err(RegistryError::Full) => full += 1,
+            Err(RegistryError::Busy) => busy.push(pair),
             Err(e) => panic!("{e}"),
         }
     }
-    assert!(full >= 20);
+    let committed = r.block_count(&owner).await.unwrap();
+    assert!((1..=MAX_BLOCKS).contains(&committed));
+    assert_eq!(
+        committed + full + u64::try_from(busy.len()).unwrap(),
+        MAX_BLOCKS + 20
+    );
+    // Contention can exhaust the bounded retries. Replay only those requests
+    // after the burst and require every unique pair to be accounted for.
+    for pair in busy {
+        match r.add_block(&owner, &pair).await {
+            Ok(new) => assert!(new),
+            Err(RegistryError::Full) => full += 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(full, 20);
     let n = r.block_count(&owner).await.unwrap();
-    assert!(n <= MAX_BLOCKS, "{n}");
+    assert_eq!(n, MAX_BLOCKS);
     // Deleting the owner's rows (account deletion) leaves none, and nobody else's.
     let other = keys.owner(&b);
     r.add_block(&other, &keys.pair(&b, &a)).await.unwrap();

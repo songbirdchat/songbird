@@ -2,7 +2,7 @@ import Observation
 import SongbirdCore
 import SwiftUI
 
-/// The steps of onboarding: a new account's, and a returning person's.
+/// Onboarding for new and returning accounts.
 enum OnboardingStep: Hashable {
     case welcome, invite, username, creating, claimUsername, profile, recovery, backupOffer, backupSetup
     case notifications, connect
@@ -46,6 +46,49 @@ final class Onboarding {
 
     var step: OnboardingStep { path.last ?? .welcome }
 
+    // Only a new registration goes through the recovery-key screen. A linked or restored
+    // account must never enter it on relaunch. The flag contains no account or key material.
+    private static let registering = "registrationInProgress"
+    private enum Progress: Int { case registering = 1, keyConfirmed }
+
+    func confirmRecovery() {
+        UserDefaults.standard.set(Progress.keyConfirmed.rawValue, forKey: Self.registering)
+        recoveryKey = ""
+        replace(.backupOffer)
+    }
+
+    func resumeRegistration() {
+        let defaults = UserDefaults.standard
+        guard step == .welcome, let progress = Progress(rawValue: defaults.integer(forKey: Self.registering)),
+              let core = AppModel.shared.core, AppModel.shared.ready else { return }
+        guard core.account() != nil, (try? core.isMainDevice()) == true else {
+            defaults.removeObject(forKey: Self.registering)
+            return
+        }
+        let profile = core.profile()
+        username = profile.username ?? ""
+        name = profile.name
+        if progress == .keyConfirmed {
+            path = [.backupOffer]
+        } else if username.isEmpty {
+            path = [.claimUsername]
+        } else {
+            path = [.profile]
+            if !name.isEmpty { showRecovery() }
+        }
+    }
+
+    func showRecovery() {
+        guard let core = AppModel.shared.core else { toast("Songbird is still starting."); return }
+        do {
+            recoveryKey = try core.recoveryKey()
+            replace(.recovery)
+        } catch {
+            // Keep the profile and its Continue button so a storage failure is retryable.
+            toast(explain(error))
+        }
+    }
+
     func go(_ next: OnboardingStep) {
         forward = true
         path.append(next)
@@ -65,41 +108,43 @@ final class Onboarding {
 
     /// Creates the account and claims the username.
     func create() {
+        guard step == .username, let core = AppModel.shared.core, AppModel.shared.ready else { return }
         let invite = OnboardingRules.normalizeInvite(self.invite)
         let username = self.username.trimmingCharacters(in: .whitespaces)
+        AppModel.shared.onboarded = false
+        UserDefaults.standard.set(Progress.registering.rawValue, forKey: Self.registering)
         go(.creating)
+        AppModel.shared.hold()
         Task {
-            guard let core = AppModel.shared.core else { return }
+            defer { AppModel.shared.letGo() }
             do {
                 _ = try await core.registerWithUsername(invite: invite.isEmpty ? nil : invite, username: username)
-                replace(.profile)
-            } catch CoreFailure.invalidInvite {
-                fail(toInvite: true)
-            } catch CoreFailure.refused(let status, _) where status == 403 || status == 410 {
-                fail(toInvite: true)
+                path = [.profile]
             } catch {
                 if AppModel.shared.account != nil || core.account() != nil {
                     // The account stands; only the username wasn't saved.
                     takenName = username
-                    replace(.claimUsername)
+                    path = [.claimUsername]
                 } else {
-                    toast(explain(error))
+                    UserDefaults.standard.removeObject(forKey: Self.registering)
                     forward = false
-                    path.removeLast()
+                    switch error {
+                    case CoreFailure.invalidInvite, CoreFailure.refused(403, _), CoreFailure.refused(410, _):
+                        inviteRefused = true
+                        path = [.welcome, .invite]
+                    default:
+                        toast(explain(error))
+                        path.removeLast()
+                    }
                 }
             }
         }
     }
 
-    private func fail(toInvite: Bool) {
-        inviteRefused = true
-        forward = false
-        path = [.welcome, .invite]
-    }
-
     /// Onboarding is over: the shell takes the window.
     func finish(welcome: String) {
         AppModel.shared.onboarded = true
+        UserDefaults.standard.removeObject(forKey: Self.registering)
         toast(welcome)
     }
 }
@@ -125,6 +170,7 @@ struct OnboardingView: View {
         .frame(maxWidth: .infinity)
         .background(sb.bg.ignoresSafeArea())
         .animation(reduce ? .easeOut(duration: 0.12) : SBMotion.settle(Tokens.Motion.base, reduce: false), value: flow.path)
+        .onAppear { flow.resumeRegistration() }
         .onChange(of: flow.path) { _, _ in
             // A new step is a new screen to VoiceOver: once it has slid in, it reads
             // from the top (Back, the step count, the step's title).
@@ -285,7 +331,13 @@ private struct WelcomeStep: View {
                     Button("Done", action: done).buttonStyle(.sbPrimary)
                 } else if let flow {
                     Button("Get started") { flow.go(.invite) }.buttonStyle(.sbPrimary)
-                    Button("I already have an account") { flow.go(.returning) }.buttonStyle(.sb(.ghost, .medium))
+                    Button { flow.go(.returning) } label: {
+                        Text("I already have an account")
+                            .lineLimit(nil)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.sb(.ghost, .medium))
                     // A server of your own is chosen before any account exists; the
                     // development build only ever talks to the Mac's.
                     if !AppModel.devBackend {
@@ -570,8 +622,7 @@ private struct ProfileStep: View {
         Task {
             defer { saving = false }
             if await AppModel.shared.run({ try await $0.setProfile(name: name, about: "") }) {
-                flow.recoveryKey = (try? AppModel.shared.core?.recoveryKey()) ?? ""
-                flow.replace(.recovery)
+                flow.showRecovery()
             }
         }
     }
@@ -609,7 +660,7 @@ private struct RecoveryStep: View {
             .onChange(of: tail) { _, new in let cleaned = String(OnboardingRules.keySymbols(new).prefix(4)); if cleaned != new { tail = cleaned } }
             FieldNote(text: status.text, problem: status.problem)
         } actions: {
-            Button("Continue") { flow.replace(.backupOffer) }
+            Button("Continue") { flow.confirmRecovery() }
                 .buttonStyle(.sbPrimary)
                 .disabled(!OnboardingRules.keyTailMatches(flow.recoveryKey, tail))
         }
@@ -724,11 +775,9 @@ private struct ConnectStep: View {
     let flow: Onboarding
     @State private var open: Option?
     @State private var link: String?
-    @State private var groupName = ""
-    @State private var creating = false
+    @State private var choosingMembers = false
     @State private var scanning = false
-    /// The group just made and its invite link.
-    @State private var made: (title: String, link: String)?
+    @State private var loadingLink = false
     @Environment(\.sb) private var sb
 
     enum Option { case link, scan, group }
@@ -745,29 +794,27 @@ private struct ConnectStep: View {
                             Button("Copy link") { copyText(link, done: "Link copied") }.buttonStyle(.sb(.secondary, .small))
                             ShareLink(item: link) { Text("Share") }.buttonStyle(.sb(.secondary, .small))
                         }
-                    } else {
+                    } else if loadingLink {
                         ProgressView()
+                    } else {
+                        Button("Try again", action: makeLink).buttonStyle(.sb(.secondary, .small))
                     }
                 }
                 option(.scan, .scan, "Scan a friend's QR code", "When you're together") {
                     Text("They'll find their code in You → Your code.").sbFont(.small).foregroundStyle(sb.mutedFg)
                     Button("Open the camera") { scanning = true }.buttonStyle(.sb(.secondary, .small))
                 }
-                option(.group, .users, "Create a group and share its link", "Bring your group") {
-                    if let made {
-                        Text("Anyone with this link can ask to join “\(made.title)”. You approve who gets in. It works for 7 days.")
+                option(.group, .users, "Create a group", "Choose members and share a link") {
+                    if GroupCandidate.all().isEmpty {
+                        Text("Start a chat with a friend first. Then choose New group in Chats to add them and share a group link.")
                             .sbFont(.small).foregroundStyle(sb.mutedFg)
-                        Text(made.link).font(.system(.footnote, design: .monospaced)).foregroundStyle(sb.fg).textSelection(.enabled).lineLimit(2)
-                        HStack(spacing: 10) {
-                            Button("Copy link") { copyText(made.link, done: "Link copied") }.buttonStyle(.sb(.secondary, .small))
-                            ShareLink(item: made.link) { Text("Share") }.buttonStyle(.sb(.secondary, .small))
-                        }
+                        Button("Invite a friend first") {
+                            open = .link
+                            if link == nil { makeLink() }
+                        }.buttonStyle(.sb(.secondary, .small))
+                    } else {
+                        Button("Choose members") { choosingMembers = true }.buttonStyle(.sb(.primary, .small))
                     }
-                    SBField(placeholder: "e.g. Family, Book club", text: $groupName, autocap: .words, limit: 60, submit: createGroup)
-                    Text("You'll get a link to share with your group.").sbFont(.small).foregroundStyle(sb.mutedFg)
-                    Button(creating ? "Creating…" : "Create group", action: createGroup)
-                        .buttonStyle(.sb(.primary, .small))
-                        .disabled(creating || groupName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         } actions: {
@@ -777,6 +824,7 @@ private struct ConnectStep: View {
             }
             .buttonStyle(.sbPrimary)
         }
+        .sheet(isPresented: $choosingMembers) { NewGroupSheet() }
         .sheet(isPresented: $scanning) {
             ScannerSheet { text in
                 scanning = false
@@ -789,7 +837,7 @@ private struct ConnectStep: View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
                 open = open == which ? nil : which
-                if which == .link && link == nil { makeLink() }
+                if open == .link && link == nil { makeLink() }
             } label: {
                 HStack(spacing: 12) {
                     IconTile(icon: icon)
@@ -817,23 +865,11 @@ private struct ConnectStep: View {
     }
 
     private func makeLink() {
-        Task { link = await AppModel.shared.ask { try await $0.myInviteLink() } }
-    }
-
-    private func createGroup() {
-        let title = groupName.trimmingCharacters(in: .whitespaces)
-        guard !title.isEmpty, !creating else { return }
-        creating = true
+        guard !loadingLink else { return }
+        loadingLink = true
         Task {
-            defer { creating = false }
-            guard let id = await AppModel.shared.ask({ try await $0.createGroup(title: title, members: []) }) else { return }
-            groupName = ""
-            // Its link to share: joins wait for the creator's approval, for 7 days.
-            if let link = await AppModel.shared.ask({ try await $0.createGroupLink(group: id, approval: true, ttlS: GroupLinkShare.ttl, maxUses: 0) }) {
-                made = (title, link)
-            } else {
-                toast("\"\(title)\" is ready. Share its invite link from the group's info.")
-            }
+            defer { loadingLink = false }
+            link = await AppModel.shared.ask { try await $0.myInviteLink() }
         }
     }
 }

@@ -24,13 +24,16 @@ impl<T> std::fmt::Debug for Log<'_, T> {
 }
 impl<T: Exchange> Log<'_, T> {
     pub async fn request(&self, bytes: Vec<u8>) -> Result<Option<Vec<u8>>> {
-        rpc::Frame::parse(&bytes).ok_or(Error::Malformed)?;
+        let kind = rpc::Frame::parse(&bytes).ok_or(Error::Malformed)?.kind;
         let (status, response) = self.0.exchange(bytes).await?;
         match status {
             200 if response.len() <= rpc::MAX_WIRE => Ok(Some(response)),
             204 if response.is_empty() => Ok(None),
             400 | 403 => Err(Error::Verify),
             404 => Err(Error::Server(404)),
+            // A rejected creation has no remote state. Other operations
+            // keep their existing retry semantics, including lost responses.
+            429 if kind == rpc::CREATE => Err(Error::Server(429)),
             _ => Err(Error::Network),
         }
     }

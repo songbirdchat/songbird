@@ -411,7 +411,7 @@ private fun CallRow(call: CallEntry) {
                 }
             }
         }
-        if (chat != null) {
+        if (chat != null && !chat.leftGroup) {
             IconButton(
                 if (call.video) Icon.Video else Icon.Phone,
                 "${if (call.video) "Video call" else "Voice call"} $title",
@@ -443,9 +443,9 @@ fun CallInfoPage(callId: ByteArray) {
                 if (call.group) Tag("Group")
             }
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SBButton("Voice call", { chat?.let { CallCenter.call(it, false) } }, Modifier.weight(1f), ButtonKind.Secondary, ButtonSize.Medium, enabled = chat != null, icon = Icon.Phone)
-                SBButton("Video call", { chat?.let { CallCenter.call(it, true) } }, Modifier.weight(1f), ButtonKind.Secondary, ButtonSize.Medium, enabled = chat != null, icon = Icon.Video)
-                SBButton("Message", { if (chat != null) Nav.open(call.chat) }, Modifier.weight(1f), ButtonKind.Secondary, ButtonSize.Medium, enabled = chat != null, icon = Icon.Chats)
+                SBButton("Voice call", { chat?.let { CallCenter.call(it, false) } }, Modifier.weight(1f), ButtonKind.Secondary, ButtonSize.Medium, enabled = chat != null && !chat.leftGroup, icon = Icon.Phone)
+                SBButton("Video call", { chat?.let { CallCenter.call(it, true) } }, Modifier.weight(1f), ButtonKind.Secondary, ButtonSize.Medium, enabled = chat != null && !chat.leftGroup, icon = Icon.Video)
+                SBButton(if (chat?.leftGroup == true) "History" else "Message", { if (chat != null) Nav.open(call.chat) }, Modifier.weight(1f), ButtonKind.Secondary, ButtonSize.Medium, enabled = chat != null, icon = Icon.Chats)
             }
             SectionTitle(Times.day(call.atMs))
             SBGroup(inset = 62.dp) {

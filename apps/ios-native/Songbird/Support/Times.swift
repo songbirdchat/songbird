@@ -58,18 +58,22 @@ enum Times {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 
-    /// A disappearing-messages timer in words ("1 day", "Off").
+    /// Another client can set finer intervals. Keep the actual expiry visible.
     static func timer(_ secs: UInt64) -> String {
         switch secs {
-        case 0: "Off"
-        case ..<3600: "\(secs / 60) minutes"
-        case 3600: "1 hour"
-        case ..<86400: "\(secs / 3600) hours"
-        case 86400: "1 day"
-        case 604_800: "1 week"
-        case 2_419_200: "4 weeks"
-        case 7_776_000: "90 days"
-        default: secs % 86400 == 0 ? "\(secs / 86400) days" : "\(secs / 3600) hours"
+        case 0: return "Off"
+        case 604_800: return "1 week"
+        case 2_419_200: return "4 weeks"
+        default:
+            var parts: [String] = []
+            func part(_ n: UInt64, _ unit: String) {
+                if n > 0 { parts.append(n == 1 ? "1 \(unit)" : "\(n) \(unit)s") }
+            }
+            part(secs / 86_400, "day")
+            part(secs / 3600 % 24, "hour")
+            part(secs / 60 % 60, "minute")
+            part(secs % 60, "second")
+            return parts.joined(separator: " ")
         }
     }
 
@@ -80,4 +84,9 @@ enum Times {
         f.allowsNonnumericFormatting = false
         return f.string(fromByteCount: Int64(clamping: bytes))
     }
+}
+
+/// A disappearing timer set here must be an exact Core.set_timer preset.
+enum DisappearingTimer {
+    static let choices: [UInt32] = [0, 86_400, 604_800, 2_419_200]
 }

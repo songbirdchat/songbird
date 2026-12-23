@@ -88,7 +88,7 @@ fun PrivacyPage() {
         Box(Modifier.padding(top = 16.dp)) {
             SBGroup(inset = 16.dp) {
                 item {
-                    SettingToggle("Read receipts", "When it's off, you don't send or see read receipts, except in groups.", default = true, get = { it.readReceipts }) { copy(readReceipts = it) }
+                    SettingToggle("Read receipts", "Share and see read and played receipts in chats and groups, and Story views.", default = true, get = { it.readReceipts }) { copy(readReceipts = it) }
                 }
                 item {
                     SettingToggle("Typing indicators", "When it's off, people don't see when you're typing, and you don't see when they are.", default = true, get = { it.typingIndicators }) { copy(typingIndicators = it) }

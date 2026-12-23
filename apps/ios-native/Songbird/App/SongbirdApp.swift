@@ -58,11 +58,13 @@ struct RootView: View {
         } else if (model.state == .starting && !model.restarting) || (model.onboarded && Shield.shared.checking) {
             // Until the core said whether the app lock is on, nothing of the account shows.
             Color.clear
-        } else if model.onboarded || model.restarting {
-            // The same branch while the core starts again, so the screens keep their state.
+        } else if model.onboarded {
+            // A restart also occurs during registration. Mount the shell only after setup.
             MainShell()
         } else {
             OnboardingView()
+                // The app switcher must not capture invite, linking or recovery material.
+                .opacity(phase == .active ? 1 : 0)
         }
     }
 }

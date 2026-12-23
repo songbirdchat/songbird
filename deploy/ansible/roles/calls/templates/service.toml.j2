@@ -1,0 +1,20 @@
+# The webhook receiver shares call records with the API. LiveKit's routing
+# Valkey is separate and is used only by the SFUs.
+{% set data = hostvars[groups['data'][0]] %}
+[calls]
+webhook_listen = "127.0.0.1:{{ livekit_webhook_port }}"
+
+[calls.valkey_hot]
+addr = "{{ data.private_ip }}:6379"
+tls_domain = "{{ data.private_ip }}"
+tls_ca = "/etc/songbird/tls/ca.crt"
+tls_cert = "/etc/songbird/tls/tls.crt"
+tls_key = { file = "/etc/songbird/tls/tls.key" }
+pass = { file = "/run/songbird/secrets/valkey_hot_password" }
+
+[calls.livekit]
+secret = { file = "/run/songbird/secrets/calls_secret" }
+livekit_url = "wss://{{ calls_domain }}{{ ':8443' if 'edge' in group_names else '' }}"
+api_url = "http://127.0.0.1:7880"
+api_key = {{ secrets.livekit_api_key | to_json }}
+api_secret = { file = "/run/songbird/secrets/livekit_api_secret" }

@@ -1082,8 +1082,19 @@ or blocked senders, timestamps over a minute in the future, expired posts and fr
 before re-enabling. The local deadline is the earlier of sent or received time plus 24 hours.
 Store separately from chat history, with 24 frames per sender and 512 overall. Recheck
 visibility before returning downloaded media. Purge on opt-out, block or chat deletion.
-There are no automatic read receipts, transcript sync or history export. Envelope and
-encrypted object retention still follow the ordinary transport rules.
+The posting device stores a single copy and successful recipients under the same ID
+and deadline, with a limit of 24 own frames. No transcript sync or history export.
+Envelope and encrypted object retention still follow the ordinary transport rules.
+
+Two silent direct content bodies carry exactly the 16-byte original frame ID. Use a fresh
+outer message ID for each control. Neither adds a chat row or triggers a receipt.
+- Tag 21 (StoryView) reports an opened frame to its author when Stories and Read receipts
+  are enabled. Count an authenticated peer once, only in the live post's recorded audience.
+  Hide the list when Read receipts is off. Other devices may omit reports.
+- Tag 22 (StoryDelete) requests removal from each reached recipient after local deletion.
+  Match both authenticated author and ID. Remember removals for 24 hours plus the permitted
+  clock skew to handle reordered delivery, bounded to 48 per author and 1024 overall.
+  Unsupported clients, delivery failure or retained copies can defeat remote removal.
 
 ### 5.4 Chat messages (`DataMessage`)
 

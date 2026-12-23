@@ -374,14 +374,19 @@ fn with_sender(n: &mut Notice, chat: &ChatFacts, s: &Settings, sender: [u8; 16],
     n.group = chat.group;
 }
 
-/// The badge: unread messages in the chats the list shows at once — not muted, archived,
+/// The badge: unread messages in the chats the list shows at once — not muted, archived, blocked,
 /// locked (hidden behind the lock), message requests (strangers don't get to raise the
 /// count) or channels. A chat marked unread counts one when nothing in it is.
 #[must_use]
 pub(crate) fn badge(list: &[chats::ChatItem]) -> u32 {
     list.iter()
         .filter(|c| {
-            !c.muted && !c.state.archived && !c.locked && !c.request && c.kind != ChatKind::Channel
+            !c.muted
+                && !c.state.archived
+                && !c.blocked
+                && !c.locked
+                && !c.request
+                && c.kind != ChatKind::Channel
         })
         .map(|c| c.unread.max(u32::from(c.state.marked_unread)))
         .sum()
@@ -681,6 +686,7 @@ mod tests {
         chats::ChatItem {
             id: [1; 16],
             kind: ChatKind::Direct,
+            left_group: false,
             title: "Ana".into(),
             last_ms: 0,
             preview: String::new(),
@@ -713,7 +719,21 @@ mod tests {
         archived.state.archived = true;
         let mut muted = item(7);
         muted.muted = true;
-        let list = [item(2), marked, locked, request, archived, muted, item(0)];
+        let mut blocked = item(8);
+        blocked.blocked = true;
+        let mut channel = item(9);
+        channel.kind = ChatKind::Channel;
+        let list = [
+            item(2),
+            marked,
+            locked,
+            request,
+            archived,
+            muted,
+            blocked,
+            channel,
+            item(0),
+        ];
         assert_eq!(badge(&list), 3);
     }
 }

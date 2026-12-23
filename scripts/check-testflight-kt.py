@@ -13,8 +13,38 @@ import zipfile
 
 HOST = "api.songbird.chat"
 PINS = Path(__file__).resolve().parents[1] / "config/testflight/kt.json"
-#. SHA-256 of the public log key followed by the public VRF key, both decoded.
+# SHA-256 of the public log key followed by the public VRF key, both decoded.
 EXPECTED = "80dc2668075f0332dee8fb16623eb7f67808f94dfa24aa903a3f95f4cd9139d6"
+
+
+# Public backup and plan token issuance key. Compare offline first so
+# the service cannot silently substitute a different key at build time.
+TOKEN = PINS.with_name("token-1.hex").read_text().strip()
+TOKEN_HASH = "7a440337800356777500eb942684687ff384de272773cbf8af55f823665775b3"
+
+
+def verify_token(key):
+    if (not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key)
+            or hashlib.sha256(bytes.fromhex(key)).hexdigest() != TOKEN_HASH):
+        sys.exit("Unexpected Songbird public token key")
+
+
+def read_token_keys(raw):
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(data, dict) or type(data.get("current")) is not int or data["current"] != 1:
+            sys.exit("Unexpected active token key ID")
+        entries = data.get("keys")
+        if not isinstance(entries, list) or not all(
+            isinstance(k, dict) and type(k.get("id")) is int for k in entries
+        ):
+            sys.exit("Invalid token key list")
+        matches = [k.get("public") for k in entries if k["id"] == 1]
+        if len(matches) != 1:
+            sys.exit("Expected exactly one active token key")
+        verify_token(matches[0])
+    except (ValueError, RecursionError):
+        sys.exit("Invalid token key JSON")
 
 
 def verify(pair):
@@ -25,12 +55,13 @@ def verify(pair):
         sys.exit("Public log and VRF keys do not match the reviewed TestFlight pair")
 
 
-def read_pair(raw, *, manifest=False):
-    def unique(fields):
-        if len(dict(fields)) != len(fields):
-            raise ValueError
-        return dict(fields)
+def unique(fields):
+    if len(dict(fields)) != len(fields):
+        raise ValueError
+    return dict(fields)
 
+
+def read_pair(raw, *, manifest=False):
     try:
         obj = json.loads(raw, object_pairs_hook=unique)
     except (ValueError, RecursionError):
@@ -48,6 +79,8 @@ def check_app(app, manifest):
         try:
             with (app / binary).open("rb") as file:
                 with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    if data.find(TOKEN.encode()) < 0:
+                        sys.exit(f"Backup token key missing from {binary}")
                     if data.find(manifest) < 0:
                         sys.exit(f"Reviewed TestFlight manifest missing from {binary}")
         except (OSError, ValueError):
@@ -58,6 +91,7 @@ def check_bundle(bundle, manifest):
     """Play internal testing passes the same keys to Rust as compile-time hex."""
     pins = json.loads(manifest)
     missing = {pins[k].encode() for k in ("log", "vrf")}
+    missing.add(TOKEN.encode())
     try:
         with zipfile.ZipFile(bundle) as archive:
             with archive.open("base/lib/arm64-v8a/libsongbird_ffi.so") as core:
@@ -83,11 +117,17 @@ def live():
         if len(raw) > 4096:
             sys.exit("Oversized public key response")
         read_pair(raw)
+        conn.request("GET", "/v1/tokens/keys")
+        response = conn.getresponse()
+        raw = response.read(4097)
+        if response.status != 200 or len(raw) > 4096:
+            sys.exit("Cannot read the public backup token key")
+        read_token_keys(raw)
     except (OSError, http.client.HTTPException):
         sys.exit("Cannot verify the deployed transparency keys over HTTPS")
     finally:
         conn.close()
-    print("Deployed transparency keys match TestFlight")
+    print("Deployed transparency and backup token keys match the build")
 
 
 if __name__ == "__main__":
@@ -96,12 +136,13 @@ if __name__ == "__main__":
     parser.add_argument("--aab", type=Path, help="check the Play internal testing bundle")
     parser.add_argument("--live", action="store_true", help="compare against the unsigned API")
     args = parser.parse_args()
+    verify_token(TOKEN)
     manifest = PINS.read_bytes()
     read_pair(manifest, manifest=True)
     supplied = (os.getenv("SONGBIRD_KT_LOG_KEY"), os.getenv("SONGBIRD_KT_VRF_KEY"))
     if supplied != (None, None):
         verify(supplied)
-    print("TestFlight public transparency pins verified")
+    print("TestFlight public transparency and token pins verified")
     if args.app:
         check_app(args.app, manifest)
         print("Reviewed manifest present in Songbird and SongbirdNotify")

@@ -31,7 +31,7 @@ func agoText(_ ms: UInt64) -> String {
 /// The device's language for place names (two letters; the server knows en, de, fr, it).
 private var placeLanguage: String { String((Locale.current.language.languageCode?.identifier ?? "en").prefix(2)) }
 
-private func openSettings() {
+@MainActor private func openSettings() {
     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
 }
 
@@ -43,20 +43,24 @@ private func openSettings() {
 struct LocationPicker: View {
     let chatId: Data
     let done: () -> Void
-    /// Where the map was last left, this session; else the middle of Europe at country scale.
-    @MainActor private static var last = (center: GeoPoint(lat: 48, lon: 12), zoom: 5.0)
-    @State private var center = LocationPicker.last.center
-    @State private var zoom = LocationPicker.last.zoom
+    // A world overview is only shown on explicit request. It is never a pin.
+    @State private var center = GeoPoint(lat: 0, lon: 0)
+    @State private var zoom = 2.0
+    @State private var browsing = false
+    @State private var selectedPoint = false
+    @Environment(\.scenePhase) private var phase
     @State private var finder = LocationFinder(accuracy: kCLLocationAccuracyNearestTenMeters)
     @State private var fix: CLLocation?
     @State private var denied = false
-    @State private var locating = false
+    @State private var locating = true
     @State private var query = ""
     @State private var results: [FoundPlace] = []
     @State private var search = Search.idle
     @State private var nearby: [FoundPlace] = []
     @State private var nearbyLoaded = false
-    @State private var pinnedName = ""
+    @State private var descriptionAt: GeoPoint?
+    @State private var descriptionText = ""
+    private var pinnedName: String { descriptionAt == center ? descriptionText : "" }
     @State private var askingLive = false
     @Environment(\.sb) private var sb
 
@@ -65,8 +69,9 @@ struct LocationPicker: View {
     private var trimmed: String { query.trimmingCharacters(in: .whitespaces) }
     private var model: AppModel { AppModel.shared }
 
-    /// The map moved off the device's fix (or there's none): "Send this location" is offered.
+    /// Only a deliberate map move offers a pin separate from the current location.
     private var moved: Bool {
+        guard selectedPoint else { return false }
         guard let fix else { return true }
         return CLLocation(latitude: center.lat, longitude: center.lon).distance(from: fix) > 20
     }
@@ -91,7 +96,9 @@ struct LocationPicker: View {
         .task { await locate() }
         .task(id: Key(center, zoom)) { await settle() }
         .task(id: trimmed) { await find() }
-        .onDisappear { Self.last = (center, zoom) }
+        .onChange(of: phase) { _, next in
+            if next == .active && !locating && denied { Task { await locate() } }
+        }
         .confirmationDialog("Share live location", isPresented: $askingLive, titleVisibility: .visible) {
             Button("For 15 minutes") { startLive(900) }
             Button("For 1 hour") { startLive(3_600) }
@@ -151,13 +158,33 @@ struct LocationPicker: View {
 
     private var map: some View {
         ZStack {
-            SongbirdMap(center: $center, zoom: $zoom, interactive: true, marks: you)
-            if moved {
-                PinGlyph()
+            if fix == nil && !browsing {
+                sb.muted
+                VStack(spacing: 12) {
+                    if locating {
+                        ProgressView()
+                    } else {
+                        Glyph(.mapPin, size: 28).foregroundStyle(sb.mutedFg)
+                    }
+                    Text(locating ? "Finding your location…" : denied ? "Location access is off" : "Location unavailable")
+                        .sbFont(.body)
+                    Button("Choose on map") { browsing = true }
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                SongbirdMap(center: Binding(get: { center }, set: { point in
+                    if point != center { selectedPoint = true; center = point }
+                }), zoom: $zoom, interactive: true, marks: you)
+                if moved { PinGlyph() }
             }
-            if fix != nil, moved {
+            if fix != nil, moved || browsing {
                 IconButton(.mapPin, "Back to my location", filled: true) {
-                    if let fix { center = GeoPoint(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude); zoom = max(zoom, 16) }
+                    if let fix {
+                        selectedPoint = false
+                        browsing = false
+                        center = GeoPoint(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude)
+                        zoom = max(zoom, 16)
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -198,7 +225,7 @@ struct LocationPicker: View {
         .padding(.vertical, 4)
         .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
         .padding(.horizontal, 16)
-        if zoom >= 12 {
+        if zoom >= 12 && (selectedPoint || !browsing && fix != nil) {
             SectionTitle("Nearby places", inset: 32)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !nearbyLoaded {
@@ -261,25 +288,32 @@ struct LocationPicker: View {
         case .found(let lat, let lon, let accuracy):
             denied = false
             fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: Date())
-            center = GeoPoint(lat: lat, lon: lon)
-            zoom = 16
+            if !browsing && !selectedPoint {
+                center = GeoPoint(lat: lat, lon: lon)
+                zoom = 16
+            }
             if thenLive { askingLive = true }
         case .denied:
             denied = true
+            fix = nil
         default:
-            break
+            denied = false
+            fix = nil
         }
     }
 
     /// Once the map rests: the places near its centre and the pinned point's name, from the
     /// tiles on this device.
     private func settle() async {
+        nearbyLoaded = false
+        guard selectedPoint || !browsing && fix != nil else { return }
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled, let core = model.core, zoom >= 10 else { return }
         let at = center
         let name = (try? await core.describePlace(lat: at.lat, lon: at.lon)) ?? ""
         guard !Task.isCancelled else { return }
-        pinnedName = name
+        descriptionAt = at
+        descriptionText = name
         guard zoom >= 12 else { return }
         let found = (try? await core.nearbyPlaces(lat: at.lat, lon: at.lon)) ?? []
         guard !Task.isCancelled else { return }
@@ -295,7 +329,7 @@ struct LocationPicker: View {
         search = .searching
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else { return }
-        let near = fix != nil || zoom >= 8
+        let near = zoom >= 8 && (selectedPoint || !browsing && fix != nil)
         do {
             let found = try await core.searchPlaces(query: q, near: near, nearLat: center.lat, nearLon: center.lon, lang: placeLanguage)
             guard !Task.isCancelled else { return }
@@ -319,7 +353,6 @@ struct LocationPicker: View {
 
     private func send(name: String, address: String, at: GeoPoint) {
         let id = chatId
-        Self.last = (at, max(zoom, 15))
         done()
         Task {
             await AppModel.shared.run {

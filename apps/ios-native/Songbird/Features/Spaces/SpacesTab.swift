@@ -1,7 +1,7 @@
 import SongbirdCore
 import SwiftUI
 
-/// The Spaces tab (..15): spaces as blocks with their groups (a community around
+/// The Spaces tab: spaces as blocks with their groups (a community around
 /// its announcement group), and the channels followed with "Find channels".
 struct SpacesTab: View {
     @State private var spaces: [Data: [Data]] = [:]
@@ -70,7 +70,7 @@ struct SpacesTab: View {
         .navigationTitle("Spaces")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { creating = .community } label: { Glyph(.plus, size: 22).accessibilityLabel("New space") }
+                Button { creating = .community } label: { Glyph(.plus, size: 22) }.accessibilityLabel("New space")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppModel.chatDetailsChanged)) { _ in revision &+= 1 }
@@ -128,7 +128,7 @@ struct SpaceGroupRow: View {
     }
 }
 
-/// One row of the Spaces tab (NSH's list_row): a 40pt lane, a one-line title and a one-line
+/// One row of the Spaces tab: a 40pt lane, a one-line title and a one-line
 /// subtitle, so every row keeps one height (72 on phones).
 struct SpaceRow<Leading: View, Trailing: View>: View {
     let title: String
@@ -181,7 +181,7 @@ struct SquareTile: View {
     }
 }
 
-/// A space's mark (NSH's community_mark): its colour in a rounded square with the small
+/// A space's mark: its colour in a rounded square with the small
 /// Spaces badge the chat list puts on groups, ringed in the surface it sits on.
 struct SpaceMark: View {
     let name: String
@@ -348,7 +348,7 @@ struct CommunityScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { Nav.shared.push(.chatInfo(communityId)) } label: { Glyph(.info, size: 22).accessibilityLabel("Space info") }
+                Button { Nav.shared.push(.chatInfo(communityId)) } label: { Glyph(.info, size: 22) }.accessibilityLabel("Space info")
             }
         }
         .task { await load() }

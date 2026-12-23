@@ -29,7 +29,7 @@ struct LockScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        PasscodeLayout {
             Spacer(minLength: 24)
             LockHero(icon: .lock)
             Text("Songbird is locked")
@@ -180,6 +180,22 @@ struct LockHero: View {
 }
 
 // MARK: - The keypad
+
+/// Keep all keypad rows reachable in landscape and with larger text.
+/// Fill taller screens so the lock screen's spacers can still center it.
+struct PasscodeLayout<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        GeometryReader { area in
+            ScrollView {
+                VStack(spacing: 0, content: content)
+                    .frame(maxWidth: .infinity, minHeight: area.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
 
 /// The app lock's passcode: six digits (the core's `PASSCODE_DIGITS`).
 enum Passcode {
@@ -383,7 +399,7 @@ struct SetPasscodePage: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        VStack(spacing: 0) {
+        PasscodeLayout {
             LockHero(icon: .lock).padding(.top, 24)
             Text(confirming ? "Type it again to confirm." : "Choose six digits. Songbird asks for them when you open it. They stay on this device.")
                 .sbFont(.body)
@@ -445,7 +461,7 @@ struct TurnOffAppLockPage: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        VStack(spacing: 0) {
+        PasscodeLayout {
             LockHero(icon: .unlock).padding(.top, 24)
             Text("Enter your passcode to turn off app lock.")
                 .sbFont(.body)

@@ -23,6 +23,43 @@ fn prune(store: &Store) -> Result<()> {
     Ok(())
 }
 
+/// Keep supplements only for a still-pending invitation from this very
+/// session peer. Matching permits bounded storage, never admission or use.
+/// The invitation header was checked before hold. Both PG1I and PG1J start
+/// with the same group and recipient fields after the four-byte tag.
+pub(super) fn pending_until(
+    store: &Store,
+    sender: &Decrypted,
+    identity: &[u8; 32],
+    group: Id,
+    recipient: Id,
+) -> Result<Option<u64>> {
+    let conn = store.db_ref();
+    if !db(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg1_deferred')",
+        [],
+        |r| r.get::<_, bool>(0),
+    ))? {
+        return Ok(None);
+    }
+    db(conn.query_row(
+        "SELECT max(expires) FROM pg1_deferred
+         WHERE account=?1 AND device=?2 AND identity=?3 AND expires>?4
+         AND substr(body,1,4) IN (?5,?6) AND substr(body,5,16)=?7 AND substr(body,21,16)=?8",
+        params![
+            sender.account,
+            sender.device,
+            identity,
+            now_ms() / 1000,
+            b"PG1I",
+            b"PG1J",
+            group,
+            recipient
+        ],
+        |r| r.get(0),
+    ))
+}
+
 pub(crate) fn hold(
     store: &Store,
     msg: &Decrypted,
@@ -164,6 +201,43 @@ impl<N: Net> Messenger<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "synthetic encrypted store")]
+    fn supplements_require_the_same_pending_inviter_and_recipient() {
+        let store = Store::memory(&[44; 32]).unwrap();
+        let mut msg = Decrypted {
+            account: [1; 16],
+            device: [2; 16],
+            plaintext: Zeroizing::new([b"PG1I".as_slice(), &[3; 16], &[4; 16]].concat()),
+            new_session: false,
+        };
+        let matches = |m: &Decrypted| {
+            pending_until(&store, m, &[5; 32], [3; 16], [4; 16])
+                .unwrap()
+                .is_some()
+        };
+        assert!(!matches(&msg));
+        hold(&store, &msg, [5; 32], |_, _| Ok(())).unwrap();
+        assert!(matches(&msg));
+        for (identity, group, recipient) in [(6, 3, 4), (5, 6, 4), (5, 3, 6)] {
+            assert_eq!(
+                pending_until(&store, &msg, &[identity; 32], [group; 16], [recipient; 16]).unwrap(),
+                None
+            );
+        }
+        msg.device = [6; 16];
+        assert!(!matches(&msg));
+        msg.device = [2; 16];
+        msg.account = [6; 16];
+        assert!(!matches(&msg));
+        msg.account = [1; 16];
+        store
+            .db_ref()
+            .execute("UPDATE pg1_deferred SET expires=0", [])
+            .unwrap();
+        assert!(!matches(&msg));
+    }
+
     #[test]
     #[allow(clippy::unwrap_used, reason = "synthetic encrypted store")]
     fn holding_an_invite_is_atomic_bounded_and_expires() {

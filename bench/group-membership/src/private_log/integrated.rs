@@ -1467,19 +1467,25 @@ mod native {
             .save_sessions(&a.sessions, &(b.local.account, b.local.device))
             .unwrap();
         let mut alice = Messenger::open(store, net(), None).unwrap();
-        assert!(matches!(
-            alice
-                .create_private_group(G, "Private", &[b.local.account])
-                .await,
-            Err(Error::Network)
-        ));
+        // The group was created. Only the first Welcome acknowledgement
+        // was lost, so the caller sees one group with a pending invitation.
+        alice
+            .create_private_group(G, "Private", &[b.local.account])
+            .await
+            .unwrap();
+        assert_eq!(sent.borrow().len(), 1);
+        assert_eq!(alice.private_group_ids().unwrap(), [G]);
+        assert!(alice.private_invitations_pending(G).unwrap());
         let mut alice = Messenger::open(alice.store, net(), None).unwrap();
+        assert!(alice.private_invitations_pending(G).unwrap());
         assert!(alice.outbox_waits().unwrap());
         alice.flush_queued().await.unwrap();
         assert!(!alice.outbox_waits().unwrap());
+        assert!(!alice.private_invitations_pending(G).unwrap());
         alice.resume_private_group(G).await.unwrap();
+        assert_eq!(alice.private_group_ids().unwrap(), [G]);
         assert_eq!(sent.borrow().len(), 2);
-        assert_eq!(sent.borrow()[0], sent.borrow()[1]);
+        assert!(sent.borrow()[0] == sent.borrow()[1]);
         assert_eq!(alice.group_title(&G).unwrap(), "Private");
         let store = Store::memory(&random::<32>().unwrap()).unwrap();
         store.save_local(&b.local).unwrap();

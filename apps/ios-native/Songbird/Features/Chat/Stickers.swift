@@ -56,22 +56,21 @@ struct GifGrid: View {
     /// The maker's way: the GIF's file, fetched through the proxy.
     var picked: ((Data) -> Void)?
     private static let categories: [(symbol: String, label: String, term: String)] = [
-        ("🔥", "Trending", ""),
-        ("😂", "Funny", "funny"),
-        ("❤️", "Love", "love"),
-        ("👋", "Hello", "hello"),
-        ("🥳", "Celebrate", "celebrate"),
-        ("👏", "Bravo", "applause"),
-        ("🤗", "Hugs", "hug"),
-        ("🥹", "Thanks", "thank you"),
-        ("😮", "Wow", "surprised"),
-        ("😢", "Sad", "sad"),
-        ("🙄", "Seriously?", "eye roll"),
-        ("😤", "Angry", "angry"),
-        ("🐾", "Cute", "cute animals"),
-        ("🎂", "Birthday", "happy birthday"),
-        ("🌙", "Good night", "good night"),
+        ("clock", "Recent", "recent"), ("star", "Favorites", "stars"),
+        ("chart.line.uptrend.xyaxis", "Trending", ""), ("face.smiling", "Funny", "funny"),
+        ("heart", "Love", "love"), ("cloud.rain", "Sad", "sad"),
+        ("hand.thumbsup", "Yes", "thumbs up"), ("party.popper", "Celebrate", "celebrate"),
+        ("hand.wave", "Hello", "hello"), ("hands.clap", "Bravo", "applause"),
+        ("hands.sparkles", "Thanks", "thank you"), ("pawprint", "Cute", "cute animals"),
+        ("birthday.cake", "Birthday", "happy birthday"), ("moon.stars", "Good night", "good night"),
+        ("hand.thumbsdown", "No", "nope"), ("face.dashed", "Wow", "surprised"),
+        ("flame", "Angry", "angry"), ("figure.2", "Hugs", "hug"), ("eyes", "Seriously?", "eye roll")
     ]
+    @State private var category: String? = ""
+    private var shelf: GifShelf { AppModel.shared.gifShelf }
+    private var local: Bool { category == "recent" || category == "stars" }
+    private var entries: [GifShelf.Entry] { local ? shelf.entries(category ?? "") : [] }
+    private var term: String { category ?? query.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var preview: GifInfo?
     @State private var generation = 0
     @State private var retry = 0
@@ -81,7 +80,6 @@ struct GifGrid: View {
     @State private var next: UInt32?
     @State private var phase = Phase.loading
     @State private var more = false
-    @State private var stills: [String: UIImage] = [:]
     @Environment(\.sb) private var sb
 
     enum Phase { case loading, shown, failed }
@@ -90,7 +88,10 @@ struct GifGrid: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Glyph(.search, size: 16).foregroundStyle(sb.mutedFg)
-                TextField("Search GIFs", text: $query)
+                TextField("Search GIFs", text: Binding(get: { query }, set: {
+                    query = $0
+                    category = $0.isEmpty ? "" : nil
+                }))
                     .sbFont(.body)
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
@@ -98,7 +99,7 @@ struct GifGrid: View {
                         if new.unicodeScalars.count > 64 { query = String(new.unicodeScalars.prefix(64)) }
                     }
                 if !query.isEmpty {
-                    IconButton(.close, "Clear search", size: 16) { query = "" }
+                    IconButton(.close, "Clear search", size: 16) { query = ""; category = "" }
                 }
             }
             .padding(.horizontal, 12)
@@ -107,78 +108,76 @@ struct GifGrid: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Self.categories, id: \.term) { item in
-                        let selected = item.term == query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                        Button {
-                            query = item.term
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(item.symbol)
-                                Text(item.label).sbFont(.small, .semibold)
-                            }
-                            .padding(.horizontal, 12).frame(minHeight: 36)
-                            .foregroundStyle(selected ? sb.onPrimary : sb.fg)
-                            .background(selected ? sb.primary : sb.muted, in: Capsule())
-                        }
-                        .buttonStyle(PressDim())
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+            if local {
+                HStack {
+                    Text(category == "recent" ? "Recent · On this device" : "Favorites · On this device")
+                        .sbFont(.small, .semibold)
+                    Spacer()
+                    if category == "recent" && !entries.isEmpty {
+                        Button("Clear") { shelf.clearRecent() }
                     }
-                }.padding(.horizontal, 16)
-            }.padding(.bottom, 8)
-
+                }.padding(.horizontal, 16).padding(.bottom, 8)
+            }
             Group {
-                switch phase {
-                case .loading:
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .failed:
-                    VStack {
-                        Text("GIFs couldn’t be loaded").sbFont(.body)
-                        Button("Try again") { retry += 1 }
-                    }
-                case .shown where gifs.isEmpty:
-                    EmptyState(icon: .search, title: "No GIFs found", message: "Try another word.")
-                case .shown:
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-                            ForEach(gifs, id: \.id) { g in
-                                Button { preview = g } label: { tile(g) }
-                                    .buttonStyle(PressDim())
-                                    .accessibilityLabel("Preview GIF")
-                                    .onAppear { if g.id == gifs.last?.id { loadMore() } }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        if more { ProgressView().padding() }
-                        if moreFailed { Button("Try loading more", action: loadMore).padding() }
+                if local {
+                    if entries.isEmpty {
+                        EmptyState(icon: category == "recent" ? .clock : .star,
+                                   title: category == "recent" ? "No recent GIFs" : "No favorites yet",
+                                   message: category == "recent" ? "GIFs you send appear here." : "Open a GIF and tap the star.")
+                    } else { results(entries.map(\.gif)) }
+                } else {
+                    switch phase {
+                    case .loading: ProgressView()
+                    case .failed: Button("Couldn’t load GIFs · Try again") { retry += 1 }
+                    case .shown where gifs.isEmpty:
+                        EmptyState(icon: .search, title: "No GIFs found", message: "Try another word.")
+                    case .shown: results(gifs)
                     }
                 }
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Self.categories, id: \.term) { item in
+                        let selected = item.term == category
+                        Button {
+                            category = item.term
+                            query = ""
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        } label: {
+                            Image(systemName: item.symbol).font(.system(size: 20, weight: .medium))
+                                .frame(width: 44, height: 44)
+                                .foregroundStyle(selected ? sb.fg : sb.mutedFg)
+                                .background(selected ? sb.muted : Color.clear, in: Circle())
+                        }
+                        .buttonStyle(PressDim())
+                        .accessibilityLabel(item.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 8)
+            }.fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             Text("Powered by GIPHY  ·  Private search via Songbird")
-                .sbFont(.caption).foregroundStyle(sb.mutedFg).padding(.vertical, 6)
+                .sbFont(.caption).foregroundStyle(sb.mutedFg).padding(.vertical, 4)
         }
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             if let gif = preview {
-                GifPreview(gif: gif, makingSticker: picked != nil) { bytes in
-                    preview = nil
-                    pick(bytes)
+                GifPreview(gif: gif, cached: entries.first { $0.gif.id == gif.id }?.data, makingSticker: picked != nil) { bytes, original, caption in
+                    await pick(bytes, gif: gif, original: original, caption: caption)
                 }.presentationDetents([.medium, .large])
             }
         }
-        .task(id: "\(retry)/\(query)") {
+        .task(id: ObjectIdentifier(shelf)) { shelf.load() }
+        .task(id: "\(retry)/\(local)/\(term)") {
             generation += 1
             let current = generation
-            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let term = self.term
             phase = .loading
             more = false
             moreFailed = false
             next = nil
             gifs.removeAll()
-            stills.removeAll()
+            guard !local else { return }
             if !Self.categories.contains(where: { $0.term == term }) { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled else { return }
             guard let core = AppModel.shared.core else { phase = .failed; return }
@@ -195,33 +194,41 @@ struct GifGrid: View {
         }
     }
 
-    private func tile(_ g: GifInfo) -> some View {
-        let ratio = CGFloat(max(g.width, 1)) / CGFloat(max(g.height, 1))
-        return Rectangle()
-            .fill(sb.secondary)
-            .aspectRatio(max(0.6, min(ratio, 1.8)), contentMode: .fit)
-            .overlay {
-                if let still = stills[g.still] {
-                    Image(uiImage: still).resizable().scaledToFill()
+    private func results(_ items: [GifInfo]) -> some View {
+        let ratios = items.map { max(0.55, min(2, CGFloat($0.width) / CGFloat(max(1, $0.height)))) }
+        let columns = GifLayout.columns(ratios)
+        return ScrollView {
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(0..<3, id: \.self) { column in
+                    LazyVStack(spacing: 4) {
+                        ForEach(columns[column].map { items[$0] }, id: \.id) { gif in
+                            Button { preview = gif } label: {
+                                GifThumbnail(gif: gif, cached: entries.first { $0.gif.id == gif.id }?.data,
+                                             active: preview == nil)
+                            }
+                            .buttonStyle(PressDim())
+                            .accessibilityLabel("Preview GIF")
+                            .onAppear { if !local && gif.id == items.last?.id { loadMore() } }
+                        }
+                    }.frame(maxWidth: .infinity)
                 }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: sb.r.small, style: .continuous))
-            .task(id: g.still) {
-                guard stills[g.still] == nil, let core = AppModel.shared.core,
-                      let data = try? await core.gifFile(path: g.still), let image = UIImage(data: data), !Task.isCancelled else { return }
-                stills[g.still] = image
-            }
+            }.padding(.horizontal, 8)
+            if more { ProgressView().padding() }
+            if moreFailed { Button("Try loading more", action: loadMore).padding() }
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .id(generation)
     }
 
     private func loadMore() {
         guard let offset = next, !more, let core = AppModel.shared.core else { return }
         more = true
-        let q = query
+        let q = term
         let current = generation
         moreFailed = false
         Task {
             let page = try? await core.gifs(query: q, offset: offset)
-            guard generation == current, q == query else { return }
+            guard generation == current, q == term, !local else { return }
             more = false
             guard let page else { moreFailed = true; return }
             var seen = Set(gifs.map(\.id))
@@ -232,68 +239,166 @@ struct GifGrid: View {
         }
     }
 
-    private func pick(_ data: Data) {
-        if let picked { picked(data); return }
+    private func pick(_ data: Data, gif: GifInfo, original: Data, caption: String) async {
+        if let picked { preview = nil; picked(data); return }
         guard let chat = chatId, let file = Outgoing.photo(data, hd: true) else {
             toast("The GIF couldn’t be prepared.")
             return
         }
+        let history = shelf
+        let sent = await AppModel.shared.run { _ = try await $0.sendFiles(chat: chat, files: [file], caption: caption) }
+        guard sent else { return }
+        if let target = AppModel.shared.chat(chat), !target.locked, target.timerSecs == 0 {
+            history.used(.init(gif: gif, data: original))
+        }
+        preview = nil
         done()
-        Task { await AppModel.shared.run { _ = try await $0.sendFiles(chat: chat, files: [file], caption: "") } }
     }
 }
 
-/// Decode just the current frame. Scrolling the results only downloads stills.
+private struct GifThumbnail: View {
+    let gif: GifInfo
+    let cached: Data?
+    let active: Bool
+    @Environment(\.sb) private var sb
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var bytes: Data?
+    @State private var failed = false
+
+    var body: some View {
+        let autoplay = !reduced && Playful.on
+        let path = autoplay ? gif.gif : gif.still
+        return sb.secondary
+            .aspectRatio(max(0.55, min(2, CGFloat(gif.width) / CGFloat(max(1, gif.height)))), contentMode: .fit)
+            .overlay {
+                if let data = cached ?? bytes {
+                    if data.starts(with: "GIF8".utf8) {
+                        GifPlayer(data: data, fill: true, maxSide: 320, active: active).id(path)
+                    } else if let still = UIImage(data: data) {
+                        Image(uiImage: still).resizable().scaledToFill()
+                    }
+                } else if failed { Image(systemName: "arrow.clockwise") }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .contentShape(Rectangle())
+            .task(id: path) {
+                guard cached == nil else { return }
+                failed = false
+                try? await Task.sleep(for: .milliseconds(130))
+                guard !Task.isCancelled, let core = AppModel.shared.core else { return }
+                var result = try? await core.gifFile(path: path)
+                if result == nil && autoplay && !Task.isCancelled { result = try? await core.gifFile(path: gif.still) }
+                guard !Task.isCancelled else { return }
+                bytes = result
+                failed = result == nil
+            }
+            .onDisappear { bytes = nil }
+    }
+}
+
 private struct GifPreview: View {
     let gif: GifInfo
+    let cached: Data?
     let makingSticker: Bool
-    let send: (Data) -> Void
+    let send: (Data, Data, String) async -> Void
+    @State private var caption = ""
+    @State private var discard = false
+    private var changed: Bool { edited != nil || !caption.isEmpty }
+    private var words: String { caption.trimmingCharacters(in: .whitespacesAndNewlines) }
+    @State private var editing = false
+    @State private var recipe = PhotoRecipe()
+    @State private var edited: Data?
+    @State private var revision = 0
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var frame: UIImage?
     @State private var file: Data?
+    @State private var ready = false
     @State private var failed = false
     @State private var attempt = 0
     @State private var sent = false
+    private var shelf: GifShelf { AppModel.shared.gifShelf }
 
     var body: some View {
         NavigationStack {
             Group {
                 if failed { Button("Retry preview") { attempt += 1 } }
-                else if let frame { Image(uiImage: frame).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 16)) }
-                else { ProgressView() }
+                else if let file {
+                    GifPlayer(data: edited ?? file, controls: true, onReady: { ready = true })
+                        .id(revision)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                } else { ProgressView() }
             }
             .padding()
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Powered by GIPHY").font(.caption).foregroundStyle(.secondary)
+                        if edited != nil {
+                            Button("Revert") {
+                                ready = false
+                                edited = nil
+                                recipe = PhotoRecipe()
+                                revision += 1
+                            }
+                        }
+                    }
+                    if !makingSticker && file != nil {
+                        TextField("Add a caption", text: $caption, axis: .vertical)
+                            .textFieldStyle(.roundedBorder).lineLimit(1...3)
+                        if words.utf8.count > 4096 { Text("Caption too long").font(.caption).foregroundStyle(.red) }
+                    }
+                }.padding(.horizontal).disabled(sent)
+            }
             .navigationTitle("GIF preview")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back") { if changed { discard = true } else { dismiss() } }.disabled(sent)
+                }
+                if !makingSticker {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Edit") { editing = true }.disabled(!ready || sent)
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        if let file { shelf.toggle(.init(gif: gif, data: file)) }
+                    } label: { Image(systemName: shelf.saved(gif.id) ? "star.fill" : "star") }
+                    .accessibilityLabel(shelf.saved(gif.id) ? "Remove from favorites" : "Add to favorites")
+                    .disabled(!ready || !shelf.ready)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(makingSticker ? "Use GIF" : "Send") {
-                        if !sent, let file { sent = true; send(file) }
-                    }.disabled(file == nil || sent)
+                        guard !sent, let file else { return }
+                        sent = true
+                        Task {
+                            await send(edited ?? file, file, words)
+                            sent = false
+                        }
+                    }.disabled(!ready || sent || words.utf8.count > 4096)
+                }
+            }
+        }
+        .interactiveDismissDisabled(changed || sent)
+        .confirmationDialog("Discard changes?", isPresented: $discard) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+        }
+        .fullScreenCover(isPresented: $editing) {
+            if let file {
+                ChatPhotoEditor(data: file, hd: AppModel.shared.settings?.hdUploads ?? false,
+                                initial: recipe, tool: .trim) { changes, result in
+                    recipe = changes
+                    edited = result.bytes
+                    ready = false
+                    revision += 1
                 }
             }
         }
         .task(id: attempt) {
             failed = false
+            if let cached { file = cached; return }
             guard let bytes = try? await AppModel.shared.core?.gifFile(path: gif.gif), !Task.isCancelled,
-                  bytes.starts(with: Data("GIF8".utf8)), let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                  CGImageSourceGetCount(source) > 0 else { failed = true; return }
-            let count = CGImageSourceGetCount(source)
-            var index = 0
-            while !Task.isCancelled {
-                let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
-                guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, opts) else { failed = true; file = nil; return }
-                frame = UIImage(cgImage: image)
-                if file == nil { file = bytes }
-                if reduced || !Playful.on || count == 1 { return }
-                let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-                let info = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-                let delay = (info?[kCGImagePropertyGIFUnclampedDelayTime] ?? info?[kCGImagePropertyGIFDelayTime]) as? Double ?? 0.1
-                try? await Task.sleep(for: .seconds(delay < 0.02 ? 0.1 : min(delay, 10)))
-                index = (index + 1) % count
-            }
+                  bytes.starts(with: "GIF8".utf8) else { failed = true; return }
+            file = bytes
         }
     }
 }

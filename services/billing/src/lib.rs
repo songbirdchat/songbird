@@ -740,7 +740,12 @@ impl Billing {
             {
                 return error(StatusCode::SERVICE_UNAVAILABLE, "provider");
             }
-            if self.store.mollie_cancelled(&key).await.is_err() {
+            if self
+                .store
+                .mollie_cancelled(&key, row.subscription.as_deref())
+                .await
+                .is_err()
+            {
                 return empty(StatusCode::SERVICE_UNAVAILABLE);
             }
             // Cancelled again: a later resume may start renewal once more.
@@ -826,7 +831,12 @@ impl Billing {
                 return error(StatusCode::SERVICE_UNAVAILABLE, "provider");
             }
         };
-        if self.store.mollie_resumed(&key, &id).await.is_err() {
+        if self
+            .store
+            .mollie_resumed(&key, row.subscription.as_deref(), row.state.paid, &id)
+            .await
+            .is_err()
+        {
             // Not recorded: the new subscription is cancelled again, so nothing charges unseen.
             let _ = m.cancel(customer, &id).await;
             let _ = self.store.forget(&claim).await;

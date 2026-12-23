@@ -268,16 +268,7 @@ impl Group {
         let chat = self.chat;
         let info = self.read.as_ref().map(|r| &r.info);
         let channel = info.is_some_and(|i| i.channel);
-        let line = info.map(|info| {
-            if info.channel {
-                format!(
-                    "Channel · {}",
-                    count(info.members.len(), "follower", "followers")
-                )
-            } else {
-                format!("Group · {}", count(info.members.len(), "member", "members"))
-            }
-        });
+        let line = info.map(membership_summary);
         let mut tiles = div().w_full().flex().justify_center().gap_3().pt_2();
         if channel {
             let muted = self.model.read(cx).chat(chat).is_some_and(|c| c.muted);
@@ -357,6 +348,21 @@ impl Group {
             .children(line.map(|line| said(line, dt::font::SMALL, 18., l.p.muted_foreground)))
             .child(tiles)
     }
+}
+
+fn membership_summary(info: &GroupInfo) -> String {
+    let mut line = if info.channel {
+        format!(
+            "Channel · {}",
+            count(info.members.len(), "follower", "followers")
+        )
+    } else {
+        format!("Group · {}", count(info.members.len(), "member", "members"))
+    };
+    if info.invitations_pending {
+        line.push_str(" · Invitations pending");
+    }
+    line
 }
 
 impl Render for Group {
@@ -1393,6 +1399,7 @@ mod tests {
             title: "Trip".to_owned(),
             removal_pending: false,
             missing_devices: false,
+            invitations_pending: false,
             about: String::new(),
             channel: false,
             my_role,
@@ -1411,6 +1418,26 @@ mod tests {
             may_moderate: true,
             receipts: true,
         }
+    }
+
+    #[test]
+    fn roster_size_does_not_imply_invitation_delivery() {
+        let mut group = info(
+            GroupRole::Owner,
+            vec![
+                member("Ana", GroupRole::Owner, true),
+                member("Mara", GroupRole::Member, false),
+            ],
+        );
+        group.invitations_pending = true;
+        assert_eq!(
+            membership_summary(&group),
+            "Group · 2 members · Invitations pending"
+        );
+        group.invitations_pending = false;
+        assert_eq!(membership_summary(&group), "Group · 2 members");
+        group.channel = true;
+        assert_eq!(membership_summary(&group), "Channel · 2 followers");
     }
 
     #[test]

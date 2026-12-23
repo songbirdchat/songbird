@@ -38,7 +38,7 @@ const MAX_GIF_OFFSET: u32 = 4_999;
 const GIF_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The largest GIF file taken (the proxy sends the provider's downsized renditions).
-const MAX_GIF_BYTES: usize = 15 * 1024 * 1024;
+pub(crate) const MAX_GIF_BYTES: usize = 15 * 1024 * 1024;
 
 /// What a pack is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

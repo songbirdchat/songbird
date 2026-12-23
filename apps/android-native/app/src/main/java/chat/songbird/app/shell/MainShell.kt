@@ -59,6 +59,8 @@ import chat.songbird.app.chats.NewChatSheet
 import chat.songbird.app.chats.NewGroupSheet
 import chat.songbird.app.chats.ScannerSheet
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.canOpenNotification
+import chat.songbird.app.you.Shield
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
@@ -136,8 +138,10 @@ fun MainShell() {
     LaunchedEffect(Nav.tab) {
         if (Nav.tab == Tab.Calls) AppModel.prefs.edit().putLong("callsSeenMs", System.currentTimeMillis()).apply()
     }
-    LaunchedEffect(AppModel.openRequest) {
-        AppModel.openRequest?.let { Nav.open(it); AppModel.openRequest = null }
+    val tapped = AppModel.openRequest
+    val canOpen = canOpenNotification(AppModel.ready, AppModel.inFront, Shield.locked || Shield.checking)
+    LaunchedEffect(tapped, canOpen) {
+        if (tapped != null && canOpen && !Shield.locked && !Shield.checking) AppModel.takeNotification(tapped)
     }
     LaunchedEffect(AppModel.pendingLink) {
         AppModel.pendingLink?.let { Nav.follow(it); AppModel.pendingLink = null }
@@ -231,7 +235,9 @@ private fun Bar() {
 @Composable
 private fun Rail() {
     val t = sb
-    NavigationRail(containerColor = t.p.sidebar, contentColor = t.fg, windowInsets = WindowInsets(0)) {
+    // Keep the first destination below the system bars on edge-to-edge tablets.
+    // The parent consumes the status inset when a call already occupies it.
+    NavigationRail(containerColor = t.p.sidebar, contentColor = t.fg) {
         Tab.entries.forEach { tab ->
             val count = badge(tab)
             NavigationRailItem(
@@ -261,12 +267,12 @@ private fun missedCalls(): Int {
 }
 
 /**
- * The tab's badge: unread messages in chats that aren't archived, muted or requests,
+ * The tab's badge: unread messages in chats that aren't archived, muted, blocked or requests,
  * "999+" past 999; missed calls on Calls.
  */
 private fun badge(tab: Tab): String? {
     val n = when (tab) {
-        Tab.Chats -> AppModel.chats.filter { !it.archived && !it.request && !it.muted }.sumOf { it.unread.toInt() }
+        Tab.Chats -> AppModel.chats.filter { !it.archived && !it.request && !it.blocked && !it.muted }.sumOf { it.unread.toInt() }
         Tab.Calls -> missedCalls()
         else -> 0
     }

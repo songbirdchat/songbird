@@ -1,7 +1,10 @@
 ---
-# Calls hosts: LiveKit, its dedicated Valkey (on the first calls host),
+# Calls hosts: LiveKit, its dedicated Valkey (on the pinned calls host),
 # a public TLS front for signalling, a mutual-TLS tunnel for `api`'s room-service calls, and the
 # second IPv4 that TURN/TLS listens on.
+
+- name: Validate the LiveKit routing host
+  ansible.builtin.import_tasks: routing.yml
 
 - name: The TURN address on the public interface (hcloud floating IP)
   ansible.builtin.copy:
@@ -13,7 +16,7 @@
         ethernets:
           eth0:
             addresses: ["{{ turn_ip }}/32"]
-  when: turn_ip | default("", true)
+  when: turn_ip | default("", true) | length > 0
   notify: Apply netplan
 
 # LiveKit binds TURN to that address below: apply it now, not at the end of the play.
@@ -27,9 +30,9 @@
     owner: "999"
     group: "999"
     mode: "0700"
-  when: inventory_hostname == groups['calls'][0]
+  when: inventory_hostname == songbird_livekit_router
 
-- name: LiveKit's Valkey (first calls host; private address, mutual TLS, no persistence)
+- name: LiveKit's Valkey (pinned calls host; private address, mutual TLS, no persistence)
   community.docker.docker_container:
     name: songbird-valkey-livekit
     image: "{{ images.valkey }}"
@@ -53,19 +56,29 @@
     security_opts: [no-new-privileges]
     cap_drop: [ALL]
   no_log: true
-  when: inventory_hostname == groups['calls'][0]
+  when: inventory_hostname == songbird_livekit_router
+
+- name: Check that the pinned router is listening before starting each SFU
+  ansible.builtin.wait_for:
+    host: "{{ hostvars[songbird_livekit_router].private_ip }}"
+    port: "{{ livekit_valkey_port }}"
+    timeout: 30
+  changed_when: false
 
 - name: LiveKit configuration
   ansible.builtin.template:
     src: livekit.yaml.j2
     dest: /etc/songbird/livekit.yaml
     mode: "0600"
+  register: livekit_config
   no_log: true
 
 - name: LiveKit SFU
   community.docker.docker_container:
     name: songbird-livekit
     image: "{{ images.livekit }}"
+    # The single-file bind mount otherwise keeps the previous template inode.
+    recreate: "{{ livekit_config.changed }}"
     network_mode: host
     restart_policy: unless-stopped
     command: [--config, /etc/livekit.yaml]

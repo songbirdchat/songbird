@@ -627,7 +627,60 @@ async fn the_services_work_end_to_end_with_no_ui() {
             .unread,
         before
     );
+    let own = ana.core.stories().await.unwrap().pop().unwrap();
+    assert_eq!((own.author, own.id), (a.id, frame.id));
+    assert!(!own.seen && !frame.seen);
+    assert_eq!(ana.core.story_media(a.id, own.id).await.unwrap(), media);
+    assert!(ben.core.delete_story(own.id).await.is_err());
+    let mut prefs = ben.core.settings().get();
+    let receipts = prefs.read_receipts;
+    prefs.read_receipts = false;
+    ben.core.set_settings(prefs.clone()).await.unwrap();
+    ben.core.view_story(a.id, frame.id).await.unwrap();
+    let local = ben.core.stories().await.unwrap();
+    assert!(local.iter().any(|f| f.id == frame.id && f.seen));
+    assert_eq!(
+        ana.core.story_viewers(own.id).await.unwrap(),
+        Vec::<[u8; 16]>::new()
+    );
+    prefs.read_receipts = true;
+    ben.core.set_settings(prefs.clone()).await.unwrap();
+    for _ in 0..2 {
+        ben.core.view_story(a.id, frame.id).await.unwrap();
+    }
+    timeout(Duration::from_secs(15), async {
+        while ana.core.story_viewers(own.id).await.unwrap() != vec![b.id] {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    prefs.read_receipts = receipts;
+    ben.core.set_settings(prefs).await.unwrap();
+    assert_eq!(
+        ana.core
+            .post_story(vec![b.id], "second".into(), 1, 0, String::new(), vec![])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(ana.core.stories().await.unwrap().len(), 2);
+    assert_eq!(ana.core.delete_story(own.id).await.unwrap(), 0);
+    assert!(ana.core.story_media(a.id, own.id).await.is_err());
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let posts = ben.core.stories().await.unwrap();
+            if posts.len() == 1 && posts[0].post.text == "second" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(ben.core.stories_enabled_now());
     ben.core.set_stories_enabled(false).await.unwrap();
+    assert!(!ben.core.stories_enabled_now());
     assert!(ben.core.stories().await.unwrap().is_empty());
     assert!(ben.core.story_media(frame.author, frame.id).await.is_err());
     assert!(
@@ -637,6 +690,7 @@ async fn the_services_work_end_to_end_with_no_ui() {
             .is_err()
     );
     ben.core.set_stories_enabled(true).await.unwrap();
+    assert!(ben.core.stories_enabled_now());
     assert!(ben.core.stories().await.unwrap().is_empty());
 
     // --- Settings: checked, written, and what the profile holds follows the audiences.
@@ -814,4 +868,41 @@ async fn the_services_work_end_to_end_with_no_ui() {
         .await
         .unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replies_to_long_unicode_messages_keep_the_target_and_a_bounded_preview() {
+    let Some(stack) = servers().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut sender = Phone::start("sender", dir.path().join("sender"), &stack.endpoint).await;
+    let mut peer = Phone::start("peer", dir.path().join("peer"), &stack.endpoint).await;
+    let suffix = u32::from_le_bytes(random_key()[..4].try_into().unwrap());
+    let author = sender.register(&format!("sender{suffix:x}")).await.id;
+    let viewer = peer.register(&format!("peer{suffix:x}")).await.id;
+    let source = format!("Tern 🐦 {}", "مرحبا 👩🏽‍🚀 ".repeat(100));
+    let original = sender
+        .core
+        .send_text(viewer, source.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(peer.receives(author).await, original);
+    peer.core.accept_request(author).await.unwrap();
+    let reply = peer
+        .core
+        .send_text(author, "Reply".into(), Some((author, original)))
+        .await
+        .unwrap();
+    assert_eq!(sender.receives(viewer).await, reply);
+    let shown = sender.core.message(viewer, reply).await.unwrap().unwrap();
+    let quote = shown.reply_to.unwrap();
+    assert_eq!((quote.author, quote.id), (author, original));
+    assert!(quote.text.len() <= 2048);
+    let excerpt = quote.text.strip_suffix('…').unwrap();
+    assert!(excerpt.len() > 2000 && source.starts_with(excerpt));
+    assert_eq!(
+        text(&peer.core.message(author, original).await.unwrap().unwrap()),
+        source
+    );
+    peer.stop().await;
+    sender.stop().await;
 }

@@ -52,8 +52,8 @@ final class Store {
     private(set) var products: [Item: Product] = [:]
     /// The subscription this Apple account pays now, if any (any device's purchase).
     private(set) var current: Item?
-    /// It renews at the end of the period (`false`: cancelled in the Apple account).
-    private(set) var renews = true
+    /// Only verified StoreKit renewal info can confirm renewal or cancellation.
+    private(set) var renews: Bool?
     private(set) var expires: Date?
     private(set) var buying = false
 
@@ -82,7 +82,10 @@ final class Store {
             await refreshCurrent()
             return
         }
-        if loading == .loaded, !products.isEmpty { return }
+        if loading == .loaded, !products.isEmpty {
+            await refreshCurrent()
+            return
+        }
         if !environmentKnown {
             testBuild = await Self.isTestBuild()
             environmentKnown = true
@@ -122,9 +125,9 @@ final class Store {
     /// TestFlight and Xcode builds are signed for Apple's sandbox; the App Store's for production.
     private static func isTestBuild() async -> Bool {
         guard let result = try? await AppTransaction.shared else { return false }
-        switch result {
-        case .verified(let t), .unverified(let t, _): return t.environment != .production
-        }
+        // Only a verified environment can back the no-charge notice.
+        guard case .verified(let t) = result else { return false }
+        return t.environment == .sandbox || t.environment == .xcode
     }
 
     /// The price as the App Store shows it, in the person's currency.
@@ -138,8 +141,18 @@ final class Store {
     /// What a year costs against twelve months, rounded down: never an invented discount.
     func yearlySaving(_ plan: PlanKind) -> Int? {
         guard let m = products[Item(plan, .month)]?.price, let y = products[Item(plan, .year)]?.price, m > 0 else { return nil }
-        let twelve = m * 12
-        let save = ((twelve - y) / twelve * 100 as NSDecimalNumber).intValue
+        return Self.yearlySaving(month: m, year: y)
+    }
+
+    static func yearlySaving(month: Decimal, year: Decimal) -> Int? {
+        guard month > 0, year > 0 else { return nil }
+        let twelve = month * 12
+        guard year < twelve else { return nil }
+        // Converting an unrounded repeating decimal to intValue can yield zero.
+        var percent = (twelve - year) * 100 / twelve
+        var whole = Decimal()
+        NSDecimalRound(&whole, &percent, 0, .down)
+        let save = NSDecimalNumber(decimal: whole).intValue
         return save > 0 ? save : nil
     }
 
@@ -147,7 +160,8 @@ final class Store {
 
     /// Buys `item` with Apple's sheet, then redeems it.
     func buy(_ item: Item) async throws -> Outcome {
-        guard let product = products[item] else { throw StoreProblem.unavailable }
+        guard !buying else { return .cancelled }
+        guard !TestingFloor.on, let product = products[item] else { throw StoreProblem.unavailable }
         buying = true
         defer { buying = false }
         switch try await product.purchase() {
@@ -188,17 +202,28 @@ final class Store {
         return newest?.0
     }
 
+    private var refreshGeneration = 0
+
     private func refreshCurrent() async {
-        guard let newest = await newestCurrent(), case .verified(let t) = newest else {
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        let newest = await newestCurrent()
+        guard generation == refreshGeneration else { return }
+        guard case .verified(let t)? = newest else {
             current = nil
             expires = nil
-            renews = true
+            renews = nil
             return
         }
+        let status = await t.subscriptionStatus
+        guard generation == refreshGeneration else { return }
         current = Item(rawValue: t.productID)
         expires = t.expirationDate
-        if let status = await t.subscriptionStatus, case .verified(let info) = status.renewalInfo {
+        if let status, case .verified(let info) = status.renewalInfo {
             renews = info.willAutoRenew
+        } else {
+            // A new subscription must not inherit the previous one's cancellation.
+            renews = nil
         }
     }
 

@@ -1,0 +1,24 @@
+---
+# Shared between the firewall and calls roles. Never elect the routing store
+# from inventory order. A limited rollout must agree with unselected hosts.
+- name: Require one shared LiveKit routing host
+  ansible.builtin.assert:
+    that:
+      - livekit_valkey_host is defined or groups['calls'] | length == 1
+      - livekit_valkey_host | default(inventory_hostname) in groups['calls']
+      - hostvars[item].livekit_valkey_host is defined or groups['calls'] | length == 1
+      - (hostvars[item].livekit_valkey_host | default(item)) == (livekit_valkey_host | default(inventory_hostname))
+    fail_msg: livekit_valkey_host must name the same calls host on every node in a multi-host inventory
+    quiet: true
+  loop: "{{ groups['calls'] }}"
+
+- name: Keep a single public signalling port for the calls domain
+  ansible.builtin.assert:
+    that:
+      - groups['calls'] | intersect(groups['edge']) | length in [0, groups['calls'] | length]
+    fail_msg: Place all calls nodes beside edge or all on dedicated hosts so clients use one signalling port.
+    quiet: true
+
+- name: Resolve the LiveKit routing host
+  ansible.builtin.set_fact:
+    songbird_livekit_router: "{{ livekit_valkey_host | default(inventory_hostname) }}"

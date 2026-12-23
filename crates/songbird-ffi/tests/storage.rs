@@ -17,7 +17,7 @@ mod common;
 
 use common::phone::Phone;
 use common::{random_key, servers};
-use songbird_session::{CoreError, OutgoingFile, StoredKind};
+use songbird_session::{CoreError, NetworkUsage, OutgoingFile, StoredKind};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -53,6 +53,24 @@ async fn kept(phone: &Phone, author: [u8; 16], id: [u8; 16]) {
     .expect("the photo was never kept");
 }
 
+/// The two API calls are separate actor turns. Startup sync and later
+/// receipts sent between them count as new traffic. Media and
+/// calls are idle in both windows and must clear on the very first try.
+async fn reset_between_sends(phone: &Phone) -> NetworkUsage {
+    let mut retries = 9;
+    loop {
+        phone.core.reset_network_usage().await.unwrap();
+        let usage = phone.core.network_usage().await.unwrap();
+        assert_eq!((usage.media_received, usage.calls_sent), (0, 0));
+        if usage.messages_sent == 0 {
+            return usage;
+        }
+        assert!(retries > 0, "messages still counted after reset: {usage:?}");
+        retries -= 1;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn storage_lists_and_frees_files_and_usage_counts_the_traffic() {
     let Some(stack) = servers().await else {
@@ -70,27 +88,7 @@ async fn storage_lists_and_frees_files_and_usage_counts_the_traffic() {
     let a = ana.register(&format!("ana{suffix}")).await;
     let b = ben.register(&format!("ben{suffix}")).await;
 
-    // --- Network usage starts from a reset; messages count as they go and come. A send of
-    // Ben's own start-up (keys, syncs) may land just after a reset and is rightly counted, so
-    // the reset is made again until nothing is in flight.
-    let mut fresh = None;
-    for _ in 0..10 {
-        ben.core.reset_network_usage().await.unwrap();
-        let u = ben.core.network_usage().await.unwrap();
-        if (u.messages_sent, u.media_received, u.calls_sent) == (0, 0, 0) {
-            fresh = Some(u);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    let fresh = match fresh {
-        Some(u) => u,
-        None => ben.core.network_usage().await.unwrap(),
-    };
-    assert_eq!(
-        (fresh.messages_sent, fresh.media_received, fresh.calls_sent),
-        (0, 0, 0)
-    );
+    let fresh = reset_between_sends(&ben).await;
     assert!(fresh.since_ms > 0);
     ana.core
         .send_text(b.id, "hello ben".into(), None)
@@ -166,8 +164,6 @@ async fn storage_lists_and_frees_files_and_usage_counts_the_traffic() {
     assert_eq!(ana.core.file(a.id, id, 0).await.unwrap().len(), 30_000);
 
     // --- Reset starts again from zero.
-    ben.core.reset_network_usage().await.unwrap();
-    let after = ben.core.network_usage().await.unwrap();
-    assert_eq!((after.media_received, after.messages_sent), (0, 0));
+    let after = reset_between_sends(&ben).await;
     assert!(after.since_ms >= fresh.since_ms);
 }

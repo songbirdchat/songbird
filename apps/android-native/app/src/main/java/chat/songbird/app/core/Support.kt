@@ -79,18 +79,23 @@ object Times {
         return if (h > 0uL) "%d:%02d:%02d".format(h.toLong(), m.toLong(), s.toLong()) else "%d:%02d".format(m.toLong(), s.toLong())
     }
 
-    /** A disappearing-messages timer in words ("1 day", "Off"). */
-    fun timer(secs: ULong): String = when {
-        secs == 0uL -> "Off"
-        secs < 3600uL -> "${secs / 60uL} minutes"
-        secs == 3600uL -> "1 hour"
-        secs < 86400uL -> "${secs / 3600uL} hours"
-        secs == 86400uL -> "1 day"
-        secs == 604_800uL -> "1 week"
-        secs == 2_419_200uL -> "4 weeks"
-        secs == 7_776_000uL -> "90 days"
-        secs % 86400uL == 0uL -> "${secs / 86400uL} days"
-        else -> "${secs / 3600uL} hours"
+    /** A disappearing timer set here must be an exact Core.set_timer preset. */
+    val timerChoices = listOf(0u, 86_400u, 604_800u, 2_419_200u)
+
+    // Another client can set finer intervals. Keep the actual expiry visible.
+    fun timer(secs: ULong): String = when (secs) {
+        0uL -> "Off"
+        604_800uL -> "1 week"
+        2_419_200uL -> "4 weeks"
+        else -> buildList {
+            fun part(n: ULong, unit: String) {
+                if (n > 0uL) add(if (n == 1uL) "1 $unit" else "$n ${unit}s")
+            }
+            part(secs / 86_400uL, "day")
+            part(secs / 3600uL % 24uL, "hour")
+            part(secs / 60uL % 60uL, "minute")
+            part(secs % 60uL, "second")
+        }.joinToString(" ")
     }
 
     /** A file's size: "2.4 MB". */
@@ -243,10 +248,8 @@ object ServerSetting {
         /** What's wrong with these addresses, in the words the screen shows; `null` when fine. */
         val problem: String?
             get() {
-                val url = runCatching { java.net.URI(api) }.getOrNull()
-                val host = url?.host
-                if (url == null || host.isNullOrEmpty() || url.query != null) return "The server address isn't a web address."
-                if (url.scheme != "https" && !(url.scheme == "http" && host in listOf("localhost", "127.0.0.1", "::1"))) {
+                val url = base(api) ?: return "The server address isn't a web address."
+                if (url.scheme != "https" && !(url.scheme == "http" && url.host in listOf("localhost", "127.0.0.1", "[::1]"))) {
                     return "The server address must start with https://."
                 }
                 if (!isHostName(apiName)) return "The server name isn't a host name."
@@ -256,12 +259,28 @@ object ServerSetting {
                     return "The delivery address is a host and a port, like ws.example.org:443."
                 }
                 if (!isHostName(wsName)) return "The delivery name isn't a host name."
-                val b = runCatching { java.net.URI(billing) }.getOrNull()
-                if (b?.host.isNullOrEmpty() || (b?.scheme != "https" && b?.scheme != "http")) return "The billing address isn't a web address."
+                if (base(billing)?.scheme != "https") return "Enter a valid https:// address for payments."
+                if (contentRelay != null && !isRelay(contentRelay)) return "The link preview relay isn't a host name."
                 return null
             }
 
         companion object {
+            // The core appends paths to these addresses. Never persist credentials
+            // or URL components that would change the resulting request target.
+            private fun base(value: String): java.net.URI? {
+                val url = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+                if (url.host.isNullOrEmpty() || url.rawUserInfo != null || url.rawAuthority.contains('@') ||
+                    url.rawFragment != null || url.rawQuery != null || url.rawAuthority.endsWith(':') ||
+                    (url.port != -1 && url.port !in 1..65535)
+                ) return null
+                return url
+            }
+
+            private fun isRelay(value: String): Boolean {
+                val url = base("https://$value") ?: return false
+                return url.rawPath.isNullOrEmpty()
+            }
+
             fun at(domain: String) = Endpoints(
                 api = "https://api.$domain",
                 apiName = "api.$domain",
@@ -273,7 +292,7 @@ object ServerSetting {
 
             fun isHostName(s: String): Boolean {
                 if (s.isEmpty() || s.length > 253) return false
-                return s.split('.').all { l -> l.isNotEmpty() && l.length <= 63 && l.all { it.isLetterOrDigit() || it == '-' } && !l.startsWith('-') && !l.endsWith('-') }
+                return s.split('.').all { l -> l.isNotEmpty() && l.length <= 63 && l.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' } && !l.startsWith('-') && !l.endsWith('-') }
             }
         }
     }

@@ -1,14 +1,23 @@
-//! Push registration (carried over from the NSH app's `backend/push.rs`): the tokens the
-//! platform gives — `APNs`'s alert token and `PushKit`'s `VoIP` token on Apple, FCM's on Android — are
-//! registered with Songbird's server (`PUT /v1/push`), which wakes the device with an empty
-//! push when a message waits. The server never learns more than the token: pushes carry no
-//! content (the notification extension fetches and opens the message itself).
+//! Register APNs, PushKit, FCM and Web Push credentials through `PUT /v1/push`.
+//! A wake-up prompts the device to fetch and decrypt pending messages locally.
 
 use serde_json::json;
 
 use crate::answers::{call, ok_json};
 use crate::core::{Core, CoreError};
 use crate::wire;
+
+/// All providers share one server row per device. Keep writes in arrival order
+/// within this session, including deletes. Never cache tokens or hold the actor.
+#[derive(Default)]
+pub(crate) struct PushWrites(tokio::sync::Mutex<()>);
+
+impl PushWrites {
+    async fn run<T>(&self, request: impl Future<Output = T>) -> T {
+        let _turn = self.0.lock().await;
+        request.await
+    }
+}
 
 impl Core {
     /// Registers this device's `APNs` tokens: the alert token, and the `VoIP` token for calls.
@@ -83,13 +92,63 @@ impl Core {
     /// # Errors
     /// As [`Self::set_apns_tokens`].
     pub async fn clear_push(&self) -> Result<(), CoreError> {
-        let s = self.session()?;
-        ok_json(&call(&s.net, "DELETE", "/v1/push", None).await?).map(|_| ())
+        self.write_push("DELETE", None).await
     }
 
     async fn put_push(&self, body: serde_json::Value) -> Result<(), CoreError> {
-        let s = self.session()?;
-        let body = body.to_string().into_bytes();
-        ok_json(&call(&s.net, "PUT", "/v1/push", Some(body)).await?).map(|_| ())
+        self.write_push("PUT", Some(body.to_string().into_bytes()))
+            .await
+    }
+
+    async fn write_push(&self, method: &str, body: Option<Vec<u8>>) -> Result<(), CoreError> {
+        let session = self.session()?;
+        session
+            .push_writes
+            .run(async {
+                // A queued request must not outlive the session that submitted it.
+                if !std::sync::Arc::ptr_eq(&session, &self.session()?) {
+                    return Err(CoreError::NoAccount);
+                }
+                ok_json(&call(&session.net, method, "/v1/push", body).await?).map(|_| ())
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PushWrites;
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn a_delayed_registration_cannot_undo_a_replacement_or_clear() {
+        for latest in [Some("alert and call"), Some("rotated"), None] {
+            let writes = PushWrites::default();
+            let row = Cell::new(None);
+            let first = writes.run(async {
+                tokio::task::yield_now().await;
+                row.set(Some("alert only"));
+            });
+            let last = writes.run(async { row.set(latest) });
+            tokio::join!(biased; first, last);
+            assert_eq!(row.get(), latest);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_releases_its_session_and_does_not_block_another() {
+        let one = PushWrites::default();
+        let other = PushWrites::default();
+        let (failed, next) = tokio::join!(
+            biased;
+            one.run(async {
+                other.run(async {}).await;
+                tokio::task::yield_now().await;
+                Err::<(), _>("offline")
+            }),
+            one.run(async { 2 })
+        );
+        assert_eq!(failed, Err("offline"));
+        assert_eq!(next, 2);
     }
 }

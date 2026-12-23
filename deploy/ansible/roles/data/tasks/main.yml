@@ -56,7 +56,7 @@
 # backup user (a VIEWER of `songbird` only) never sees them. SurrealDB's system users have roles,
 # not per-table rights, so each of the three may read and write the push database; what they
 # cannot do is reach anything else.
-- name: Push database and its users (api, worker, push)
+- name: Database-scoped users for registry, billing and push
   ansible.builtin.uri:
     url: "https://{{ private_ip }}:8000/sql"
     method: POST
@@ -69,6 +69,16 @@
     body_format: raw
     body: >-
       DEFINE NAMESPACE IF NOT EXISTS songbird; USE NS songbird;
+      DEFINE DATABASE IF NOT EXISTS songbird; USE DB songbird;
+      DEFINE USER OVERWRITE registry_api ON DATABASE
+      PASSWORD {{ secrets.registry_db_password_api | to_json }} ROLES EDITOR;
+      DEFINE USER OVERWRITE registry_delivery ON DATABASE
+      PASSWORD {{ secrets.registry_db_password_delivery | to_json }} ROLES EDITOR;
+      DEFINE USER OVERWRITE registry_worker ON DATABASE
+      PASSWORD {{ secrets.registry_db_password_worker | to_json }} ROLES EDITOR;
+      DEFINE DATABASE IF NOT EXISTS billing; USE DB billing;
+      DEFINE USER OVERWRITE billing_service ON DATABASE
+      PASSWORD {{ secrets.billing_db_password | to_json }} ROLES EDITOR;
       DEFINE DATABASE IF NOT EXISTS push; USE DB push;
       DEFINE USER OVERWRITE push_api ON DATABASE
       PASSWORD {{ secrets.push_db_password_api | to_json }} ROLES EDITOR;
@@ -77,9 +87,9 @@
       DEFINE USER OVERWRITE push_service ON DATABASE
       PASSWORD {{ secrets.push_db_password_push | to_json }} ROLES EDITOR;
     return_content: true
-  register: push_db
+  register: service_db
   changed_when: false
-  failed_when: push_db.status != 200 or (push_db.json | rejectattr('status', 'equalto', 'OK') | list | length) > 0
+  failed_when: service_db.status != 200 or (service_db.json | rejectattr('status', 'equalto', 'OK') | list | length) > 0
   no_log: true
 
 # Mailbox log. Topic durability `persisted` (set by the mailbox) makes Iggy fsync before

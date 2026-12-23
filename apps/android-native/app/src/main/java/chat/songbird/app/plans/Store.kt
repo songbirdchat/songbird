@@ -86,12 +86,6 @@ object PlayStore {
         if (started) return
         started = true
         AppModel.scope.launch {
-            val c = connect() ?: return@launch
-            for (p in purchases(c)) {
-                if (p.purchaseState == Purchase.PurchaseState.PURCHASED && ours(p) && !redeemed(p)) {
-                    runCatching { redeemOrThrow(c, p) }
-                }
-            }
             refreshCurrent()
         }
     }
@@ -160,14 +154,20 @@ object PlayStore {
                 QueryProductDetailsParams.Product.newBuilder().setProductId(it.id).setProductType(BillingClient.ProductType.SUBS).build()
             })
             .build()
-        val found = suspendCancellableCoroutine { cont ->
-            c.queryProductDetailsAsync(params) { r, result ->
-                val list = if (r.responseCode == BillingResponseCode.OK) result.productDetailsList else emptyList()
-                if (cont.isActive) cont.resume(list)
+        val found = try {
+            playQuery<List<ProductDetails>> { done ->
+                c.queryProductDetailsAsync(params) { result, details ->
+                    done(details.productDetailsList, queryError(result))
+                }
             }
+        } catch (e: StoreProblem) {
+            problem = e.message
+            loading = Loading.Unavailable
+            return
         }
+        problem = null
         products = found.mapNotNull { d -> Item.byId(d.productId)?.let { it to d } }
-            .filter { (_, d) -> !d.subscriptionOfferDetails.isNullOrEmpty() }
+            .filter { (_, d) -> offer(d) != null }
             .toMap()
         if (products.isEmpty()) {
             loading = Loading.Unavailable
@@ -180,8 +180,7 @@ object PlayStore {
 
     /** The base plan's offer (no trial or intro offer): the price shown is the price paid. */
     private fun offer(d: ProductDetails): ProductDetails.SubscriptionOfferDetails? {
-        val offers = d.subscriptionOfferDetails ?: return null
-        return offers.firstOrNull { it.offerId == null } ?: offers.firstOrNull()
+        return baseOffer(d.subscriptionOfferDetails) { it.offerId }
     }
 
     private fun phase(item: Item): ProductDetails.PricingPhase? =
@@ -213,6 +212,7 @@ object PlayStore {
         val c = connect() ?: throw StoreProblem(problem ?: StoreProblem.UNAVAILABLE)
         val details = products[item] ?: throw StoreProblem(StoreProblem.UNAVAILABLE)
         val offer = offer(details) ?: throw StoreProblem(StoreProblem.UNAVAILABLE)
+        if (Testing.on) throw StoreProblem(Testing.line)
         if (buying) throw StoreProblem("A purchase is already open.")
         buying = true
         try {
@@ -231,19 +231,30 @@ object PlayStore {
             val (r, list) = answer.await()
             return when (r.responseCode) {
                 BillingResponseCode.OK -> {
-                    val mine = list.orEmpty().filter(::ours)
+                    // A pending purchase for a different product can finish while this
+                    // sheet is open. Never report that as a purchase of the selected plan.
+                    val mine = list.orEmpty().filter { item.id in it.products }
                     val bought = mine.firstOrNull { it.purchaseState == Purchase.PurchaseState.PURCHASED }
                     if (bought != null) {
                         redeemOrThrow(c, bought)
                         refreshCurrent()
                         Outcome.Bought
-                    } else {
+                    } else if (mine.any { it.purchaseState == Purchase.PurchaseState.PENDING }) {
                         Outcome.Pending
+                    } else {
+                        refreshCurrent()
+                        throw StoreProblem("Google Play didn't confirm this plan. Check your subscriptions before trying again.")
                     }
                 }
                 BillingResponseCode.USER_CANCELED -> Outcome.Cancelled
                 // Already paid for with this Google account: take it here, as Restore would.
-                BillingResponseCode.ITEM_ALREADY_OWNED -> if (restore()) Outcome.Bought else throw StoreProblem(failure(r))
+                BillingResponseCode.ITEM_ALREADY_OWNED -> {
+                    val owned = currentPurchase(purchases(c).filter { item.id in it.products })
+                        ?: throw StoreProblem(failure(r))
+                    redeemOrThrow(c, owned)
+                    refreshCurrent()
+                    Outcome.Bought
+                }
                 else -> throw StoreProblem(failure(r))
             }
         } finally {
@@ -258,11 +269,9 @@ object PlayStore {
      */
     suspend fun restore(): Boolean {
         val c = connect() ?: throw StoreProblem(problem ?: StoreProblem.UNAVAILABLE)
-        val newest = purchases(c)
-            .filter { it.purchaseState == Purchase.PurchaseState.PURCHASED && ours(it) }
-            .maxByOrNull { it.purchaseTime }
+        val newest = currentPurchase(purchases(c))
         if (newest == null) {
-            refreshCurrent()
+            updateCurrent(null)
             return false
         }
         redeemOrThrow(c, newest)
@@ -284,17 +293,36 @@ object PlayStore {
 
     private fun ours(p: Purchase) = p.products.any { Item.byId(it) != null }
 
-    private suspend fun purchases(c: BillingClient): List<Purchase> = suspendCancellableCoroutine { cont ->
+    private fun queryError(result: BillingResult): String? =
+        if (result.responseCode == BillingResponseCode.OK) null else failure(result)
+
+    private suspend fun purchases(c: BillingClient): List<Purchase> = playQuery { done ->
         c.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()) { r, list ->
-            if (cont.isActive) cont.resume(if (r.responseCode == BillingResponseCode.OK) list else emptyList())
+            done(list, queryError(r))
         }
     }
 
-    suspend fun refreshCurrent() {
-        val c = client?.takeIf { it.isReady }
-        val newest = c?.let { purchases(it) }.orEmpty()
-            .filter { it.purchaseState == Purchase.PurchaseState.PURCHASED && ours(it) }
+    private fun currentPurchase(list: List<Purchase>): Purchase? =
+        list.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED && ours(it) }
             .maxByOrNull { it.purchaseTime }
+
+    suspend fun refreshCurrent() {
+        val c = connect() ?: return
+        val list = try {
+            purchases(c)
+        } catch (_: StoreProblem) {
+            // A failed refresh says nothing about the previous subscription.
+            return
+        }
+        updateCurrent(currentPurchase(list))
+        for (p in list) {
+            if (p.purchaseState == Purchase.PurchaseState.PURCHASED && ours(p) && !redeemed(p)) {
+                retryRedemption(c, p)
+            }
+        }
+    }
+
+    private fun updateCurrent(newest: Purchase?) {
         current = newest?.products?.firstNotNullOfOrNull { Item.byId(it) }
         renews = newest?.isAutoRenewing ?: true
     }
@@ -312,10 +340,22 @@ object PlayStore {
         AppModel.scope.launch {
             for (p in list.orEmpty()) {
                 if (p.purchaseState == Purchase.PurchaseState.PURCHASED && ours(p) && !redeemed(p)) {
-                    runCatching { redeemOrThrow(c, p) }
+                    retryRedemption(c, p)
                 }
             }
             refreshCurrent()
+        }
+    }
+
+    private val redemption = Mutex()
+
+    private suspend fun retryRedemption(c: BillingClient, p: Purchase) {
+        try {
+            redeemOrThrow(c, p, automatic = true)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Still unredeemed. A later plan refresh will try again.
         }
     }
 
@@ -323,18 +363,22 @@ object PlayStore {
      * Hands Play's token to the core, which has billing verify it; then (only then) marks it
      * redeemed here and acknowledges it if billing's acknowledgement hasn't shown up yet.
      */
-    private suspend fun redeemOrThrow(c: BillingClient, p: Purchase) {
+    private suspend fun redeemOrThrow(c: BillingClient, p: Purchase, automatic: Boolean = false) = redemption.withLock {
+        if (automatic && redeemed(p)) return@withLock
         val core = AppModel.core ?: throw StoreProblem("Songbird is still starting.")
         core.useStorePurchase(StorePurchase.Google(p.purchaseToken))
         markRedeemed(p)
         if (!p.isAcknowledged) {
-            suspendCancellableCoroutine { cont ->
-                c.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(p.purchaseToken).build()) {
-                    if (cont.isActive) cont.resume(Unit)
+            withTimeoutOrNull(10_000) {
+                suspendCancellableCoroutine { cont ->
+                    c.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(p.purchaseToken).build()) {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
                 }
             }
         }
         runCatching { core.refreshPlan() }
+        Unit
     }
 
     /** Only a hash of the token is kept: the token itself is billing's proof, not this list's. */
@@ -357,13 +401,6 @@ object PlayStore {
             "Google Play couldn't be reached. Check your connection and try again."
         BillingResponseCode.ITEM_ALREADY_OWNED -> "This Google account already has this plan."
         else -> "Google Play couldn't finish the purchase (${r.responseCode})."
-    }
-}
-
-/** Why the store can't sell, in the words a screen shows. */
-class StoreProblem(message: String) : Exception(message) {
-    companion object {
-        const val UNAVAILABLE = "Google Play doesn't sell this plan here."
     }
 }
 

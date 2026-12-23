@@ -1,17 +1,15 @@
 ---
 # Staged rollout of songbird_version with automatic rollback.
-#   batches: 1 host (canary), then 25%, then the rest; any failure stops the rollout.
+#   one host at a time, retaining healthy peers throughout; any failure stops the rollout.
 #   per host: deploy, wait for /readyz and a clean /metrics; on failure roll that host back to the
 #   version it ran before, wait for it to be healthy again, then fail the play so no further batch
 #   starts. Run by deploy/bin/rollout (and deploy.yml).
 - name: Staged rollout
   hosts: edge:worker:calls
   become: true
-  serial: [1, "25%", "100%"]
+  serial: 1
   max_fail_percentage: 0
   any_errors_fatal: true
-  vars:
-    target_version: "{{ songbird_version }}"
   roles:
     - secrets
   tasks:
@@ -23,6 +21,7 @@
 
     - name: Remember it
       ansible.builtin.set_fact:
+        target_version: "{{ songbird_version }}"
         previous_version: "{{ (previous_raw.content | b64decode | trim) if previous_raw.content is defined else '' }}"
 
     # The songbird role records the version in /etc/songbird/version once it is healthy.
@@ -31,8 +30,6 @@
         - name: Deploy the target version
           ansible.builtin.include_role:
             name: songbird
-          vars:
-            songbird_version: "{{ target_version }}"
       rescue:
         - name: Roll back to the previous version
           ansible.builtin.include_role:

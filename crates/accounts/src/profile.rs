@@ -4,7 +4,6 @@ use bytes::Bytes;
 use songbird_surreal::Value;
 use songbird_types::{AccountId, DeviceId};
 
-use crate::db::DbError;
 use crate::{Registry, RegistryError, bytes, id16, id32, int, rows, var};
 
 /// A recipient account's sealed-sender settings.
@@ -21,8 +20,8 @@ pub struct AccessKey {
 impl Registry {
     /// Stores an account's encrypted profile, its access key and whether anyone may send to it
     /// (sealed or identified, without a request); the version must exceed the stored one. Bumps
-    /// the directory version: the send path checks access keys from the directory snapshot
-    ///. The primary's call ([`Registry::put_profile_as`]).
+    /// the directory version: the send path checks access keys from the directory snapshot.
+    /// The primary's call ([`Registry::put_profile_as`]).
     ///
     /// # Errors
     /// [`RegistryError::Rollback`].
@@ -39,8 +38,8 @@ impl Registry {
     }
 
     /// [`Registry::put_profile`] from a device that may or may not be the primary. Opening the
-    /// account ("anyone may send", false to true) loosens who reaches it, so only the primary may
-    ///; a linked device may keep it as it is or close it. Checked in the transaction.
+    /// account ("anyone may send", false to true) loosens who reaches it, so only the primary may;
+    /// a linked device may keep it as it is or close it. Checked in the transaction.
     ///
     /// # Errors
     /// [`RegistryError::Rollback`]; [`RegistryError::NotPrimary`] for a linked device opening the
@@ -55,10 +54,10 @@ impl Registry {
         open: bool,
         primary: bool,
     ) -> Result<(), RegistryError> {
-        let r = self
-            .db
-            .query(
-                "BEGIN TRANSACTION;
+        // A concurrent update of directory:v can abort an otherwise fresh
+        // profile. Retry the whole transaction so every guard is checked again.
+        self.retry(
+            "BEGIN TRANSACTION;
                  IF account:[$a].deleting != false { THROW 'songbird:rollback' };
                  IF (account:[$a].profile_v ?? -1) >= $v { THROW 'songbird:rollback' };
                  IF $o AND !$primary AND !(account:[$a].uak_open ?? false) {
@@ -68,6 +67,7 @@ impl Registry {
                    RETURN NONE;
                  UPDATE directory:v SET version += 1 RETURN NONE;
                  COMMIT TRANSACTION;",
+            || {
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("v", int(version)),
@@ -75,21 +75,17 @@ impl Registry {
                     var("k", bytes(access_key)),
                     var("o", Value::Bool(open)),
                     var("primary", Value::Bool(primary)),
-                ],
-            )
-            .await;
-        match r {
-            Ok(_) => Ok(()),
-            Err(DbError::Statement(k)) if k == "Thrown:rollback" => Err(RegistryError::Rollback),
-            Err(DbError::Statement(k)) if k == "Thrown:primary" => Err(RegistryError::NotPrimary),
-            Err(DbError::Statement(k)) if k == "Thrown:supervised" => {
-                Err(RegistryError::Supervised)
-            }
-            Err(DbError::Statement(k)) if k == crate::db::TRANSACTION_CONFLICT => {
-                Err(RegistryError::Rollback)
-            }
-            Err(e) => Err(e.into()),
-        }
+                ]
+            },
+            |k| match k {
+                "Thrown:rollback" => Some(RegistryError::Rollback),
+                "Thrown:primary" => Some(RegistryError::NotPrimary),
+                "Thrown:supervised" => Some(RegistryError::Supervised),
+                _ => None,
+            },
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// An account's encrypted profile and its version (none for an account being deleted).
@@ -148,9 +144,10 @@ impl Registry {
         account: &AccountId,
         id: &[u8; 32],
     ) -> Result<(), RegistryError> {
-        self.db
-            .query(
-                "BEGIN TRANSACTION;
+        // A profile write or another upload can touch the account at commit.
+        // Retry only the database transaction, including both ownership checks.
+        self.retry(
+            "BEGIN TRANSACTION;
                  IF account:[$a].deleting != false { THROW 'songbird:gone' };
                  IF avatar:[$i].account != $a { THROW 'songbird:gone' };
                  UPDATE avatar SET replaced_at = time::now()
@@ -158,10 +155,11 @@ impl Registry {
                  UPDATE avatar:[$i] SET replaced_at = NONE RETURN NONE;
                  UPDATE account:[$a] SET avatar = $i RETURN NONE;
                  COMMIT TRANSACTION;",
-                vec![var("a", bytes(account.as_bytes())), var("i", bytes(id))],
-            )
-            .await?;
-        Ok(())
+            || vec![var("a", bytes(account.as_bytes())), var("i", bytes(id))],
+            |_| None,
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// [`Registry::reserve_avatar`] then [`Registry::make_avatar_current`] (tests, tools).

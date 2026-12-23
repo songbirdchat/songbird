@@ -365,7 +365,7 @@ struct SendLinkSheet: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        let chats = AppModel.shared.chats.filter { !$0.blocked && !$0.request && !$0.archived && (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)) }
+        let chats = AppModel.shared.chats.filter { !$0.blocked && !$0.request && !$0.leftGroup && !$0.archived && (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)) }
         NavigationStack {
             List(chats, id: \.id) { chat in
                 let on = chosen.contains(chat.id)

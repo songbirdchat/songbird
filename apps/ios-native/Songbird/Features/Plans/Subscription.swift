@@ -203,8 +203,8 @@ struct SubscriptionPage: View {
         guard plus else { return "Everything you need to talk privately. Plus adds a few extras." }
         let end = store.expires.map(PlanCatalog.date) ?? model.plan?.lastDay.map(PlanCatalog.date(day:))
         guard let end else { return "Thank you for supporting Songbird." }
-        if store.current != nil, !store.renews { return "Ends on \(end). You won't be charged again." }
-        if let item = store.current, let price = store.priceLine(item) { return "\(price) · renews on \(end)" }
+        if store.current != nil, store.renews == false { return "Ends on \(end). You won't be charged again." }
+        if store.renews == true, let item = store.current, let price = store.priceLine(item) { return "\(price) · renews on \(end)" }
         return "Until \(end)"
     }
 

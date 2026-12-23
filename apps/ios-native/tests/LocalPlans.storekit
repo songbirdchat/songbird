@@ -1,0 +1,107 @@
+{
+  "identifier": "DFCF08AE-79D5-466E-B2C4-18E07EB28024",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_failTransactionsEnabled": false
+  },
+  "subscriptionGroups": [
+    {
+      "id": "33300001",
+      "localizations": [],
+      "name": "Local plans",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "2.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "22200001",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Local simulation only",
+              "displayName": "Plus monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "plus.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Plus monthly",
+          "subscriptionGroupID": "33300001",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "29.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "22200002",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Local simulation only",
+              "displayName": "Plus yearly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "plus.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Plus yearly",
+          "subscriptionGroupID": "33300001",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "5.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "22200003",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Local simulation only",
+              "displayName": "Family monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "family.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Family monthly",
+          "subscriptionGroupID": "33300001",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "59.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "22200004",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Local simulation only",
+              "displayName": "Family yearly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "family.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Family yearly",
+          "subscriptionGroupID": "33300001",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

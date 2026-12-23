@@ -48,7 +48,7 @@ struct ManageSubscriptionPage: View {
             SBGroup {
                 SBRow(title: "Plan", end: .value(PlanCatalog.entry(item.plan).name)) { EmptyView() } trailing: { EmptyView() }
                 SBRow(title: "Billing", end: .value(store.priceLine(item) ?? (item.every == .month ? "Monthly" : "Yearly"))) { EmptyView() } trailing: { EmptyView() }
-                SBRow(title: "Renewal", end: .value(store.renews ? "Renews \(end)" : "Ends \(end)")) { EmptyView() } trailing: { EmptyView() }
+                SBRow(title: "Renewal", end: .value(store.renews.map { $0 ? "Renews \(end)" : "Ends \(end)" } ?? "Check App Store")) { EmptyView() } trailing: { EmptyView() }
             }
             Footnote("Your subscription is managed in your Apple account settings.")
             Button("Change or cancel in the App Store") { managing = true }

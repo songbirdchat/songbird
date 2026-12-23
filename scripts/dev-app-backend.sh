@@ -73,6 +73,8 @@ cert = "$PWD/$tls/lan.crt"
 key = { file = "$PWD/$tls/lan.key" }
 TOML
   ca_hex=$(od -An -v -tx1 "$tls/dev-ca.crt" | tr -d ' \n')
+  # A partially restarted backend must never advertise the previous pin.
+  rm -f "$tls/token-public.hex"
   cat > "$tls/endpoint.json" <<JSON
 {"api":"https://$lan:$api_port","api_name":"api.localhost","ws_addr":"$lan:$delivery_port","ws_name":"$lan","billing":"https://$lan:$api_port","proxy":null,"content_relay":"$lan:$content_port","dev_ca":"$ca_hex"}
 JSON
@@ -187,8 +189,8 @@ allowance = 5
 secret = { file = "$(secret usernames)" }
 [api.keys]
 secret = { file = "$(secret keys)" }
-# Profiles (names, access keys for first messages), synced settings and message requests
-#: without them the app's first messages are refused.
+# Profiles (names, access keys for first messages), synced settings and message requests:
+# without them the app's first messages are refused.
 [api.profiles]
 sealed_sender = true
 secret = { file = "$(secret profiles)" }
@@ -311,6 +313,10 @@ done
 target/debug/songbird-delivery --config "$dir/delivery.toml" &
 [ -z "$lan" ] || target/debug/songbird-proxy --config "$dir/content.toml" &
 if [ -n "$lan" ]; then
+  # Optimized phone builds require an explicit backup issuance key. Keep it
+  # beside the matching endpoint for offline builds. Publish only after TLS verifies.
+  scripts/dev-backup-key.sh "$tls" > "$tls/token-public.hex.new"
+  mv "$tls/token-public.hex.new" "$tls/token-public.hex"
   echo "api: https://$lan:$api_port · delivery: $lan:$delivery_port (TLS, server name $lan) · content relay: $lan:$content_port · development CA: target/dev-tls/dev-ca.crt"
   echo "core for the phones: SONGBIRD_DEV_BACKEND=target/dev-tls scripts/build-core.sh ios dev (or android)"
 else

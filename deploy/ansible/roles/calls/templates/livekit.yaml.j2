@@ -18,14 +18,14 @@ rtc:
     enabled: true
     allow_pause: true
 
-# Every calls host shares one dedicated Valkey, on the first calls host, over mutual
+# Every calls host shares one dedicated Valkey, on the pinned calls host, over mutual
 # TLS with the internal CA.
 redis:
-  address: "{{ hostvars[groups['calls'][0]].private_ip }}:{{ livekit_valkey_port }}"
+  address: "{{ hostvars[songbird_livekit_router].private_ip }}:{{ livekit_valkey_port }}"
   password: "{{ secrets.livekit_valkey_password }}"
   tls:
     enabled: true
-    server_name: "valkey-livekit.{{ hostvars[groups['calls'][0]].fqdn }}"
+    server_name: "valkey-livekit.{{ hostvars[songbird_livekit_router].fqdn }}"
     ca_cert_file: /tls/ca.crt
     client_cert_file: /tls/tls.crt
     client_key_file: /tls/tls.key

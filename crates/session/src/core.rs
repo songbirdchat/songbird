@@ -198,12 +198,15 @@ const STORE_FILE: &str = "songbird.db";
 
 /// The account's running parts.
 pub(crate) struct Session {
+    /// Device-local display hint for first paint. Posting and delivery still check the store.
+    pub(crate) stories_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) actor: Actor,
     thread: Mutex<Option<ActorThread>>,
     pub(crate) delivery: Delivery,
     pub(crate) calls: Calls,
     /// Signed api calls, off the actor.
     pub(crate) net: CoreNet,
+    pub(crate) push_writes: crate::push::PushWrites,
     /// The synced records (settings, chat state, contacts, stars, groups).
     pub(crate) records: Arc<Records>,
 }
@@ -1039,12 +1042,18 @@ pub(crate) async fn open_session(
     .await;
     crate::backup::load(&actor, &shared.views.backup).await;
     crate::plans::load(&actor, &shared.views.plan).await;
+    let stories_enabled = actor
+        .with(|m| m.store.stories_enabled().unwrap_or(false))
+        .await
+        .unwrap_or(false);
     let session = Arc::new(Session {
+        stories_enabled: Arc::new(std::sync::atomic::AtomicBool::new(stories_enabled)),
         actor: actor.clone(),
         thread: Mutex::new(Some(thread)),
         delivery: delivery.clone(),
         calls: calls.clone(),
         net: net.clone(),
+        push_writes: crate::push::PushWrites::default(),
         records: Arc::clone(&records),
     });
     // Publishing goes first in the actor's queue, before anything the connection starts.
@@ -1587,6 +1596,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    mod receipt_tests;
 
     struct Keychain {
         key: Result<[u8; 32], PlatformError>,

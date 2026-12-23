@@ -134,7 +134,8 @@ fun QRCode(text: String, size: Dp = 220.dp, modifier: Modifier = Modifier) = QRC
 @Composable
 fun QRCode(payload: ByteArray, size: Dp = 220.dp, modifier: Modifier = Modifier) {
     val t = sb
-    val m = remember(payload.contentHashCode()) { qrMatrix(payload) }
+    // Different codes can have identical 32-bit hashes. Compare every byte, including after an in-place change.
+    val m = remember(payload.toList()) { qrMatrix(payload) }
     Box(
         modifier
             .clip(t.cardShape)

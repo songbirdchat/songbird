@@ -87,3 +87,30 @@ async fn pipelines_many_requests() {
         t.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn database_user_signs_in_only_in_its_database() {
+    let Some(mut cfg) = config() else { return };
+    cfg.namespace.push_str("_scope");
+    let admin = Client::connect(&cfg).await.unwrap();
+    let result = admin
+        .query("RETURN <string>rand::uuid();", vec![])
+        .await
+        .unwrap();
+    cfg.pass = result[0].as_ref().unwrap().as_text().unwrap().to_owned();
+    assert!(cfg.pass.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'));
+    let setup = format!(
+        "DEFINE TABLE IF NOT EXISTS scoped SCHEMALESS; DEFINE USER OVERWRITE service ON DATABASE PASSWORD '{}' ROLES EDITOR;",
+        cfg.pass
+    );
+    for statement in admin.query(&setup, vec![]).await.unwrap() {
+        statement.unwrap();
+    }
+    cfg.user = "db:service".into();
+    let client = Client::connect(&cfg).await.unwrap();
+    client.query("CREATE scoped:one;", vec![]).await.unwrap()[0]
+        .as_ref()
+        .unwrap();
+    cfg.database.push_str("_other");
+    assert!(Client::connect(&cfg).await.is_err());
+}

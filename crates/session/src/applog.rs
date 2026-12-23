@@ -1,11 +1,9 @@
-//! The app's own log, for support requests: the technical events of this run,
-//! kept in memory only (never written to disk), at most the last 24 hours and [`MAX_LINES`]
-//! lines. Carried over from the NSH app's `backend/applog.rs`, so every app attaches the same.
+//! In-memory support log bounded by [`MAX_LINES`] and a 24-hour retention window.
 //!
 //! Every `log` record at info level or above is kept: its time, level, module and message.
 //! Songbird logs no message content; anything else that could identify someone (email
 //! addresses, phone numbers, @usernames, IP addresses, ids, tokens, URLs, paths, quoted text,
-//! long numbers) is replaced by [`scrub`] on this device before the person previews it, and only
+//! long numbers) is replaced by [`scrub`] on this device before storage or debug output, and only
 //! that scrubbed form is ever attached, with their consent.
 
 use std::collections::VecDeque;
@@ -13,7 +11,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Lines kept at most.
 pub(crate) const MAX_LINES: usize = 2_000;
-/// Longest message kept per line (longer ones are cut).
+/// Longest message kept per line (longer ones are omitted).
 const MAX_MESSAGE: usize = 300;
 /// How long a line is kept.
 const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
@@ -38,14 +36,27 @@ fn now_ms() -> u64 {
 }
 
 /// Keeps one record (also from other threads).
-fn keep(at_ms: u64, level: log::Level, target: &str, mut message: String) {
-    if message.len() > MAX_MESSAGE {
-        let mut end = MAX_MESSAGE;
-        while !message.is_char_boundary(end) {
-            end -= 1;
+fn keep(at_ms: u64, level: log::Level, target: &str, message: &str) {
+    // Cutting the input can leave the beginning of a quoted value or a token
+    // unrecognisable to the scrubber. Do not retain partial oversized records.
+    let clean = |s: &str| {
+        if s.len() > MAX_MESSAGE {
+            return String::from("[omitted]…");
         }
-        message.truncate(end);
-        message.push('…');
+        let text = scrub(s);
+        if text.len() > MAX_MESSAGE {
+            return String::from("[omitted]…");
+        }
+        text.replace(['\r', '\n'], " ")
+    };
+    let message = clean(message);
+    let target = clean(target);
+    #[cfg(debug_assertions)]
+    {
+        #[allow(clippy::print_stderr, reason = "scrubbed debug output only")]
+        {
+            eprintln!("{level:<5} {target}: {message}");
+        }
     }
     let mut l = lines().lock().unwrap_or_else(PoisonError::into_inner);
     while l
@@ -58,7 +69,7 @@ fn keep(at_ms: u64, level: log::Level, target: &str, mut message: String) {
     l.push_back(Line {
         at_ms,
         level,
-        target: target.to_owned(),
+        target,
         message,
     });
 }
@@ -77,18 +88,12 @@ impl log::Log for AppLog {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let message = record.args().to_string();
-        #[cfg(debug_assertions)]
-        {
-            #[allow(
-                clippy::print_stderr,
-                reason = "debug builds only: the developer's console"
-            )]
-            {
-                eprintln!("{:<5} {}: {message}", record.level(), record.target());
-            }
-        }
-        keep(now_ms(), record.level(), record.target(), message);
+        keep(
+            now_ms(),
+            record.level(),
+            record.target(),
+            &record.args().to_string(),
+        );
     }
 
     fn flush(&self) {}
@@ -120,7 +125,7 @@ pub fn support_log() -> String {
                 secs % 60,
                 x.level,
                 x.target.rsplit("::").next().unwrap_or(&x.target),
-                scrub(&x.message)
+                x.message
             )
         })
         .collect::<Vec<_>>()
@@ -175,6 +180,20 @@ pub(crate) fn scrub(text: &str) -> String {
             while at(i).is_some_and(|x| is_word_char(x) || matches!(x, '%' | '=' | '?' | '&' | '#'))
             {
                 i += 1;
+            }
+            // Recognise scoped, mapped and compressed addresses before
+            // trimming punctuation, including the final colons of "2001:db8::".
+            if chars.get(start..i).is_some_and(|word| word.contains(&':')) {
+                let candidate: String = chars.get(start..i).unwrap_or_default().iter().collect();
+                let address = candidate
+                    .split('%')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches('.');
+                if address.parse::<std::net::Ipv6Addr>().is_ok() {
+                    out.push_str("[ip]");
+                    continue;
+                }
             }
             // A sentence's full stop or a list's colon isn't part of the word.
             let mut end = i;
@@ -311,6 +330,13 @@ mod tests {
     }
 
     #[test]
+    fn address_variants_are_scrubbed() {
+        for address in ["::ffff:1.2.3.4", "fe80::a%en0", "1.2.3.4", "2001:db8::"] {
+            assert_eq!(scrub(address), "[ip]");
+        }
+    }
+
+    #[test]
     fn source_files_keep_their_name_only() {
         assert_eq!(
             scrub("at /Users/radu/songbird/crates/session/src/net.rs:812:5"),
@@ -325,23 +351,26 @@ mod tests {
             now - KEEP_MS - 1,
             log::Level::Info,
             "songbird_session::old",
-            "gone".into(),
+            "gone",
         );
         for i in 0..(MAX_LINES + 5) {
             keep(
                 now,
                 log::Level::Info,
                 "songbird_session::net",
-                format!("line {i} from 10.0.0.1"),
+                &format!("line {i} from 10.0.0.1"),
             );
         }
         keep(
             now,
             log::Level::Warn,
             "songbird_session::net",
-            "x".repeat(MAX_MESSAGE + 50),
+            &format!("quoted \"private canary {}\"", "x".repeat(MAX_MESSAGE + 50)),
         );
         let out = support_log();
+        assert!(!out.contains("private canary"));
+        let lines = lines().lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(lines.iter().all(|l| !l.message.contains("10.0.0.1")));
         let rows: Vec<&str> = out.lines().collect();
         assert_eq!(rows.len(), MAX_LINES);
         assert!(!out.contains("gone") && !out.contains("10.0.0.1"));

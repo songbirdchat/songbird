@@ -1,6 +1,17 @@
 import SongbirdCore
 import SwiftUI
 
+/// Delivery can be retrying even while API requests still work.
+@MainActor
+func chatDeliveryNotice(_ link: LinkState) -> Banner? {
+    switch link {
+    case .connected, .connecting: nil
+    case .off: Banner(tone: .warning, icon: .wifiOff, text: "Message delivery is paused.")
+    case .retrying: Banner(tone: .warning, icon: .refresh, text: "Reconnecting to message delivery…")
+    case .refused(let code): Banner(tone: .danger, icon: .alert, text: "The server refused this device (code \(code)). Check Server connection in Settings.")
+    }
+}
+
 /// What the list shows: every chat, or one view or list, unread only or not.
 enum ChatFilter: Hashable {
     case all, favourites, groups, channels
@@ -42,12 +53,15 @@ enum ChatFilter: Hashable {
     }
 }
 
-/// The Chats tab (..3): search, the list filter, pinned people, the chats, and the quiet
+/// The Chats tab: search, the list filter, pinned people, the chats, and the quiet
 /// rows for locked and archived chats.
 struct ChatsTab: View {
     @State private var query = ""
     @State private var unreadOnly = false
     @State private var groupRequests = 0
+    @State private var creatingStory = false
+    @State private var addingStory = false
+    @State private var playlist: StoryPlaylist?
 
     private func countGroupRequests() async {
         groupRequests = (try? await AppModel.shared.core?.groupKeyReviews())?.count ?? 0
@@ -75,9 +89,10 @@ struct ChatsTab: View {
         // Eight pinned people above the list; further pins stay in it, first.
         let pinned = Array(everyPin.prefix(PinnedGrid.most))
         let rest = filter == .all && !unreadOnly ? Array(everyPin.dropFirst(PinnedGrid.most)) + shown.filter { !$0.pinned } : shown
+        let delivery = model.account == nil ? nil : chatDeliveryNotice(model.link)
         List {
-            if offline {
-                Banner(tone: .warning, icon: .wifiOff, text: "You're offline. Messages you send will go out when you're back online.")
+            if let delivery {
+                delivery
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -109,7 +124,7 @@ struct ChatsTab: View {
                         .listRowBackground(Color.clear)
                 }
                 if filter == .all && !unreadOnly {
-                    StoryRail()
+                    StoryRail(create: { creatingStory = true }, watch: { playlist = $0 })
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
@@ -123,7 +138,7 @@ struct ChatsTab: View {
                 }
                 if shown.isEmpty {
                     let e = filter.empty(unread: unreadOnly)
-                    EmptyState(icon: e.icon, title: e.title, message: e.message) {
+                    EmptyState(icon: e.icon, title: e.title, message: e.message, compact: delivery != nil) {
                         if unreadOnly {
                             Button("Show all chats") { unreadOnly = false }.buttonStyle(.sb(.ghost, .medium, fill: false))
                         } else if filter == .all {
@@ -137,6 +152,12 @@ struct ChatsTab: View {
                 }
                 ForEach(rest, id: \.id) { chat in
                     row(chat)
+                        .overlay(alignment: .bottom) {
+                            if chat.id != rest.last?.id {
+                                Divider().padding(.leading, 80).padding(.trailing, 16)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 footer
             } else {
@@ -148,13 +169,26 @@ struct ChatsTab: View {
         .background(sb.bg)
         .navigationTitle("Chats")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats and messages")
+        // A List may recycle its rows while a cover or the keyboard is up.
+        .fullScreenCover(isPresented: $creatingStory) { StoryStudio() }
+        .fullScreenCover(item: $playlist, onDismiss: {
+            if addingStory { addingStory = false; creatingStory = true }
+        }) { item in
+            StoryViewer(title: item.title, frames: item.frames) { addingStory = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: StoryPreference.changed)) { _ in
+            addingStory = false
+            creatingStory = false
+            playlist = nil
+        }
         .task(id: query) { await search() }
         .toolbar {
             // Compose and More together at the end, one glass capsule on iOS 26 (NSH's header,).
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { Nav.shared.sheet = .newChat } label: {
-                    Glyph(.compose, size: 22).accessibilityLabel("New chat")
+                    Glyph(.compose, size: 22)
                 }
+                .accessibilityLabel("New chat")
                 Menu {
                     Button { Nav.shared.sheet = .newGroup } label: { Label("New group", image: Icon.users.rawValue) }
                     Button { Nav.shared.push(.requests) } label: { Label("Message and group requests", image: Icon.inbox.rawValue) }
@@ -175,8 +209,9 @@ struct ChatsTab: View {
                         )) { Text(view.label) }
                     }
                 } label: {
-                    Glyph(.more, size: 22).accessibilityLabel("More options")
+                    Glyph(.more, size: 22)
                 }
+                .accessibilityLabel("More options")
             }
         }
         .confirmDeleteChat($deleting)
@@ -184,13 +219,6 @@ struct ChatsTab: View {
         .refreshable {
             try? AppModel.shared.core?.reconnect()
             await countGroupRequests()
-        }
-    }
-
-    private var offline: Bool {
-        switch model.link {
-        case .connected, .connecting: false
-        default: model.account != nil
         }
     }
 
@@ -293,7 +321,7 @@ struct ChatsTab: View {
         }
     }
 
-    /// A quiet row under the list (NSH's): the glyph in the avatars' column, the title, its
+    /// A quiet row under the list: the glyph in the avatars' column, the title, its
     /// count, and a dot when something in it is unread.
     private func quietRow(_ icon: Icon, _ title: String, _ count: String?, unread: Int = 0, run: @escaping () -> Void) -> some View {
         Button(action: run) {
@@ -577,7 +605,7 @@ struct SearchResults: View {
         }
     }
 
-    /// A results section's label: 12pt medium, in sentence case (NSH's), quieter than settings'
+    /// A results section's label: 12pt medium, in sentence case, quieter than settings'
     /// uppercase titles.
     private func label(_ text: String) -> some View {
         Text(text)
@@ -615,7 +643,7 @@ struct Highlighted: View {
     }
 }
 
-/// The Unread toggle (NSH's): the filter glyph in a circle, the search field's fill when off,
+/// The Unread toggle: the filter glyph in a circle, the search field's fill when off,
 /// the selection wash with the accent ink when on. It applies over whichever list is chosen.
 struct UnreadToggle: View {
     let on: Bool
@@ -638,7 +666,7 @@ struct UnreadToggle: View {
     }
 }
 
-/// The Lists capsule (NSH's): one segmented track whose raised selection slides to the chosen
+/// The Lists capsule: one segmented track whose raised selection slides to the chosen
 /// segment. Every label has one weight, so the selection never changes a width; ink says which
 /// is chosen and the raised segment says it again in shape.
 struct ListsCapsule: View {

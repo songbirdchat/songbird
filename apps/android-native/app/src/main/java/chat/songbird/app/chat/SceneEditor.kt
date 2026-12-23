@@ -1,11 +1,17 @@
 package chat.songbird.app.chat
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
+import android.os.PowerManager
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -25,8 +31,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,22 +42,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.displayTitle
 import chat.songbird.core.ChatEntry
@@ -60,6 +68,7 @@ import chat.songbird.core.SceneFrame
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.LinkButton
+import chat.songbird.design.LocalCovered
 import chat.songbird.design.LocalReduceMotion
 import chat.songbird.design.SBButton
 import chat.songbird.design.SBText
@@ -70,103 +79,176 @@ import kotlin.math.roundToInt
 
 // MARK: - Drawing a scene
 
-/** Lays a picture `iw`×`ih` out where frame `f` puts it in the space offered (which it fills). */
-private fun Modifier.framed(iw: Int, ih: Int, f: SceneFrame?): Modifier = layout { measurable, c ->
-    val cw = if (c.hasBoundedWidth) c.maxWidth else iw
-    val ch = if (c.hasBoundedHeight) c.maxHeight else ih
-    val r = sceneRect(cw.toFloat(), ch.toFloat(), iw.toFloat(), ih.toFloat(), f)
-    val p = measurable.measure(Constraints.fixed(maxOf(1, r.width.roundToInt()), maxOf(1, r.height.roundToInt())))
-    layout(cw, ch) { p.place(r.left.roundToInt(), r.top.roundToInt()) }
+/** Still artwork and video use the same crop in physical pixels, independent of layout direction. */
+private fun SceneArt.crop(width: Float, height: Float, frame: SceneFrame?) = sceneCrop(
+    width, height, this.width.toFloat(), this.height.toFloat(),
+    frame?.zoom?.toInt() ?: 100, frame?.x?.toInt() ?: 500, frame?.y?.toInt() ?: 500,
+)
+
+@Composable
+private fun Poster(art: SceneArt, image: ImageBitmap, frame: SceneFrame?, alpha: Float) {
+    Canvas(Modifier.fillMaxSize()) {
+        val crop = art.crop(size.width, size.height, frame)
+        withTransform({
+            translate(crop.left, crop.top)
+            scale(crop.width / image.width, crop.height / image.height, Offset.Zero)
+        }) { drawImage(image, alpha = alpha) }
+    }
 }
 
-/**
- * A scene's picture as a chat shows it: covering the space, zoomed and moved as its
- * frame says, at `alpha`. A live scene plays muted and looping while the app is in front, and
- * stays on its first frame with Remove animations on or in battery saver.
- */
+/** Keep layout and the TextureView bounded by the viewport, including for panoramic images. */
 @Composable
 internal fun SceneLayer(art: SceneArt, frame: SceneFrame?, modifier: Modifier = Modifier, alpha: Float = sceneAlpha(frame)) {
     Box(modifier.clipToBounds()) {
         when (art) {
-            is SceneArt.Still -> Image(art.image, null, Modifier.framed(art.width, art.height, frame), contentScale = ContentScale.FillBounds, alpha = alpha)
-            is SceneArt.Live -> LiveScene(art, frame, alpha)
+            is SceneArt.Still -> Poster(art, art.image, frame, alpha)
+            // A repaired file can have the same path. Give its new artwork a fresh surface.
+            is SceneArt.Live -> key(art) { LiveScene(art, frame, alpha) }
         }
     }
 }
 
+/** Observe changes even while the user stays in the same scene. */
+@Composable
+private fun batterySaver(): Boolean {
+    val context = LocalContext.current
+    val power = remember(context) { context.getSystemService(PowerManager::class.java) }
+    var saver by remember(power) { mutableStateOf(power?.isPowerSaveMode == true) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                saver = power?.isPowerSaveMode == true
+            }
+        }
+        context.registerReceiver(receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+        saver = power?.isPowerSaveMode == true
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return saver
+}
+
 @Composable
 private fun LiveScene(art: SceneArt.Live, frame: SceneFrame?, alpha: Float) {
-    val context = LocalContext.current
-    val reduce = LocalReduceMotion.current
-    val move = remember(context) { sceneMayMove(context) } && !reduce
     val player = remember(art.file) { ScenePlayer(art.file) }
-    DisposableEffect(player) { onDispose { player.release() } }
-    LaunchedEffect(player, AppModel.inFront) { player.play(AppModel.inFront) }
-    val still = art.still
-    // The first frame until the video's own frames come (and for good when it may not move).
-    if (still != null && (!move || !player.started)) {
-        Image(still, null, Modifier.framed(art.width, art.height, frame), contentScale = ContentScale.FillBounds, alpha = alpha)
+    var resumed by remember { mutableStateOf(false) }
+    var generation by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(player) {
+        resumed = true
+        onPauseOrDispose {
+            resumed = false
+            // Do not wait for a recomposition, which can be suspended in the background.
+            player.release()
+            // Pause and resume may be coalesced before another frame. Recreate the surface
+            // even if Compose never observed the intervening inactive state.
+            generation++
+        }
     }
-    if (move) {
+    val move = sceneMayPlay(
+        foreground = AppModel.inFront && AppModel.ready,
+        resumed = resumed,
+        focused = LocalWindowInfo.current.isWindowFocused,
+        covered = LocalCovered.current,
+        reduce = LocalReduceMotion.current || AppModel.settings?.animations == false,
+        saver = batterySaver(),
+    )
+    if (!move || !player.started) art.still?.let { Poster(art, it, frame, alpha) }
+    if (move) key(generation) {
+        DisposableEffect(player) { onDispose { player.release() } }
         AndroidView(
-            factory = { c -> TextureView(c).apply { isOpaque = false; surfaceTextureListener = player } },
-            modifier = Modifier.framed(art.width, art.height, frame),
-            update = { it.alpha = if (player.started) alpha else 0f },
+            factory = { SceneTexture(it, art, player) },
+            modifier = Modifier.fillMaxSize(),
+            update = {
+                it.frame = frame
+                it.alpha = if (player.started) alpha else 0f
+            },
         )
     }
 }
 
-/** A live scene's player on a TextureView: muted, looping, its frames shown once they come. */
+private class SceneTexture(context: Context, private val art: SceneArt.Live, player: ScenePlayer) : TextureView(context) {
+    init {
+        isOpaque = false
+        surfaceTextureListener = player
+    }
+
+    var frame: SceneFrame? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            crop()
+        }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        crop()
+    }
+
+    private fun crop() {
+        if (width <= 0 || height <= 0) return
+        val rect = art.crop(width.toFloat(), height.toFloat(), frame)
+        setTransform(Matrix().apply {
+            setScale(rect.width / width, rect.height / height)
+            postTranslate(rect.left, rect.top)
+        })
+    }
+}
+
+/** Prepared, failed and destroyed callbacks from an old surface cannot affect its replacement. */
 private class ScenePlayer(private val file: File) : TextureView.SurfaceTextureListener {
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
-    private var prepared = false
-    private var wanted = true
+    private var texture: SurfaceTexture? = null
     var started by mutableStateOf(false)
         private set
 
-    fun play(on: Boolean) {
-        wanted = on
-        val p = player ?: return
-        if (!prepared) return
-        runCatching { if (on) p.start() else if (p.isPlaying) p.pause() }
-    }
-
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-        val s = Surface(st)
-        surface = s
-        val p = MediaPlayer()
-        player = p
-        runCatching {
+        release()
+        texture = st
+        try {
+            val s = Surface(st)
+            surface = s
+            val p = MediaPlayer()
+            player = p
             p.setSurface(s)
-            p.isLooping = true
             p.setVolume(0f, 0f)
+            p.isLooping = true
             p.setOnPreparedListener {
-                prepared = true
-                if (wanted) it.start()
+                if (it === player) runCatching { it.start() }.onFailure { release() }
             }
-            p.setOnErrorListener { _, _, _ -> true }
+            // The initially transparent TextureView may not be drawn until it is visible.
+            // Use the decoder's first-frame signal as well as SurfaceTexture updates.
+            p.setOnInfoListener { source, info, _ ->
+                if (source === player && info == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) started = true
+                false
+            }
+            p.setOnErrorListener { failed, _, _ ->
+                if (failed === player) release()
+                true
+            }
             p.setDataSource(file.path)
             p.prepareAsync()
+        } catch (_: Exception) {
+            release()
         }
     }
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-        release()
+        if (st === texture) release()
         return true
     }
 
     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-        if (!started) started = true
+        if (st === texture && !started) started = true
     }
 
     fun release() {
-        prepared = false
+        texture = null
         started = false
-        runCatching { player?.release() }
+        val old = player
         player = null
+        runCatching { old?.release() }
         runCatching { surface?.release() }
         surface = null
     }

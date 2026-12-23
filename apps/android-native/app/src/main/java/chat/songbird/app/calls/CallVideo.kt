@@ -39,6 +39,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.hex
 import chat.songbird.core.CallInfo
 import chat.songbird.core.CallMediaEvent
 import chat.songbird.core.CallStage
@@ -123,7 +124,7 @@ object CallVideo {
     /** The core's call changed: the camera opens with a video call once it connects; all stops with the call. */
     fun observe(call: CallInfo?) {
         call ?: return
-        val id = call.id.joinToString("") { "%02x".format(it) }
+        val id = call.id.hex()
         if (id != lastCall) {
             lastCall = id
             touched = false

@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -182,32 +184,55 @@ fun LockScreen() {
         wrong > 0u -> "That passcode isn't right."
         else -> "Enter your passcode to open Songbird."
     }
-    Column(
-        Modifier.fillMaxSize().background(t.bg).safeDrawingPadding().verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.weight(1f).heightIn(min = 24.dp))
-        LockHero(Icon.Lock)
-        Text("Songbird is locked", style = sbStyle(SBText.Heading, FontWeight.SemiBold), color = t.fg, modifier = Modifier.padding(top = 16.dp))
-        Text(
-            message,
-            style = sbStyle(SBText.Small),
-            color = if (wrong > 0u || waiting) t.destructive else t.mutedFg,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.heightIn(min = 40.dp).padding(top = 6.dp, start = 24.dp, end = 24.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        Box(Modifier.padding(top = 16.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(t.bg).safeDrawingPadding()) {
+        // Keep a full keypad in reach when the safe area shrinks. Preserve scrolling
+        // for longer biometric messages and unusually narrow split-screen windows.
+        val wide = maxWidth >= 540.dp && maxHeight < 540.dp
+        val compact = maxHeight < 620.dp || maxWidth < 300.dp
+        val header: @Composable () -> Unit = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (wide || !compact) {
+                    LockHero(Icon.Lock)
+                    Spacer(Modifier.height(16.dp))
+                }
+                Text(
+                    "Songbird is locked", style = sbStyle(SBText.Heading, FontWeight.SemiBold),
+                    color = t.fg, textAlign = TextAlign.Center,
+                )
+                Text(
+                    message, style = sbStyle(SBText.Small),
+                    color = if (wrong > 0u || waiting) t.destructive else t.mutedFg,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.heightIn(min = 40.dp).padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+        val pad: @Composable () -> Unit = {
             PasscodePad(
                 code,
                 { c -> code = c; if (c.length == PASSCODE_DIGITS) submit(c) },
                 shakes = shakes,
                 problem = wrong > 0u && code.isEmpty(),
                 disabled = checking || waiting,
+                compact = compact,
             ) {
                 if (bio != null) PadTextKey("Use $bio", { tryBio() })
             }
         }
-        Spacer(Modifier.weight(1f).heightIn(min = 24.dp))
+        val scroll = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
+        if (wide) {
+            Row(scroll, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { header() }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { pad() }
+            }
+        } else {
+            Column(scroll, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                header()
+                Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                pad()
+            }
+        }
     }
 }
 
@@ -235,6 +260,7 @@ fun PasscodePad(
     shakes: Int = 0,
     problem: Boolean = false,
     disabled: Boolean = false,
+    compact: Boolean = false,
     corner: @Composable () -> Unit = {},
 ) {
     val t = sb
@@ -258,7 +284,9 @@ fun PasscodePad(
         if (disabled || code.length >= PASSCODE_DIGITS) return
         onCode(code + d)
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(28.dp)) {
+    val keySize = if (compact) 60.dp else padKey
+    val columns = Arrangement.spacedBy(if (compact) 12.dp else 24.dp)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 28.dp)) {
         Row(
             Modifier
                 .offset { IntOffset(shake.value.dp.roundToPx(), 0) }
@@ -278,16 +306,16 @@ fun PasscodePad(
                 )
             }
         }
-        Column(Modifier.alpha(if (disabled) 0.45f else 1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.alpha(if (disabled) 0.45f else 1f), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp)) {
             listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9")).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    row.forEach { d -> PadKey(d, disabled) { type(d) } }
+                Row(horizontalArrangement = columns) {
+                    row.forEach { d -> PadKey(d, disabled, keySize) { type(d) } }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Box(Modifier.size(padKey), contentAlignment = Alignment.Center) { corner() }
-                PadKey("0", disabled) { type("0") }
-                Box(Modifier.size(padKey).alpha(if (code.isEmpty()) 0f else 1f), contentAlignment = Alignment.Center) {
+            Row(horizontalArrangement = columns) {
+                Box(Modifier.size(padKey, keySize), contentAlignment = Alignment.Center) { corner() }
+                PadKey("0", disabled, keySize) { type("0") }
+                Box(Modifier.size(padKey, keySize).alpha(if (code.isEmpty()) 0f else 1f), contentAlignment = Alignment.Center) {
                     if (code.isNotEmpty()) PadTextKey("Delete", { if (!disabled) onCode(code.dropLast(1)) })
                 }
             }
@@ -297,11 +325,12 @@ fun PasscodePad(
 
 /** One digit of the keypad. */
 @Composable
-private fun PadKey(digit: String, disabled: Boolean, action: () -> Unit) {
+private fun PadKey(digit: String, disabled: Boolean, size: Dp, action: () -> Unit) {
     val t = sb
     Box(
         Modifier
-            .size(padKey)
+            .size(padKey, size)
+            .padding(horizontal = (padKey - size) / 2)
             .clip(CircleShape)
             .background(t.card)
             .border(1.dp, t.border, CircleShape)
@@ -309,7 +338,7 @@ private fun PadKey(digit: String, disabled: Boolean, action: () -> Unit) {
             .semantics { contentDescription = digit },
         contentAlignment = Alignment.Center,
     ) {
-        Text(digit, fontSize = 32.sp, color = t.fg)
+        Text(digit, fontSize = if (size < padKey) 26.sp else 32.sp, color = t.fg)
     }
 }
 

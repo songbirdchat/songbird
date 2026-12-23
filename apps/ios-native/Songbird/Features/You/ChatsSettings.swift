@@ -27,7 +27,7 @@ struct ChatsSettingsPage: View {
             SectionTitle("Theme and wallpaper")
             WallpaperPicker()
             SBGroup {
-                ToggleRow("Animations", subtitle: "Animate emoji, stickers and reactions.", isOn: model.setting(\.animations, true))
+                ToggleRow("Animations", subtitle: "Animate emoji, stickers, reactions and live scenes.", isOn: model.setting(\.animations, true))
             }
             .padding(.top, 16)
 
@@ -40,6 +40,7 @@ struct ChatsSettingsPage: View {
                 ToggleRow("Enter is send", subtitle: "The return key sends your message. Turn it off to write on several lines.", icon: .keyboard, isOn: model.setting(\.enterSends, true))
                 ToggleRow("Keep chats archived", subtitle: "Archived chats stay archived when a new message arrives.", icon: .archive, isOn: model.setting(\.keepArchived, true))
                 ToggleRow("Save to photos", subtitle: "Save photos and videos you receive to your Photos. Never from locked or disappearing chats.", icon: .image, isOn: saveToPhotos)
+                SBRow("My stickers", icon: .smile, subtitle: "Make stickers and share your packs", end: .chevron) { SettingsIndex.push(.myStickers) }
                 SBRow("Stickers and packs", icon: .sticker, subtitle: "Packs you added, and GIF search", end: .chevron) { SettingsIndex.push(.packs) }
             }
 

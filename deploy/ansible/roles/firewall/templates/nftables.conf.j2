@@ -27,16 +27,28 @@ table inet songbird {
 
 {% if 'edge' in roles %}
     tcp dport 443 accept comment "delivery (WSS), api (HTTPS)"
+{% for h in groups['edge'] %}
+    ip saddr {{ hostvars[h].private_ip }} ip daddr {{ private_ip }} tcp dport 9211 accept comment "delivery links"
+{% endfor %}
+{% for h in groups.get('worker', []) %}
+    ip saddr {{ hostvars[h].private_ip }} ip daddr {{ private_ip }} tcp dport 9212 accept comment "worker to delivery"
+{% endfor %}
+{% for source in songbird_ingress_ips | default([]) %}
+    ip saddr {{ source }} ip daddr {{ private_ip }} tcp dport { 8443, 8445, 9201 } accept comment "private TLS backends"
+{% endfor %}
 {% endif %}
 {% if 'calls' in roles %}
     # signalling (443, or 8443 beside edge), TURN/TLS on the second IPv4, ICE/TCP.
-    tcp dport { 443, 5349, 8443, 7881 } accept comment "LiveKit signalling (WSS), TURN/TLS, ICE/TCP"
+    ip daddr {{ public_ip }} tcp dport { 443, 5349, 8443, 7881 } accept
+{% if turn_ip | default("", true) %}
+    ip daddr {{ turn_ip }} tcp dport { 443, 5349 } accept
+{% endif %}
     udp dport { 3478, {{ livekit_turn_relay_range[0] }}-{{ livekit_turn_relay_range[1] }}, 50000-60000 } accept comment "LiveKit TURN/UDP, relays, media"
     # LiveKit's room-service tunnel: api (edge) hosts only. LiveKit's Valkey: calls hosts only.
 {% for h in groups['edge'] %}
     ip saddr {{ hostvars[h].private_ip }} tcp dport 7880 accept
 {% endfor %}
-{% if inventory_hostname == groups['calls'][0] %}
+{% if inventory_hostname == songbird_livekit_router %}
 {% for h in groups['calls'] %}
     ip saddr {{ hostvars[h].private_ip }} tcp dport {{ livekit_valkey_port }} accept
 {% endfor %}

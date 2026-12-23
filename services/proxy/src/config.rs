@@ -165,15 +165,19 @@ impl Validate for ProxyConfig {
                 "must be host:port",
             );
         }
-        let mut snis: Vec<String> = self
+        let mut targets: Vec<_> = self
             .upstream
             .iter()
-            .map(|u| u.sni.to_ascii_lowercase())
+            .map(|u| (u.sni.to_ascii_lowercase(), u.address.to_ascii_lowercase()))
             .collect();
-        snis.sort();
-        let before = snis.len();
-        snis.dedup();
-        v.check(before == snis.len(), "upstream", "duplicate sni");
+        targets.sort_unstable();
+        let before = targets.len();
+        targets.dedup();
+        v.check(
+            before == targets.len(),
+            "upstream",
+            "duplicate SNI and address pair",
+        );
         v.section("limits", &self.limits);
     }
 }
@@ -209,7 +213,7 @@ impl Validate for Limits {
 }
 
 impl ProxyConfig {
-    /// The upstream address for an SNI host, if allowed.
+    /// The first configured address for an SNI host. The live relay rotates through all replicas.
     #[must_use]
     pub fn route(&self, sni: &str) -> Option<&str> {
         self.upstream

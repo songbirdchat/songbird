@@ -2,6 +2,7 @@ import SwiftUI
 import SongbirdCore
 import PhotosUI
 import AVKit
+import Combine
 import UniformTypeIdentifiers
 
 private let colors: [Color] = [.indigo, .purple, .pink, .red, .orange, .brown, .green, .teal, .cyan, .blue, .gray, .black]
@@ -9,14 +10,15 @@ private let styles: [Font.Design] = [.rounded, .serif, .monospaced, .default]
 
 private func canvas(_ index: Int) -> LinearGradient {
     let c = colors[index % colors.count]
-    return LinearGradient(colors: [c, .black.opacity(0.92)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    return LinearGradient(colors: [c.opacity(0.56), c.opacity(0.80), Color(red: 0.06, green: 0.055, blue: 0.1)], startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 private let inks: [Color] = [.white, .black, .yellow, .pink, .mint, .cyan]
 private let storyAlignments: [TextAlignment] = [.center, .leading, .trailing]
-private let preferenceChanged = Notification.Name("songbird.stories.preferenceChanged")
+
 
 struct StoryPreference: View {
+    static let changed = Notification.Name("songbird.stories.StoryPreference.changed")
     @State private var enabled: Bool?
     @State private var confirming = false
     @State private var busy = false
@@ -25,7 +27,7 @@ struct StoryPreference: View {
             Toggle("Stories on this device", isOn: Binding(get: { enabled == true }, set: {
                 if $0 { update(true) } else { confirming = true }
             })).disabled(enabled == nil || busy)
-            Text("Shared with people you choose. Turning this off clears your feed here.").font(.footnote).foregroundStyle(.secondary)
+            Text("Read receipts tell authors when you view a story. Turning Stories off clears your feed and your posts here. Delete posts first to request removal elsewhere.").font(.footnote).foregroundStyle(.secondary)
         }.padding()
         .task { enabled = try? await AppModel.shared.core?.storiesEnabled() }
         .confirmationDialog("Clear Stories on this device?", isPresented: $confirming) {
@@ -38,92 +40,220 @@ struct StoryPreference: View {
         Task {
             if await AppModel.shared.run({ try await $0.setStoriesEnabled(enabled: value) }) {
                 enabled = value
-                NotificationCenter.default.post(name: preferenceChanged, object: nil)
+                NotificationCenter.default.post(name: StoryPreference.changed, object: nil)
             }
             busy = false
         }
     }
 }
 
+struct StoryPlaylist: Identifiable {
+    static let changed = Notification.Name("songbird.stories.framesChanged")
+    let id = UUID()
+    let title: String
+    let frames: [StoryFrame]
+
+    // The core supplies chronological order, including ties. Keep that
+    // order identical in the ring, the viewer and its Previous button.
+    static func grouped(_ frames: [StoryFrame], at now: UInt64) -> [Data: [StoryFrame]] {
+        Dictionary(grouping: frames.lazy.filter { $0.expiresMs > now }, by: \.author)
+    }
+}
+
+struct StoryProgress {
+    let seen: [Bool]
+    let mine: Bool
+
+    init(_ frames: [StoryFrame], mine: Bool) {
+        self.mine = mine
+        seen = frames.map { !mine && $0.seen }
+    }
+
+    var start: Int { seen.firstIndex(of: false) ?? 0 }
+
+    var description: String {
+        let total = seen.count == 1 ? "1 post" : "\(seen.count) posts"
+        guard !mine else { return total }
+        let remaining = seen.filter { !$0 }.count
+        return remaining == 0 ? "\(total), all seen" : "\(total), \(remaining) unseen"
+    }
+}
+
+struct StoryRing: View {
+    let seen: [Bool]
+    @Environment(\.sb) private var sb
+
+    // Radians measured from the right edge. Butt ends keep the visible
+    // gap at three points, capped at a quarter of a dense segment.
+    nonisolated static func arcs(count: Int, radius: Double) -> [Range<Double>] {
+        guard count > 1, radius > 0 else { return [] }
+        let pitch = 2 * Double.pi / Double(count)
+        let inset = min(3 / radius, pitch / 4) / 2
+        return (0..<count).map {
+            let start = -Double.pi / 2 + Double($0) * pitch
+            return (start + inset)..<(start + pitch - inset)
+        }
+    }
+
+    var body: some View {
+        let active = sb.primary
+        let viewed = sb.mutedFg.opacity(0.65)
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = min(center.x, center.y) - 1.5
+            guard radius > 0 else { return }
+            if seen.count == 1 {
+                let circle = Path(ellipseIn: CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5))
+                context.stroke(circle, with: .color(seen[0] ? viewed : active), lineWidth: 3)
+                return
+            }
+            for (index, arc) in Self.arcs(count: seen.count, radius: radius).enumerated() {
+                var path = Path()
+                // In SwiftUI's downwards Y axis, increasing angles turn clockwise.
+                path.addArc(center: center, radius: radius, startAngle: .radians(arc.lowerBound),
+                            endAngle: .radians(arc.upperBound), clockwise: false)
+                context.stroke(path, with: .color(seen[index] ? viewed : active), lineWidth: 3)
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+struct StoryAvatar: View {
+    let name: String
+    let id: Data
+    let photo: UIImage?
+    let progress: StoryProgress
+
+    var body: some View {
+        VStack {
+            Avatar(name: name, id: id, size: 56, photo: photo)
+                .padding(5.5)
+                .overlay { StoryRing(seen: progress.seen) }
+            if progress.mine {
+                Text("Your story").font(.caption).lineLimit(1).frame(minWidth: 76)
+            } else {
+                Text(name).font(.caption).lineLimit(1).frame(width: 76)
+            }
+        }
+    }
+}
+
 struct StoryRail: View {
     @State private var model = AppModel.shared
-    @State private var enabled = false
+    @State private var enabled: Bool?
     @State private var frames = [StoryFrame]()
-    @State private var creating = false
+    let create: () -> Void
     @State private var refreshID = UUID()
-    @State private var watching: ChatEntry?
-    @State private var playlist: [StoryFrame] = []
+    let watch: (StoryPlaylist) -> Void
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
-            if enabled {
+            if enabled ?? (model.core?.storiesEnabledNow() == true) {
+                let byAuthor = StoryPlaylist.grouped(frames, at: Times.nowMs)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        Button { creating = true } label: {
+                        let own = model.me.flatMap { byAuthor[$0] } ?? []
+                        if let me = model.me, !own.isEmpty {
+                            story(name: model.profile.name, id: me, photo: model.myPhoto, posts: own, mine: true)
+                        }
+                        Button(action: create) {
                             VStack {
-                                Image(systemName: "plus").font(.title2.bold()).frame(width: 56, height: 56)
-                                    .background(.tint.opacity(0.12), in: Circle()).padding(4)
-                                Text("Add story").font(.caption)
+                                Image(systemName: "plus").font(.title2.bold()).foregroundStyle(.tint).frame(width: 56, height: 56)
+                                    .background(.tint.opacity(0.12), in: Circle()).padding(5.5)
+                                Text(own.isEmpty ? "Add story" : "Add more").font(.caption).frame(minWidth: 76)
                             }
                         }
                         ForEach(model.chats.filter { c in
-                            !c.locked && !c.blocked && !c.request && frames.contains { $0.author == c.id }
+                            c.id != model.me && c.storyEligible && byAuthor[c.id] != nil
                         }, id: \.id) { c in
-                            Button {
-                                playlist = frames.filter { $0.author == c.id && $0.expiresMs > Times.nowMs }
-                                watching = c
-                            } label: {
-                                VStack {
-                                    PresenceAvatar(name: c.displayTitle, id: c.id, size: 56, photo: c.avatarPhoto, online: false, group: false)
-                                        .padding(4).overlay(Circle().stroke(AngularGradient(colors: [.purple,.pink,.orange,.purple], center: .center),lineWidth: 3))
-                                    Text(c.displayTitle).font(.caption).lineLimit(1).frame(width: 76)
-                                }
+                            if let posts = byAuthor[c.id] {
+                                story(name: c.displayTitle, id: c.id, photo: c.avatarPhoto, posts: posts, mine: false)
                             }
                         }
                     }.padding(.horizontal, 18).padding(.vertical, 8)
                 }.buttonStyle(.plain)
             } else { Color.clear.frame(height: 0) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: preferenceChanged)) { _ in
-            enabled = false; watching = nil; playlist = []; creating = false; frames = []; refreshID = UUID()
+        .onReceive(NotificationCenter.default.publisher(for: StoryPreference.changed)) { _ in
+            enabled = nil; frames = []; refreshID = UUID()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: StoryPlaylist.changed)) { _ in
+            refreshID = UUID()
         }
         .onChange(of: phase) { _,_ in refreshID = UUID() }
         .task(id: refreshID) {
             guard phase == .active else { return }
             while !Task.isCancelled {
-                enabled = (try? await model.core?.storiesEnabled()) == true
-                guard enabled else { frames = []; watching = nil; return }
-                frames = (try? await model.core?.stories()) ?? []
+                guard let value = try? await model.core?.storiesEnabled(), !Task.isCancelled else {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    continue
+                }
+                enabled = value
+                guard value else { frames = []; return }
+                if let fresh = try? await model.core?.stories(), !Task.isCancelled { frames = fresh }
                 try? await Task.sleep(for: .seconds(10))
             }
         }
-        .fullScreenCover(isPresented: $creating) { StoryStudio() }
-        .fullScreenCover(isPresented: Binding(get: { watching != nil }, set: { if !$0 { watching = nil; playlist = [] } })) {
-            if let c = watching { StoryViewer(title: c.displayTitle, frames: playlist) }
+    }
+
+    private func story(name: String, id: Data, photo: UIImage?, posts: [StoryFrame], mine: Bool) -> some View {
+        let progress = StoryProgress(posts, mine: mine)
+        return Button {
+            let now = Times.nowMs
+            let live = posts.filter { $0.expiresMs > now }
+            guard !live.isEmpty else { refreshID = UUID(); return }
+            watch(StoryPlaylist(title: mine ? "Your story" : name, frames: live))
+        } label: {
+            StoryAvatar(name: name, id: id, photo: photo, progress: progress)
         }
+        .accessibilityLabel(mine ? "Your story" : "Story from \(name)")
+        .accessibilityValue(progress.description)
     }
 }
 
-private struct StoryDisplay: View {
+/// Observe the playback event itself. A poster can load without playback,
+/// and a short clip may finish between two viewer timer ticks.
+struct StoryPlayer: View {
+    let player: AVPlayer
+    let opened: () -> Void
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
+                if status == .playing && phase == .active { opened() }
+            }
+    }
+}
+
+struct StoryDisplay: View {
     let mime: String
     let bytes: Data
+    var opened: () -> Void = {}
+    var suspended = false
     @State private var still: UIImage?
     @State private var player: AVPlayer?
     @State private var path: URL?
     @State private var failed = false
     @Environment(\.scenePhase) private var phase
     var body: some View {
-        Group {
+        ZStack {
             if let image = still {
-                Image(uiImage: image).resizable().scaledToFit()
+                Image(uiImage: image).resizable().scaledToFit().onAppear { opened() }
             } else if let player {
                 VStack {
                     if mime.hasPrefix("audio/") { Image(systemName: "waveform").font(.system(size: 64)) }
-                    VideoPlayer(player: player).frame(maxHeight: mime.hasPrefix("audio/") ? 140 : .infinity)
+                    StoryPlayer(player: player) {
+                        if !suspended { opened() }
+                    }.frame(maxHeight: mime.hasPrefix("audio/") ? 140 : .infinity)
                 }
             } else if failed { Text("Media unavailable") }
+            else { ProgressView().tint(.white) }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: bytes) {
             clear()
             failed = false
@@ -136,11 +266,18 @@ private struct StoryDisplay: View {
                 do {
                     try bytes.write(to: url, options: [.atomic, .completeFileProtection])
                     path = url
-                    player = AVPlayer(url: url)
+                    let item = AVPlayerItem(url: url)
+                    player = AVPlayer(playerItem: item)
+                    for await status in item.publisher(for: \.status).values {
+                        if Task.isCancelled { return }
+                        if status == .readyToPlay { break }
+                        if status == .failed { failed = true; player = nil; break }
+                    }
                 } catch { failed = true }
             }
         }
         .onChange(of: phase) { _, value in if value != .active { player?.pause() } }
+        .onChange(of: suspended) { _, value in if value { player?.pause() } }
         .onDisappear { clear() }
     }
 
@@ -163,36 +300,64 @@ private func storyImage(_ bytes: Data) -> UIImage? {
     return UIImage(cgImage: image)
 }
 
-private struct StoryViewer: View {
+struct StoryViewer: View {
     let title: String
     let frames: [StoryFrame]
+    let add: () -> Void
+    @State private var viewers = false
+    @State private var confirmDelete = false
+    @State private var deleting = false
+    @State private var readyID: Data?
+    private var suspended: Bool {
+        viewers || confirmDelete || deleting || Shield.shared.checking || Shield.shared.showing
+    }
     @GestureState private var holding = false
     @State private var pressStart: Date?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduce
-    @State private var index = 0
+    @State private var index: Int
     @State private var elapsed = 0
     @State private var paused = false
     @State private var media = Data()
     @State private var failed = false
 
+    init(title: String, frames: [StoryFrame], add: @escaping () -> Void) {
+        self.title = title
+        self.frames = frames
+        self.add = add
+        let mine = frames.first?.author == AppModel.shared.me
+        _index = State(initialValue: StoryProgress(frames, mine: mine).start)
+    }
+
     var body: some View {
         if frames.indices.contains(index) {
             let frame = frames[index]
+            let mine = frame.author == AppModel.shared.me
             VStack {
                 HStack(spacing: 4) {
                     ForEach(frames.indices, id: \.self) { i in
-                        ProgressView(value: i < index ? 1 : i == index ? Double(elapsed)/80 : 0).tint(.white)
+                        ProgressView(value: i < index ? 1 : i == index ? Double(elapsed)/80 : 0)
+                            .tint(.white).animation(reduce || elapsed == 0 ? nil : .linear(duration: 0.1), value: elapsed)
                     }
                 }
                 HStack {
-                    Text(title).bold().lineLimit(1)
+                    let chat = AppModel.shared.chats.first { $0.id == frame.author }
+                    PresenceAvatar(name: mine ? AppModel.shared.profile.name : title, id: frame.author, size: 38,
+                                   photo: mine ? AppModel.shared.myPhoto : chat?.avatarPhoto, online: false, group: false)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.headline).lineLimit(1)
+                        Text("Private  ·  \(index + 1) of \(frames.count)").font(.caption).opacity(0.8)
+                    }
                     Spacer()
                     if frame.mime.isEmpty || frame.mime == "image/jpeg" {
-                        Button(paused ? "Resume" : "Pause") { paused.toggle() }
+                        Button { paused.toggle() } label: {
+                            Image(systemName: paused ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
+                        }.accessibilityLabel(paused ? "Resume" : "Pause")
                     }
-                    Button("Done") { dismiss() }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44).background(.white.opacity(0.12), in: Circle())
+                    }.accessibilityLabel("Done")
                 }.frame(minHeight: 44)
                 GeometryReader { area in
                     let still = frame.mime.isEmpty || frame.mime == "image/jpeg"
@@ -200,7 +365,7 @@ private struct StoryViewer: View {
                         if failed { Text("Story unavailable") }
                         else if !frame.mime.isEmpty {
                             if media.isEmpty { ProgressView() }
-                            else { StoryDisplay(mime: frame.mime, bytes: media).id(frame.id) }
+                            else { StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, suspended: suspended).id(frame.id) }
                         }
                         if !frame.text.isEmpty {
                             Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 22, weight: .bold, design: styles[Int(frame.font)]))
@@ -224,17 +389,51 @@ private struct StoryViewer: View {
                         .onChanged { v in if pressStart == nil { pressStart = v.time } })
                     .onChange(of: holding) { _, down in if !down { pressStart = nil } }
                 }
+                if mine {
+                    HStack {
+                        Button { viewers = true } label: { action("Viewers", "eye") }
+                        Spacer()
+                        Button { add(); dismiss() } label: { action("Add more", "plus") }
+                        Spacer()
+                        if deleting { ProgressView().tint(.white) }
+                        else {
+                            Button { confirmDelete = true } label: { action("Delete", "trash") }
+                        }
+                    }.buttonStyle(.plain)
+                }
                 HStack {
                     Button("Previous") { move(-1) }.disabled(index == 0)
                     Spacer()
-                    Text("24h · Private").font(.caption)
+                    Text("Expires in \(Date(timeIntervalSince1970: Double(frame.expiresMs)/1000), style: .relative)")
+                        .font(.caption).monospacedDigit().opacity(0.8)
                     Spacer()
                     Button(index + 1 == frames.count ? "Close" : "Next") { move(1) }
-                }.frame(minHeight: 48)
-            }.padding().foregroundStyle(.white)
+                }.frame(minHeight: 44).font(.subheadline.weight(.semibold))
+            }.disabled(deleting).padding().foregroundStyle(.white).privacySensitive()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(canvas(Int(frame.palette)).ignoresSafeArea())
+            .background(canvas(Int(frame.palette)).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
             .animation(reduce ? nil : .easeOut(duration: 0.16), value: frame.palette)
+            .sheet(isPresented: $viewers) {
+                StoryViewers(id: frame.id).presentationDetents([.medium, .large])
+            }
+            .alert("Delete this post?", isPresented: $confirmDelete) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete post", role: .destructive) {
+                    deleting = true
+                    Task {
+                        defer { deleting = false }
+                        guard let core = AppModel.shared.core else { return }
+                        do {
+                            let missed = try await core.deleteStory(id: frame.id)
+                            NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                            dismiss()
+                            if missed > 0 { toast("Deleted here. Couldn’t reach \(missed) people.") }
+                        } catch { toast("Couldn’t delete this story.") }
+                    }
+                }
+            } message: {
+                Text("This removes only this post. Older apps and saved copies may still show it.")
+            }
             .task(id: index) {
                 if !frame.mime.isEmpty {
                     let result = try? await AppModel.shared.core?.storyMedia(author: frame.author, id: frame.id)
@@ -244,13 +443,32 @@ private struct StoryViewer: View {
                 }
             }
             .task(id: frame.id) {
+                var reported = false
+                var tick = 0
                 while !Task.isCancelled {
-                    guard frame.expiresMs > Times.nowMs, AppModel.shared.chats.contains(where: {
-                        $0.id == frame.author && !$0.locked && !$0.blocked && !$0.request
+                    guard frame.expiresMs > Times.nowMs, mine || AppModel.shared.chats.contains(where: {
+                        $0.id == frame.author && $0.storyEligible
                     }) else { dismiss(); return }
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    guard phase == .active, !suspended else { continue }
+                    if tick % 20 == 0, let live = try? await AppModel.shared.core?.stories(),
+                       !live.contains(where: { $0.author == frame.author && $0.id == frame.id }) {
+                        guard !Task.isCancelled else { return }
+                        NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                        dismiss(); return
+                    }
+                    guard !Task.isCancelled, phase == .active, !suspended else { continue }
+                    tick += 1
+                    if !mine && !reported && (frame.mime.isEmpty || readyID == frame.id),
+                       let core = AppModel.shared.core {
+                        reported = true
+                        Task {
+                            try? await core.viewStory(author: frame.author, id: frame.id)
+                            NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                        }
+                    }
                     if !holding && !paused && !reduce && !UIAccessibility.isVoiceOverRunning && phase == .active &&
-                        (frame.mime.isEmpty || (frame.mime == "image/jpeg" && !media.isEmpty)) {
+                        (frame.mime.isEmpty || (frame.mime == "image/jpeg" && readyID == frame.id)) {
                         elapsed += 1
                         if elapsed >= 80 { move(1); return }
                     }
@@ -259,10 +477,61 @@ private struct StoryViewer: View {
         } else { Color.black.onAppear { dismiss() } }
     }
 
+    private func action(_ title: String, _ symbol: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol).font(.title3).frame(width: 46, height: 46)
+                .background(.white.opacity(0.12), in: Circle()).overlay(Circle().stroke(.white.opacity(0.18)))
+            Text(title).font(.caption.weight(.medium))
+        }.frame(minWidth: 74).accessibilityElement(children: .ignore).accessibilityLabel(title)
+    }
+
     private func move(_ step: Int) {
         guard index + step >= 0 else { return }
         guard frames.indices.contains(index + step) else { dismiss(); return }
-        media = Data(); failed = false; elapsed = 0; index += step
+        readyID = nil; media = Data(); failed = false; elapsed = 0; paused = false; index += step
+    }
+}
+
+private struct StoryViewers: View {
+    let id: Data
+    @State private var ids: [Data]?
+    @State private var failed = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let model = AppModel.shared
+        let people = (ids ?? []).compactMap { id in model.chats.first { $0.id == id && $0.storyEligible } }
+        NavigationStack {
+            List {
+                Section {
+                    if model.settings?.readReceipts != true {
+                        Text("Turn on Read receipts in Privacy to see viewers.")
+                    } else if failed {
+                        Text("Can’t load viewers right now.")
+                    } else if ids == nil {
+                        ProgressView()
+                    } else if people.isEmpty {
+                        ContentUnavailableView("No views yet", systemImage: "eye",
+                                               description: Text("Check back while your story is live."))
+                    } else {
+                        ForEach(people, id: \.id) { c in
+                            HStack {
+                                PresenceAvatar(name: c.displayTitle, id: c.id, size: 40, photo: c.avatarPhoto, online: false, group: false)
+                                Text(c.displayTitle)
+                            }
+                        }
+                    }
+                } footer: { Text("Only people who share read receipts on supported versions appear here.") }
+            }
+            .navigationTitle(model.settings?.readReceipts == true && ids != nil ? "Viewers · \(people.count)" : "Viewers").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }.task(id: id) {
+            while !Task.isCancelled {
+                ids = try? await model.core?.storyViewers(id: id)
+                failed = ids == nil
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 }
 
@@ -394,7 +663,18 @@ private struct StoryPackSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if packs.isEmpty { Text("Add a sticker pack to get started.").padding() }
+                if let core = AppModel.shared.core {
+                    Text(core.builtinPackName()).font(.headline)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 68))]) {
+                        ForEach(core.builtinStickers(), id: \.self) { emoji in
+                            Button {
+                                let renderer = ImageRenderer(content: Text(emoji).font(.system(size: 120)).padding(4))
+                                renderer.scale = 3
+                                if let image = renderer.uiImage { add(image); dismiss() }
+                            } label: { Text(emoji).font(.system(size: 48)).frame(width: 68, height: 68) }
+                        }
+                    }.padding()
+                }
                 ForEach(packs, id: \.id) { pack in
                     Text(pack.title).font(.headline)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72))]) {
@@ -410,12 +690,12 @@ private struct StoryPackSheet: View {
                         }
                     }.padding()
                 }
-            }.navigationTitle("Stickers").toolbar { Button("Done") { dismiss() } }
+            }.navigationTitle("Stickers").toolbar { Button("Done") { dismiss() } }.tint(.white)
         }.task { packs = ((try? await AppModel.shared.core?.packs()) ?? []).filter { $0.kind != .scene && $0.kind != .sounds } }
     }
 }
 
-private struct StoryStudio: View {
+struct StoryStudio: View {
     @State private var model = AppModel.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -435,14 +715,23 @@ private struct StoryStudio: View {
     @State private var font = 0
     @State private var recipients = Set<Data>()
     @State private var friends = Set<Data>()
-    @State private var audience = false
-    @State private var filter = ""
-    @State private var selectedOnly = false
+    @State private var audience: AudienceDraft?
+    private struct AudienceDraft: Identifiable {
+        let id = UUID()
+        let people: Set<Data>
+    }
+    private func pickAudience(_ people: Set<Data>) {
+        typing = false
+        audience = AudienceDraft(people: people)
+    }
     @State private var busy = false
     @State private var confirm = false
     @State private var discard = false
     @State private var camera = false
     @State private var music = false
+    @State private var crop = StoryCrop()
+    @State private var cropping = false
+    @State private var original: UIImage?
     @State private var recorder = VoiceRecorder()
     @State private var picks: [PhotosPickerItem] = []
     @State private var bytes = Data()
@@ -450,7 +739,7 @@ private struct StoryStudio: View {
     @State private var problem = ""
     @FocusState private var typing: Bool
     private var contacts: [ChatEntry] {
-        model.chats.filter { !$0.isGroup && !$0.locked && !$0.request && !$0.blocked && $0.kind == .direct }
+        model.chats.filter(\.storyEligible)
     }
     private var ready: Bool {
         !busy && !recorder.recording && text.utf8.count <= 1024 &&
@@ -468,7 +757,7 @@ private struct StoryStudio: View {
                     Button { if let data = renderedStill() { preview = UIImage(data: data) } } label: {
                         Label("Preview", systemImage: "eye")
                     }.accessibilityLabel("Preview story")
-                } else { Text("Private story").font(.headline) }
+                } else { Text("New story").font(.headline) }
                 Spacer()
                 Button("Aa") { font = (font + 1) % styles.count }.accessibilityLabel("Change typeface")
             }.buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -478,7 +767,7 @@ private struct StoryStudio: View {
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.24)))
                     .overlay(alignment: .topTrailing) {
                         if background != nil {
-                            Button("Remove photo") { bytes = Data(); background = nil; mime = "" }
+                            Button("Remove photo") { bytes = Data(); background = nil; original = nil; mime = "" }
                                 .buttonStyle(.borderedProminent).tint(.black.opacity(0.55)).padding(6)
                         }
                     }
@@ -520,22 +809,22 @@ private struct StoryStudio: View {
             if !typing && !recorder.recording { tools }
             if !recorder.recording {
                 HStack {
-                    Button(recipients.isEmpty ? "Audience" : "\(recipients.count) selected") { audience = true }
-                    Button("♡ Close friends") {
-                        recipients = friends
-                        audience = true
+                    Button(recipients.isEmpty ? "Audience" : "\(recipients.count) selected") { pickAudience(recipients) }
+                    Button("Close friends", systemImage: "heart") {
+                        pickAudience(friends)
                     }
                     Spacer()
-                    Button { if recipients.isEmpty || !recipients.isSubset(of: availableIDs) { audience = true } else { confirm = true } } label: {
+                    Button { if recipients.isEmpty || !recipients.isSubset(of: availableIDs) { pickAudience(recipients) } else { confirm = true } } label: {
                         Image(systemName: "arrow.up").bold().foregroundStyle(.black).frame(width: 46,height: 46).background(.white,in:Circle())
-                    }.disabled(!ready).opacity(ready ? 1 : 0.45).accessibilityLabel("Review story")
+                    }.buttonStyle(.plain).disabled(!ready).opacity(ready ? 1 : 0.45).accessibilityLabel("Review story")
                 }.font(.subheadline.bold()).buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         }.padding().foregroundStyle(.white).tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(canvas(palette).ignoresSafeArea()).preferredColorScheme(.dark)
+        .background(canvas(palette).ignoresSafeArea()).background(Color.black.ignoresSafeArea()).preferredColorScheme(.dark)
         .disabled(busy).overlay { if busy { ProgressView().padding().background(.ultraThinMaterial,in: Circle()) } }
         .sheet(isPresented: $stickerSheet) {
             StoryPackSheet { image in
+                guard layers.count < 12 else { return }
                 let layer = StoryLayer(sticker: image)
                 layers.append(layer); selected = layer.id
             }
@@ -555,8 +844,11 @@ private struct StoryStudio: View {
                 }.padding().foregroundStyle(.white)
             }
         }
-        .sheet(isPresented: $audience, onDismiss: { filter = ""; selectedOnly = false }) {
-            audiencePicker.onAppear { recipients.formIntersection(availableIDs) }
+        .sheet(item: $audience) { initial in
+            StoryAudience(recipients: initial.people, friends: $friends) { chosen in
+                recipients = chosen
+                problem = ""
+            }
         }
         .fullScreenCover(isPresented: $camera) {
             CameraPicker { shot in
@@ -568,6 +860,16 @@ private struct StoryStudio: View {
                 }
             }.ignoresSafeArea()
         }
+        .fullScreenCover(isPresented: $cropping) {
+            if let original {
+                StoryPhotoEditor(source: original, crop: crop) { edit, image in
+                    guard let jpeg = image.jpegData(compressionQuality: 0.92) else { problem = "Can’t apply crop."; return }
+                    crop = edit
+                    background = image
+                    bytes = jpeg
+                }
+            }
+        }
         .fileImporter(isPresented: $music, allowedContentTypes: [.mp3, .mpeg4Audio]) { result in
             if case .success(let url) = result { Task { await song(url) } }
         }
@@ -578,7 +880,7 @@ private struct StoryStudio: View {
                 do { try await Task.sleep(for: .seconds(59)); stopVoice() } catch {}
             }
         }
-        .onChange(of: phase) { _, value in if value == .background { stopVoice() } }
+        .onChange(of: phase) { _, value in if value == .background && recorder.recording { stopVoice() } }
         .privacySensitive()
         .onAppear { visible = true }
         .onDisappear { visible = false; _ = recorder.stop(send: false) }
@@ -590,8 +892,9 @@ private struct StoryStudio: View {
             }.disabled(draft.count > 160 || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) { editing = nil }
         }
-        .confirmationDialog("Discard this story?",isPresented: $discard) {
+        .alert("Discard this story?",isPresented: $discard) {
             Button("Discard",role: .destructive) { dismiss() }
+            Button("Keep editing", role: .cancel) {}
         }
         .alert("Share for 24 hours?", isPresented: $confirm) {
             Button("Cancel", role: .cancel) {}
@@ -650,10 +953,11 @@ private struct StoryStudio: View {
 
     private var tools: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 22) {
+            HStack(spacing: 18) {
                 if let restore = removed, still, layers.count < 12 {
                     Button { layers.append(restore); selected = restore.id; removed = nil } label: { tool("Restore","arrow.uturn.backward") }
                 }
+                if original != nil { Button { cropping = true } label: { tool("Crop","crop.rotate") } }
                 Button { typing = true } label: { tool("Text","textformat") }
                 if still && layers.count < 12 { Button { stickerSheet = true } label: { tool("Stickers","face.smiling") } }
                 PhotosPicker(selection: $picks, maxSelectionCount: 1, matching: .images) { tool("Photo","photo") }
@@ -666,7 +970,7 @@ private struct StoryStudio: View {
                         if !visible || phase == .background { _ = recorder.stop(send:false) }
                     }
                 } label: { tool("Voice","mic") }
-                Button { music = true } label: { tool("Music","music.note") }
+                if bytes.isEmpty { Button { music = true } label: { tool("My music","music.note") } }
                 }
                 if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { camera = true } label: { tool("Camera","camera") } }
             }.padding(.vertical, 4)
@@ -675,94 +979,12 @@ private struct StoryStudio: View {
 
     nonisolated private func tool(_ word:String,_ symbol:String) -> some View {
         VStack {
-            Image(systemName: symbol).font(.title3).frame(width: 48,height: 44).background(.white.opacity(0.14),in:Capsule())
+            Image(systemName: symbol).font(.title3).frame(width: 46,height: 46).background(.white.opacity(0.12),in:Circle()).overlay(Circle().stroke(.white.opacity(0.18)))
             Text(word).font(.caption)
         }
     }
 
     private var availableIDs: Set<Data> { Set(contacts.map(\.id)) }
-
-    private func listShortcut(_ title: String, _ symbol: String, _ ids: Set<Data>) -> some View {
-        let eligible = ids.intersection(availableIDs)
-        let extra = eligible.subtracting(recipients).count
-        let fits = recipients.count + extra <= 64
-        return Button {
-            recipients.formUnion(eligible)
-        } label: {
-            HStack {
-                Label(title, systemImage: symbol)
-                Spacer()
-                if extra == 0 { Image(systemName: "checkmark") }
-                else { Text(fits ? "Add \(extra)" : "\(extra) more · over limit").font(.subheadline) }
-            }
-        }.disabled(extra == 0 || !fits)
-    }
-
-    private var shortcuts: some View {
-        Section {
-            if !friends.isDisjoint(with: availableIDs) {
-                listShortcut("Close friends", "heart.fill", friends)
-            }
-            let favourites = Set(contacts.filter(\.favourite).map(\.id))
-            if !favourites.isEmpty { listShortcut("Favourites", "star.fill", favourites) }
-            ForEach(model.settings?.lists ?? [], id: \.self) { name in
-                let members = Set(contacts.filter { $0.lists.contains(name) }.map(\.id))
-                if !members.isEmpty { listShortcut(name, "folder", members) }
-            }
-        } header: { Text("Add from chat lists") }
-          footer: { Text("Only people in eligible direct chats are included. Overlaps count once. Up to 64 per story.") }
-    }
-
-    private var audiencePicker: some View {
-        NavigationStack {
-            List {
-                if !recipients.isEmpty || selectedOnly {
-                    Section {
-                        Toggle("Selected only", isOn: $selectedOnly)
-                        Button("Clear selection") { recipients.removeAll(); selectedOnly = false }
-                    }
-                }
-                if !selectedOnly && filter.isEmpty &&
-                    (!friends.isDisjoint(with: availableIDs) || contacts.contains(where: { $0.favourite || !$0.lists.isEmpty })) {
-                    shortcuts
-                }
-                Section("Only people you select can see this story") {
-                    if contacts.isEmpty { Text("Start a private chat first.") }
-                    ForEach(contacts.filter {
-                        (!selectedOnly || recipients.contains($0.id)) &&
-                        (filter.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(filter))
-                    },id:\.id) { c in
-                        Button {
-                            if recipients.contains(c.id) { recipients.remove(c.id) }
-                            else if recipients.count < 64 { recipients.insert(c.id) }
-                        } label: {
-                            HStack {
-                                PresenceAvatar(name:c.displayTitle,id:c.id,size:40,photo:c.avatarPhoto,online:false,group:false)
-                                Text(c.displayTitle)
-                                Spacer()
-                                Image(systemName: recipients.contains(c.id) ? "checkmark.circle.fill" : "circle")
-                            }
-                        }
-                    }
-                }
-                if !friends.isEmpty || !recipients.isEmpty {
-                Section {
-                Button(recipients.isEmpty ? "Clear close friends" : "Save selection as close friends") {
-                    let ids = Array(recipients.intersection(availableIDs))
-                    Task {
-                        if await model.run({ try await $0.setCloseFriends(peers: ids) }) { friends = Set(ids); audience = false }
-                    }
-                }
-                } footer: {
-                    Text("Close friends saves these names on this device. People aren’t notified. Changing a chat list won’t change your saved names.")
-                }
-                }
-            }.searchable(text: $filter, prompt: "Search people")
-                .navigationTitle("Audience · \(recipients.count)")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { audience = false } }
-        }
-    }
 
     private func renderedStill() -> Data? {
         if layers.isEmpty { return bytes }
@@ -777,7 +999,7 @@ private struct StoryStudio: View {
     private func share() {
         let ids = Array(recipients)
         guard ready, let core = model.core, (1...64).contains(ids.count), recipients.isSubset(of: Set(contacts.map(\.id))) else {
-            problem = "Your audience changed. Review it again."; recipients.removeAll(); return
+            problem = "Your audience changed. Review it again."; return
         }
         busy = true
         Task {
@@ -785,7 +1007,12 @@ private struct StoryStudio: View {
             do {
                 guard let payload = renderedStill() else { return }
                 let sent = try await core.postStory(peers: ids, text: text, palette: UInt32(palette),font: UInt32(font),mime: layers.isEmpty ? mime : "image/jpeg",bytes: payload)
-                if sent > 0 { toast("Shared with \(sent) of \(ids.count) for 24 hours"); dismiss() }
+                if sent > 0 { NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil) }
+                if Int(sent) == ids.count { toast("Shared with \(sent) for 24 hours"); dismiss() }
+                else if sent > 0 {
+                    problem = "Shared with \(sent) of \(ids.count). Sending again may create duplicates."
+                    recipients.removeAll()
+                }
                 else { problem = "Couldn’t share. Check your connection." }
             } catch { problem = "Check your audience and try again." }
         }
@@ -801,7 +1028,7 @@ private struct StoryStudio: View {
         guard layers.isEmpty else { problem = "Remove layers before switching to a clip."; return }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_777_216,
               let data = try? Data(contentsOf:url), !data.isEmpty else {problem = "Choose a clip under 16 MB."; return}
-        problem = ""; background = nil; bytes = data; mime = type
+        problem = ""; original = nil; background = nil; bytes = data; mime = type
     }
 
     private func song(_ url: URL) async {
@@ -853,7 +1080,9 @@ private struct StoryStudio: View {
         let images = data.compactMap(storyImage)
         guard !images.isEmpty, images.count == data.count else {problem = "Photo unavailable";return}
         let single = images[0]
-        let image = images.count == 1 ? single : UIGraphicsImageRenderer(size:CGSize(width:360,height:640)).image { context in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let image = images.count == 1 ? single : UIGraphicsImageRenderer(size:CGSize(width:360,height:640), format: format).image { context in
             for (i,picture) in images.enumerated() {
                 let columns = images.count == 2 || (images.count == 3 && i == 2) ? 1 : 2
                 let rect = CGRect(x: i % columns * 180,y: (i * 2 / images.count) * 320,width:360/columns,height:320).insetBy(dx:1,dy:1)
@@ -865,6 +1094,139 @@ private struct StoryStudio: View {
             }
         }
         guard let jpeg = image.jpegData(compressionQuality:0.85) else {problem = "Photo unavailable";return}
-        bytes = jpeg; background = storyImage(jpeg); mime = "image/jpeg"; problem = ""
+        guard jpeg.count <= 16_777_216, let display = storyImage(jpeg) else {
+            problem = "Choose a photo under 16 MB."
+            return
+        }
+        original = display; crop = StoryCrop(); bytes = jpeg; background = display; mime = "image/jpeg"; problem = ""
     }
+}
+
+// Tentative edits live inside the sheet. Cancel and swipe-down discard them.
+private struct StoryAudience: View {
+    @State var recipients: Set<Data>
+    @Binding var friends: Set<Data>
+    let commit: (Set<Data>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var filter = ""
+    @State private var selectedOnly = false
+    @State private var saved = false
+    private var model: AppModel { .shared }
+    private var contacts: [ChatEntry] { model.chats.filter(\.storyEligible) }
+    private var availableIDs: Set<Data> { Set(contacts.map(\.id)) }
+
+    private func listShortcut(_ title: String, _ symbol: String, _ ids: Set<Data>) -> some View {
+        let eligible = ids.intersection(availableIDs)
+        let extra = eligible.subtracting(recipients).count
+        let fits = recipients.count + extra <= 64
+        return Button {
+            recipients.formUnion(eligible)
+        } label: {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                if extra == 0 { Image(systemName: "checkmark") }
+                else { Text(fits ? "Add \(extra)" : "\(extra) more · over limit").font(.subheadline) }
+            }
+        }.disabled(extra == 0 || !fits)
+    }
+
+    private var shortcuts: some View {
+        Section {
+            if !friends.isDisjoint(with: availableIDs) {
+                listShortcut("Close friends", "heart.fill", friends)
+            }
+            let favourites = Set(contacts.filter(\.favourite).map(\.id))
+            if !favourites.isEmpty { listShortcut("Favourites", "star.fill", favourites) }
+            ForEach(model.settings?.lists ?? [], id: \.self) { name in
+                let members = Set(contacts.filter { $0.lists.contains(name) }.map(\.id))
+                if !members.isEmpty { listShortcut(name, "folder", members) }
+            }
+        } header: { Text("Add from chat lists") }
+          footer: { Text("Only people in eligible direct chats are included. Overlaps count once. Up to 64 per story.") }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search people", text: $filter)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
+                    if !filter.isEmpty {
+                        Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).accessibilityLabel("Clear search")
+                    }
+                }
+                if !recipients.isSubset(of: availableIDs) {
+                    Section {
+                        Button("Remove unavailable people") { recipients.formIntersection(availableIDs) }
+                    } footer: {
+                        Text("Some people are unavailable. Wait for them to return or remove them to continue.")
+                    }
+                }
+                if !recipients.isEmpty || selectedOnly {
+                    Section {
+                        Toggle("Selected only", isOn: $selectedOnly)
+                        Button("Clear selection") { recipients.removeAll(); selectedOnly = false }
+                    }
+                }
+                if !selectedOnly && filter.isEmpty &&
+                    (!friends.isDisjoint(with: availableIDs) || contacts.contains(where: { $0.favourite || !$0.lists.isEmpty })) {
+                    shortcuts
+                }
+                Section("Only people you select can see this story") {
+                    if contacts.isEmpty { Text("Start a private chat first.") }
+                    ForEach(contacts.filter {
+                        (!selectedOnly || recipients.contains($0.id)) &&
+                        (filter.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(filter))
+                    },id:\.id) { c in
+                        Button {
+                            if recipients.contains(c.id) { recipients.remove(c.id) }
+                            else if recipients.count < 64 { recipients.insert(c.id) }
+                        } label: {
+                            HStack {
+                                PresenceAvatar(name:c.displayTitle,id:c.id,size:40,photo:c.avatarPhoto,online:false,group:false)
+                                Text(c.displayTitle)
+                                Spacer()
+                                Image(systemName: recipients.contains(c.id) ? "checkmark.circle.fill" : "circle")
+                            }
+                        }
+                    }
+                }
+                if !friends.isEmpty || !recipients.isEmpty {
+                    Section {
+                        Button(saved ? "Close friends updated" : recipients.isEmpty ? "Clear close friends" : "Save selection as close friends") {
+                            let ids = recipients
+                            Task {
+                                if await model.run({ try await $0.setCloseFriends(peers: Array(ids)) }) {
+                                    friends = ids
+                                    saved = recipients == ids
+                                }
+                            }
+                        }.disabled(!recipients.isSubset(of: availableIDs))
+                    } footer: {
+                        Text("Close friends saves these names on this device. People aren’t notified. Changing a chat list won’t change your saved names.")
+                    }
+                }
+            }
+                .scrollDismissesKeyboard(.interactively)
+                .navigationTitle("Audience · \(recipients.count)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { commit(recipients); dismiss() }
+                            .disabled(!recipients.isSubset(of: availableIDs))
+                    }
+                }
+                .onChange(of: recipients) { _, _ in saved = false }
+        }
+        .tint(.white)
+        .preferredColorScheme(.dark)
+    }
+}
+
+extension ChatEntry {
+    var storyEligible: Bool { !isGroup && !locked && !request && !blocked && kind == .direct }
 }

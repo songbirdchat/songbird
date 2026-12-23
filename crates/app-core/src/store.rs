@@ -94,7 +94,7 @@ pub struct MapTileRow {
 /// The schema version this code writes. Step 20 brings stickers, emoji and reactions
 /// and repeats steps 16 to 18, so a store from either line of work
 /// ends up whole.
-pub const SCHEMA: i64 = 21;
+pub const SCHEMA: i64 = 22;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -261,6 +261,8 @@ pub struct MessageRow {
     pub stored_ms: u64,
     /// The text, for lists and search (empty for non-text kinds).
     pub text: String,
+    /// Latest accepted edit. Zero for original messages and rows from before revision tracking.
+    pub edit_revision: u32,
     /// The encoded `Content`.
     pub content: Vec<u8>,
     /// Outgoing status (incoming messages: `Delivered`, then `Read` once read here).
@@ -750,6 +752,48 @@ impl Store {
                 PRAGMA user_version=21;"))?;
             db(tx.commit())?;
         }
+        if v < 22 {
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch("
+              CREATE TABLE IF NOT EXISTS my_stories(id BLOB PRIMARY KEY, expires INTEGER NOT NULL, post BLOB NOT NULL, media BLOB NOT NULL);
+              CREATE TABLE IF NOT EXISTS story_audience(id BLOB NOT NULL, peer BLOB NOT NULL, seen INTEGER, PRIMARY KEY(id,peer));
+              CREATE TABLE IF NOT EXISTS story_removed(author BLOB NOT NULL, id BLOB NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(author,id));
+              CREATE TRIGGER IF NOT EXISTS story_cleanup AFTER DELETE ON my_stories BEGIN DELETE FROM story_audience WHERE id=OLD.id; END;
+              CREATE TRIGGER IF NOT EXISTS story_forget AFTER UPDATE OF blocked ON accounts WHEN NEW.blocked=1 BEGIN DELETE FROM story_audience WHERE peer=NEW.account; END;
+              PRAGMA user_version=22;"))?;
+            if !db(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('stories') WHERE name='seen')",
+                [],
+                |r| r.get::<_, bool>(0),
+            ))? {
+                db(tx.execute_batch(
+                    "ALTER TABLE stories ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;",
+                ))?;
+            }
+            db(tx.commit())?;
+        }
+        // Local playback is independent of the existing outgoing receipt marker.
+        // Old clients name their columns and can still use the same store.
+        if !db(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('stories') WHERE name='opened')",
+            [],
+            |r| r.get::<_, bool>(0),
+        ))? {
+            db(self.db.execute_batch(
+                "ALTER TABLE stories ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;",
+            ))?;
+        }
+        // Additive local metadata, like pg1_retired. Older clients name the
+        // columns they read/write, so they can still open and use this version of the store.
+        if !db(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='edit_revision')",
+            [],
+            |r| r.get::<_, bool>(0),
+        ))? {
+            db(self.db.execute_batch(
+                "ALTER TABLE messages ADD COLUMN edit_revision INTEGER NOT NULL DEFAULT 0;",
+            ))?;
+        }
         Ok(())
     }
 
@@ -976,6 +1020,13 @@ impl Store {
         db(self
             .db
             .execute("DELETE FROM stories WHERE expires<=?1", [sql_ms(now_ms)]))?;
+        db(self
+            .db
+            .execute("DELETE FROM my_stories WHERE expires<=?1", [sql_ms(now_ms)]))?;
+        db(self.db.execute(
+            "DELETE FROM story_removed WHERE expires<=?1",
+            [sql_ms(now_ms)],
+        ))?;
         let gone: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = {
             let mut st = db(self.db.prepare(
                 "SELECT chat, author, id FROM messages WHERE expires_ms > 0 AND expires_ms <= ?1",
@@ -1233,12 +1284,28 @@ impl Store {
 
     /// Blocks or unblocks an account here (the server is told by the messenger).
     pub fn set_blocked(&self, account: &[u8; 16], blocked: bool) -> Result<()> {
-        db(self.db.execute(
+        let tx = db(self.db.unchecked_transaction())?;
+        db(tx.execute(
             "INSERT INTO accounts (account, identity_key, blocked) VALUES (?1, x'', ?2)
              ON CONFLICT (account) DO UPDATE SET blocked = ?2",
             params![&account[..], i64::from(blocked)],
-        ))
-        .map(|_| ())
+        ))?;
+        if blocked {
+            // A retry would share the newly rotated profile key. Keep the local
+            // message as failed, but never resume it automatically after unblock.
+            db(tx.execute(
+                "UPDATE messages SET status=?2 WHERE chat=?1 AND status=?3 AND id IN (
+                    SELECT message FROM outbox WHERE chat=?1
+                    UNION SELECT message FROM pending_media WHERE chat=?1 AND is_group=0)",
+                params![account, Status::Failed.as_i64(), Status::Sending.as_i64()],
+            ))?;
+            db(tx.execute("DELETE FROM outbox WHERE chat=?1", [account]))?;
+            db(tx.execute(
+                "DELETE FROM pending_media WHERE chat=?1 AND is_group=0",
+                [account],
+            ))?;
+        }
+        db(tx.commit())
     }
 
     /// Marks `account` as accepted: this account wrote to it, accepted its message request, or
@@ -1369,7 +1436,7 @@ impl Store {
         db(tx.commit())
     }
 
-    fn refresh_preview(tx: &rusqlite::Transaction<'_>, chat: &[u8]) -> Result<()> {
+    fn refresh_preview(tx: &Connection, chat: &[u8]) -> Result<()> {
         db(tx.execute(
             "UPDATE chats SET preview = COALESCE((SELECT text FROM messages WHERE chat = ?1
                  ORDER BY sent_ms DESC, rowid DESC LIMIT 1), '') WHERE id = ?1",
@@ -1448,6 +1515,15 @@ impl Store {
             )
             .optional())?;
         Ok(v == Some(1))
+    }
+
+    /// Deleting a conversation does not remove its account's block.
+    pub fn blocked_accounts(&self) -> Result<Vec<[u8; 16]>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT account FROM accounts WHERE blocked = 1 ORDER BY rowid"))?;
+        let rows = db(st.query_map([], |r| r.get::<_, Vec<u8>>(0)))?;
+        rows.map(|r| arr16(&db(r)?)).collect()
     }
 
     /// Contacts this account shares its profile key with: accounts whose profile key it holds,
@@ -1723,7 +1799,7 @@ impl Store {
             params![&author[..], &id[..]],
         ))?;
         db(self.db.execute(
-            "UPDATE messages SET text = '', content = x'' WHERE author = ?1 AND id = ?2",
+            "UPDATE messages SET text = '', content = x'', edit_revision = 0 WHERE author = ?1 AND id = ?2",
             params![&author[..], &id[..]],
         ))
         .map(|_| ())
@@ -1966,27 +2042,44 @@ impl Store {
         self.put_meta(&format!("sync.sent.{}", hex(id)), &row)
     }
 
-    pub(crate) fn take_transcript(
+    pub(crate) fn finish_transcript(&self, id: &[u8; 16]) -> Result<()> {
+        self.remove_transcript(&format!("sync.sent.{}", hex(id)))
+    }
+
+    fn remove_transcript(&self, name: &str) -> Result<()> {
+        db(self.db.execute("DELETE FROM meta WHERE key=?1", [name])).map(|_| ())
+    }
+
+    // Peek in enqueue order. A failed submission cannot renew the 60-second
+    // window, bypass validation on retry, or move this copy behind later ones.
+    pub(crate) fn next_transcript(
         &self,
         author: &[u8; 16],
         now: u64,
     ) -> Result<Option<(MessageRow, Zeroizing<[u8; 32]>)>> {
         loop {
             let item = db(self.db.query_row(
-                "DELETE FROM meta WHERE rowid = (SELECT rowid FROM meta WHERE key GLOB 'sync.sent.*' ORDER BY rowid LIMIT 1) RETURNING value", [],
-                |r| r.get::<_,Vec<u8>>(0)).optional())?;
-            let Some(item) = item else { return Ok(None) };
+                "SELECT key,value FROM meta WHERE key GLOB 'sync.sent.*' ORDER BY rowid LIMIT 1", [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))).optional())?;
+            let Some((name, item)) = item else {
+                return Ok(None);
+            };
             let item = Zeroizing::new(item);
+            if item.len() != 16 + 16 + 32 + 8 + 32 {
+                self.remove_transcript(&name)?;
+                continue;
+            }
             let mut reader = crate::crypto::Reader::new(&item);
             let chat: [u8; 16] = reader.array()?;
             let id: [u8; 16] = reader.array()?;
             let key = Zeroizing::new(reader.array()?);
             let queued = u64::from_be_bytes(reader.array()?);
-            if now.abs_diff(queued) > 60_000 {
+            if now.abs_diff(queued) > 60_000 || name != format!("sync.sent.{}", hex(&id)) {
+                self.remove_transcript(&name)?;
                 continue;
             }
             let row = db(self.db.query_row(
-                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status FROM messages
+                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status, edit_revision FROM messages
                  WHERE author=?1 AND id=?2 AND (expires_ms=0 OR expires_ms>?3)",
                 params![author.as_slice(), id.as_slice(), sql_ms(now)], row_message).optional())?.transpose()?;
             if let Some(row) = row
@@ -1997,6 +2090,7 @@ impl Store {
             {
                 return Ok(Some((row, key)));
             }
+            self.remove_transcript(&name)?;
         }
     }
 
@@ -2843,13 +2937,23 @@ impl Store {
         rows.map(|r| arr16(&db(r)?)).collect()
     }
 
-    /// Edits a message's text (the newest edit wins; `crates/content` decides which).
-    pub fn set_text(&self, author: &[u8; 16], id: &[u8; 16], text: &str) -> Result<()> {
+    /// Keep the original Content and files intact. MLS receives already run in a
+    /// transaction. In direct chats the edit and the chat preview commit together too.
+    pub(crate) fn apply_edit(&self, row: &MessageRow, text: &str, revision: u32) -> Result<()> {
+        let tx = self
+            .db
+            .is_autocommit()
+            .then(|| db(self.db.unchecked_transaction()))
+            .transpose()?;
         db(self.db.execute(
-            "UPDATE messages SET text = ?3 WHERE author = ?1 AND id = ?2",
-            params![&author[..], &id[..], text],
-        ))
-        .map(|_| ())
+            "UPDATE messages SET text = ?3, edit_revision = ?4 WHERE author = ?1 AND id = ?2",
+            params![row.author, row.id, text, revision],
+        ))?;
+        Self::refresh_preview(&self.db, &row.chat)?;
+        if let Some(tx) = tx {
+            db(tx.commit())?;
+        }
+        Ok(())
     }
 
     /// The chat list, newest first.
@@ -2922,7 +3026,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRow>> {
         let mut st = db(self.db.prepare(
-            "SELECT chat, author, id, sent_ms, stored_ms, text, content, status FROM messages
+            "SELECT chat, author, id, sent_ms, stored_ms, text, content, status, edit_revision FROM messages
              WHERE chat = ?1 AND sent_ms < ?2 ORDER BY sent_ms DESC, rowid DESC LIMIT ?3",
         ))?;
         let rows = db(st.query_map(
@@ -2943,7 +3047,7 @@ impl Store {
         let r = db(self
             .db
             .query_row(
-                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status FROM messages WHERE author = ?1 AND id = ?2",
+                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status, edit_revision FROM messages WHERE author = ?1 AND id = ?2",
                 params![&author[..], &id[..]],
                 row_message,
             )
@@ -2964,7 +3068,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut st = db(self.db.prepare(
-            "SELECT m.chat, m.author, m.id, m.sent_ms, m.stored_ms, m.text, m.content, m.status
+            "SELECT m.chat, m.author, m.id, m.sent_ms, m.stored_ms, m.text, m.content, m.status, m.edit_revision
              FROM search JOIN messages m ON m.rowid = search.rowid WHERE search MATCH ?1
              ORDER BY m.sent_ms DESC LIMIT ?2",
         ))?;
@@ -3099,6 +3203,7 @@ pub(crate) fn row_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Mess
     let text: String = r.get(5)?;
     let content: Vec<u8> = r.get(6)?;
     let status: i64 = r.get(7)?;
+    let edit_revision = r.get(8)?;
     Ok((|| {
         Ok(MessageRow {
             chat: arr16(&chat)?,
@@ -3109,6 +3214,7 @@ pub(crate) fn row_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Mess
             text,
             content,
             status: Status::from_i64(status),
+            edit_revision,
         })
     })())
 }
@@ -3128,6 +3234,7 @@ mod tests {
             stored_ms: sent,
             text: text.into(),
             content: vec![1, 2, 3],
+            edit_revision: 0,
             status: Status::Sending,
         }
     }
@@ -3722,7 +3829,7 @@ mod tests {
             5,
             "input is never FTS syntax"
         );
-        s.set_text(&[9; 16], &[0; 16], "edited").unwrap();
+        s.apply_edit(&page[0], "edited", 1).unwrap();
         assert_eq!(s.search("edited", 10).unwrap().len(), 1);
         assert_eq!(s.mark_read(&[1; 16], &[0; 16]).unwrap().len(), 5);
         assert_eq!(
@@ -3811,12 +3918,12 @@ mod tests {
         s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
             .unwrap();
         s.set_content(&m.author, &m.id, b"changed").unwrap();
-        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+        assert!(s.next_transcript(&m.author, 12).unwrap().is_none());
         s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, b"changed")
             .unwrap();
         s.db.execute("UPDATE messages SET expires_ms=12", [])
             .unwrap();
-        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+        assert!(s.next_transcript(&m.author, 12).unwrap().is_none());
     }
 
     #[test]
@@ -3826,20 +3933,22 @@ mod tests {
         s.insert_message(&m, false).unwrap();
         s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
             .unwrap();
-        assert!(s.take_transcript(&[4; 16], 12).unwrap().is_none());
+        assert!(s.next_transcript(&[4; 16], 12).unwrap().is_none());
         s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
             .unwrap();
-        assert!(s.take_transcript(&m.author, 60012).unwrap().is_none());
+        assert!(s.next_transcript(&m.author, 60012).unwrap().is_none());
         s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
             .unwrap();
-        let (row, key) = s.take_transcript(&m.author, 12).unwrap().unwrap();
+        let (row, key) = s.next_transcript(&m.author, 12).unwrap().unwrap();
         assert_eq!(row, m);
         assert_eq!(*key, [7; 32]);
-        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+        assert!(s.next_transcript(&m.author, 13).unwrap().is_some());
+        s.finish_transcript(&m.id).unwrap();
+        assert!(s.next_transcript(&m.author, 12).unwrap().is_none());
         s.queue_transcript(&m.chat, &m.id, &[7; 32], 11, &m.content)
             .unwrap();
         s.mark_deleted(&m.author, &m.id).unwrap();
-        assert!(s.take_transcript(&m.author, 12).unwrap().is_none());
+        assert!(s.next_transcript(&m.author, 12).unwrap().is_none());
     }
 
     #[test]

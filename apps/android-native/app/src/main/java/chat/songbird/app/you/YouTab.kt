@@ -60,7 +60,7 @@ import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 import kotlinx.coroutines.launch
 
-/** The You tab (..3): the profile card, presence and status, search, then the settings. */
+/** The You tab: the profile card, presence and status, search, then the settings. */
 @Composable
 fun YouTab() {
     var query by rememberSaveable { mutableStateOf("") }
@@ -69,7 +69,7 @@ fun YouTab() {
     SettingsScaffold(
         "You",
         back = false,
-        actions = { IconButton(Icon.QrCode, "My QR code", { SettingsIndex.push(SettingsPage.Profile) }) },
+        actions = { IconButton(Icon.QrCode, "My QR code", { SettingsIndex.push(SettingsPage.MyQRCode) }) },
     ) {
         SBSearchField(query, { query = it }, "Search settings", Modifier.padding(horizontal = 16.dp).padding(top = 4.dp))
         if (searching) Results(query) else Home { settingStatus = true }

@@ -126,6 +126,8 @@ pub struct ChatEntry {
     pub id: Vec<u8>,
     /// What it is.
     pub kind: ChatKind,
+    /// This device has confirmed departure, even though chat history remains.
+    pub left_group: bool,
     /// Its title.
     pub title: String,
     /// When its last message came (ms).
@@ -192,6 +194,7 @@ impl From<core::ChatItem> for ChatEntry {
         Self {
             id: c.id.to_vec(),
             kind: c.kind.into(),
+            left_group: c.left_group,
             title: c.title,
             last_ms: c.last_ms,
             preview: c.preview,
@@ -1061,6 +1064,7 @@ impl From<core::MyProfile> for Profile {
 #[data]
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoryFrame {
+    pub seen: bool,
     pub author: Vec<u8>,
     pub id: Vec<u8>,
     pub expires_ms: u64,
@@ -1288,6 +1292,8 @@ pub struct GroupDetails {
     pub removal_pending: bool,
     /// A signed device on this account still needs group admission.
     pub missing_devices: bool,
+    /// Initial invitations on this device still await acknowledgement.
+    pub invitations_pending: bool,
     /// The group (16 bytes).
     pub id: Vec<u8>,
     /// Its title.
@@ -1321,6 +1327,7 @@ impl From<core::GroupInfo> for GroupDetails {
         Self {
             removal_pending: g.removal_pending,
             missing_devices: g.missing_devices,
+            invitations_pending: g.invitations_pending,
             id: g.id.to_vec(),
             title: g.title,
             about: g.about,
@@ -2405,6 +2412,11 @@ impl SongbirdCore {
             .await
     }
 
+    /// Synchronous first-frame visibility from the open account's local preference.
+    pub fn stories_enabled_now(&self) -> bool {
+        self.core().is_ok_and(|core| core.stories_enabled_now())
+    }
+
     /// Whether Stories are enabled here.
     pub async fn stories_enabled(&self) -> Result<bool, CoreFailure> {
         self.on_core(|core| async move { core.stories_enabled().await })
@@ -2434,6 +2446,7 @@ impl SongbirdCore {
             .map(|v| {
                 v.into_iter()
                     .map(|f| StoryFrame {
+                        seen: f.seen,
                         author: f.author.to_vec(),
                         id: f.id.to_vec(),
                         expires_ms: f.expires_ms,
@@ -2445,6 +2458,27 @@ impl SongbirdCore {
                     .collect()
             })
     }
+    /// Report an opened story to the author if receipts are enabled.
+    pub async fn view_story(&self, author: Vec<u8>, id: Vec<u8>) -> Result<(), CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.view_story(author, id).await })
+            .await
+    }
+    /// Visible viewers for one of this device's own stories.
+    pub async fn story_viewers(&self, id: Vec<u8>) -> Result<Vec<Vec<u8>>, CoreFailure> {
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.story_viewers(id).await })
+            .await
+            .map(|v| v.into_iter().map(|p| p.to_vec()).collect())
+    }
+    /// Remove one own story and return the number of failed retractions.
+    pub async fn delete_story(&self, id: Vec<u8>) -> Result<u32, CoreFailure> {
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.delete_story(id).await })
+            .await
+    }
+
     /// Open a story attachment.
     pub async fn story_media(&self, author: Vec<u8>, id: Vec<u8>) -> Result<Vec<u8>, CoreFailure> {
         let author = id16(&author, "the author")?;
@@ -3053,7 +3087,7 @@ impl SongbirdCore {
             .await
     }
 
-    /// A view-once message was shown: its file goes for good.
+    /// Claim a decoded view-once message before showing it. Do not present on failure.
     pub async fn consume_view_once(&self, author: Vec<u8>, id: Vec<u8>) -> Result<(), CoreFailure> {
         let (author, id) = (id16(&author, "the author")?, id16(&id, "the message")?);
         self.on_core(move |core| async move { core.consume_view_once(author, id).await })

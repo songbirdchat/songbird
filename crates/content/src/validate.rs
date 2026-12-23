@@ -18,6 +18,8 @@ use crate::{Error, ID_LEN, KEY_LEN, MAX_CONTENT};
 
 /// Longest text body.
 pub const MAX_TEXT: usize = 32_768;
+/// Longest attachment caption in UTF-8 bytes.
+pub const MAX_CAPTION: usize = 4_096;
 /// Longest quoted text.
 pub const MAX_QUOTE_TEXT: usize = 2_048;
 /// Most formatting spans and mentions in one text.
@@ -99,6 +101,7 @@ pub fn content(c: &Content) -> R {
         Some(Body::Receipt(r)) => receipt(r),
         Some(Body::GroupReceipt(g)) => group_receipt(g),
         Some(Body::Story(s)) => story(s),
+        Some(Body::StoryView(id) | Body::StoryDelete(id)) => check(id.len() == 16, "story.id"),
         Some(Body::Typing(t)) => opt_id(&t.group_id, "typing.group_id"),
         Some(Body::Sync(s)) => sync(s),
         Some(Body::RequestResponse(r)) => request_response(r),
@@ -454,7 +457,7 @@ pub fn attachment(a: &AttachmentPointer) -> R {
     len(&a.file_name, 256, "attachment.file_name")?;
     len(&a.blurhash, 128, "attachment.blurhash")?;
     check(a.waveform.len() <= 256, "attachment.waveform")?;
-    len(&a.caption, 4_096, "attachment.caption")
+    len(&a.caption, MAX_CAPTION, "attachment.caption")
 }
 
 /// Checks a Story before sending and after opening.

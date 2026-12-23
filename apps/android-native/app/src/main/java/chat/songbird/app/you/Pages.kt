@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.hex
 import chat.songbird.app.core.Nav
 import chat.songbird.core.AppSettings
 import chat.songbird.design.Icon
@@ -177,5 +178,5 @@ object PlanLines {
 /** The first 8 hex of an id, for display ("—" with none). */
 fun shortId(id: ByteArray?): String {
     if (id == null || id.isEmpty()) return "—"
-    return id.joinToString("") { "%02x".format(it) }.take(8) + "…"
+    return id.hex().take(8) + "…"
 }

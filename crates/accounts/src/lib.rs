@@ -852,9 +852,9 @@ impl Registry {
     /// # Errors
     /// [`RegistryError`].
     pub async fn connect(db: Db) -> Result<Self, RegistryError> {
-        db.exec(SCHEMA, Vec::new()).await?;
+        db.install_schema(SCHEMA).await?;
         #[cfg(feature = "private-groups")]
-        db.exec(PRIVATE_GROUP_SCHEMA, Vec::new()).await?;
+        db.install_schema(PRIVATE_GROUP_SCHEMA).await?;
         Ok(Self { db })
     }
 
@@ -1565,21 +1565,19 @@ impl Registry {
              FOR $k IN $kem { CREATE otkem:[$d, $k[0]] SET device = $d, blob = $k[1] RETURN NONE; };
              COMMIT TRANSACTION;",
         );
-        let mut backoff = Backoff::new();
-        loop {
-            match self.db.query(&sql, vars.clone()).await {
-                Ok(_) => return Ok(()),
-                Err(DbError::Statement(kind)) => match kind.as_str() {
-                    "Thrown:identity" => return Err(RegistryError::IdentityMismatch),
-                    "Thrown:full" => return Err(RegistryError::Full),
-                    "Thrown:incomplete" => return Err(RegistryError::Incomplete),
-                    k if k.contains("AlreadyExists") => return Err(RegistryError::Duplicate),
-                    k if k == db::TRANSACTION_CONFLICT => backoff.conflicted().await?,
-                    _ => return Err(DbError::Statement(kind).into()),
-                },
-                Err(e) => return Err(e.into()),
-            }
-        }
+        self.retry(
+            &sql,
+            || vars.clone(),
+            |k| match k {
+                "Thrown:full" => Some(RegistryError::Full),
+                k if k.contains("AlreadyExists") => Some(RegistryError::Duplicate),
+                "Thrown:identity" => Some(RegistryError::IdentityMismatch),
+                "Thrown:incomplete" => Some(RegistryError::Incomplete),
+                _ => None,
+            },
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// One-time prekeys a device holds: (X25519, ML-KEM-1024).
@@ -1800,19 +1798,17 @@ impl Registry {
              };
              COMMIT TRANSACTION;",
         );
-        let mut backoff = Backoff::new();
-        loop {
-            match self.db.query(&sql, vars.clone()).await {
-                Ok(_) => return Ok(()),
-                Err(DbError::Statement(kind)) => match kind.as_str() {
-                    "Thrown:full" => return Err(RegistryError::Full),
-                    k if k.contains("AlreadyExists") => return Err(RegistryError::Duplicate),
-                    k if k == db::TRANSACTION_CONFLICT => backoff.conflicted().await?,
-                    _ => return Err(DbError::Statement(kind).into()),
-                },
-                Err(e) => return Err(e.into()),
-            }
-        }
+        self.retry(
+            &sql,
+            || vars.clone(),
+            |k| match k {
+                "Thrown:full" => Some(RegistryError::Full),
+                k if k.contains("AlreadyExists") => Some(RegistryError::Duplicate),
+                _ => None,
+            },
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// Unexpired single-use KeyPackages a device holds, and whether it has an unexpired

@@ -107,6 +107,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.media.MAX_FILE_BYTES
 import chat.songbird.app.media.Files
 import chat.songbird.app.media.Outgoing
 import chat.songbird.core.Contact
@@ -144,9 +145,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.UUID
 
-/** The server's object limit, which bounds each file (PROTOCOL §7). */
-private const val MAX_FILE_BYTES = 100L * 1024 * 1024
-
 /** The attach sheet's pages. */
 private enum class AttachPage(val title: String) { Poll("Poll"), Event("Event"), Contact("Contact"), Location("Send a location"), Sticker("Stickers") }
 
@@ -164,6 +162,10 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
     var page by remember { mutableStateOf<AttachPage?>(null) }
     var sending by remember { mutableStateOf(false) }
     var camera by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<List<FileToSend>?>(null) }
+    var sources by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var capture by remember { mutableStateOf<ByteArray?>(null) }
+    var once by remember { mutableStateOf(false) }
     val hd = AppModel.settings?.hdUploads ?: false
 
     fun send(files: List<FileToSend>) {
@@ -176,10 +178,14 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         sending = true
         scope.launch {
-            val out = uris.mapNotNull { prepareVisual(context, it, hd) }
+            val picked = uris.take(30).mapNotNull { uri -> prepareVisual(context, uri, hd)?.let { uri to it } }
             sending = false
-            if (out.size < uris.size) toast("Some items couldn't be read.")
-            if (out.isNotEmpty()) send(out)
+            if (picked.size < uris.size) toast("Some items couldn't be read.")
+            val out = picked.map { it.second }
+            if (out.any { it.mime.startsWith("image/") }) {
+                sources = picked.map { it.first }
+                review = out
+            } else if (out.isNotEmpty()) send(out)
         }
     }
     // One photo or video to be viewed once.
@@ -190,8 +196,14 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
             val f = prepareVisual(context, uri, hd)?.copy(gif = false)
             sending = false
             if (f == null) { toast("That couldn't be read."); return@launch }
-            done()
-            AppModel.launch { it.sendViewOnce(chatId, f) }
+            if (f.mime == "image/jpeg") {
+                sources = listOf(uri)
+                once = true
+                review = listOf(f)
+            } else {
+                done()
+                AppModel.launch { it.sendViewOnce(chatId, f) }
+            }
         }
     }
     // Files: the system's document picker, up to 10, each within the server's limit.
@@ -213,6 +225,17 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
     }
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) camera = true else toast("Allow Songbird to use the camera, then try again.")
+    }
+
+    review?.let { picked ->
+        PhotoReview(picked, done, once, originals = sources, camera = capture) { prepared, caption ->
+            val accepted = AppModel.run { core ->
+                if (once) core.sendViewOnce(chatId, prepared.single())
+                else core.sendFiles(chatId, prepared, caption)
+            }
+            if (accepted) done()
+        }
+        return
     }
 
     SBSheet(onDismiss = done) {
@@ -288,8 +311,13 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
             camera = false
             when (shot) {
                 is Shot.Photo -> scope.launch {
+                    sending = true
                     val f = Outgoing.photo(shot.jpeg, hd)
-                    if (f == null) toast("That couldn't be read.") else send(listOf(f))
+                    sending = false
+                    if (f == null) toast("That couldn't be read.") else {
+                        capture = shot.jpeg
+                        review = listOf(f)
+                    }
                 }
                 // A video just recorded: stripped like a picked one, then neither copy is kept.
                 is Shot.Movie -> {
@@ -379,6 +407,8 @@ internal suspend fun cleanVideo(c: Context, uri: Uri): FileToSend? = withContext
         if (tracks.isEmpty()) return@withContext null
         m.setOrientationHint(rotation)
         m.start()
+        if (biggest > MAX_FILE_BYTES) return@withContext null
+        var written = 0L
         val buffer = ByteBuffer.allocate(maxOf(biggest, 4 * 1024 * 1024))
         val info = MediaCodec.BufferInfo()
         while (true) {
@@ -389,11 +419,14 @@ internal suspend fun cleanVideo(c: Context, uri: Uri): FileToSend? = withContext
             val to = tracks[track]
             if (to != null) {
                 info.set(0, size, extractor.sampleTime, if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                written += size
+                if (written > MAX_FILE_BYTES) return@withContext null
                 m.writeSampleData(to, buffer, info)
             }
             extractor.advance()
         }
         m.stop()
+        if (out.length() > MAX_FILE_BYTES) return@withContext null
         val bytes = out.readBytes()
         FileToSend(bytes, "video/mp4", "video.mp4", w.toUInt(), h.toUInt(), ms.coerceAtLeast(0).toUInt(), false, false, ByteArray(0), "")
     } catch (_: Exception) {

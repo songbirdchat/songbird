@@ -15,17 +15,31 @@ MODULE = runpy.run_path(str(CHECK))
 PINS = json.loads(MODULE["PINS"].read_bytes())
 
 
+TOKEN = MODULE["TOKEN"].encode()
+
+
 class PublicPins(unittest.TestCase):
-    def test_play_bundle_must_have_both_keys_in_the_arm64_core(self):
+    def test_backup_key_is_unique_current_and_pinned(self):
+        read = MODULE["read_token_keys"]
+        entry = {"id": 1, "public": TOKEN.decode()}
+        read(json.dumps({"current": 1, "keys": [entry]}))
+        for current, keys in [(2, [entry]), (True, [entry]), (1, []), (1, [entry, entry]),
+                              (1, [dict(entry, public="00" * 32)]), (1, [None])]:
+            with self.assertRaises(SystemExit):
+                read(json.dumps({"current": current, "keys": keys}))
+        with self.assertRaises(SystemExit):
+            read('{"current":1,"current":1,"keys":[' + json.dumps(entry) + ']}')
+
+    def test_play_bundle_must_have_all_keys_in_the_arm64_core(self):
         log, vrf = (PINS[k].encode() for k in ("log", "vrf"))
         with tempfile.TemporaryDirectory() as tmp:
             bundle = Path(tmp) / "app.aab"
-            for content in [None, b"", log, vrf, log + b"\0" + vrf]:
+            for content in [None, b"", log, vrf, log + vrf, log + b"\0" + vrf + TOKEN]:
                 with zipfile.ZipFile(bundle, "w") as archive:
                     archive.writestr("base/assets/other", log + vrf)
                     if content is not None:
                         archive.writestr("base/lib/arm64-v8a/libsongbird_ffi.so", content)
-                if content == log + b"\0" + vrf:
+                if content == log + b"\0" + vrf + TOKEN:
                     MODULE["check_bundle"](bundle, MODULE["PINS"].read_bytes())
                 else:
                     with self.assertRaises(SystemExit):
@@ -40,11 +54,14 @@ class PublicPins(unittest.TestCase):
             notify = app / "PlugIns/SongbirdNotify.appex/SongbirdNotify"
             notify.parent.mkdir(parents=True)
             for target, other in [(main, notify), (notify, main)]:
-                target.write_bytes(b"old build")
-                other.write_bytes(b"before" + pins + b"after")
+                target.write_bytes(pins)
+                other.write_bytes(b"before" + pins + TOKEN + b"after")
                 with self.assertRaises(SystemExit):
                     check(app, pins)
-            notify.write_bytes(pins)
+                target.write_bytes(TOKEN)
+                with self.assertRaises(SystemExit):
+                    check(app, pins)
+            notify.write_bytes(pins + TOKEN)
             check(app, pins)
 
     def test_only_the_reviewed_manifest_is_embedded(self):

@@ -74,6 +74,8 @@ pub struct GroupInfo {
     pub removal_pending: bool,
     /// This account has signed devices outside the current group.
     pub missing_devices: bool,
+    /// Initial invitations on this device still await acknowledgement.
+    pub invitations_pending: bool,
     /// The group.
     pub id: [u8; 16],
     /// Its title.
@@ -185,12 +187,29 @@ fn describe(
         Kind::TitleChanged => format!("{actor} changed the group name"),
         Kind::DescriptionChanged => format!("{actor} changed the description"),
         Kind::AvatarChanged => format!("{actor} changed the group photo"),
-        Kind::SettingsChanged => format!("{actor} changed the group's settings"),
+        Kind::SettingsChanged => {
+            use songbird_app_core::mls::client::LinkChange;
+            match c.link_change {
+                Some(LinkChange::Updated) => format!("{actor} updated the group invite link"),
+                Some(LinkChange::Revoked) => format!("{actor} revoked the group invite link"),
+                None => format!("{actor} changed the group's settings"),
+            }
+        }
         Kind::RoleChanged if c.subjects.as_slice() == [*me] => format!("{actor} changed your role"),
         Kind::RoleChanged => format!("{actor} changed {them}'s role"),
         Kind::ChannelSubscribersChanged => format!("{actor} changed the subscribers"),
         Kind::DeviceJoined => format!("{actor} added a device"),
         Kind::Unspecified => format!("{actor} changed the group"),
+    }
+}
+
+fn creation_error(error: songbird_app_core::Error) -> CoreError {
+    if matches!(error, songbird_app_core::Error::Server(429)) {
+        CoreError::Refused(
+            "Too many groups, channels or Spaces created. Wait a few minutes and try again.".into(),
+        )
+    } else {
+        CoreError::Messenger(error)
     }
 }
 
@@ -355,7 +374,8 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move { m.create_private_group(gid, &title, &members).await })
             })
-            .await??;
+            .await?
+            .map_err(creation_error)?;
         self.shared().views.touch();
         Ok(gid)
     }
@@ -372,7 +392,8 @@ impl Core {
             .run(move |m| {
                 Box::pin(async move { m.create_channel(wire::random::<16>(), &title).await })
             })
-            .await??;
+            .await?
+            .map_err(creation_error)?;
         self.shared().views.touch();
         Ok(gid)
     }
@@ -396,7 +417,8 @@ impl Core {
                         .await
                 })
             })
-            .await??;
+            .await?
+            .map_err(creation_error)?;
         self.shared().views.touch();
         Ok(cid)
     }
@@ -530,6 +552,7 @@ impl Core {
                 Ok::<_, songbird_app_core::Error>(GroupInfo {
                     removal_pending,
                     missing_devices,
+                    invitations_pending: m.private_invitations_pending(gid)?,
                     id: gid,
                     title: m.group_title(&gid)?,
                     about: m.group_about(&gid)?,

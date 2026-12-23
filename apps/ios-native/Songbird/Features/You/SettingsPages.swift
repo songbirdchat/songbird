@@ -3,19 +3,19 @@ import SwiftUI
 
 /// A settings page pushed over the You tab.
 enum SettingsPage: Hashable {
-    case profile
+    case profile, myQRCode
     case account, accountSecurity, accountInfo, inactivity
     case appLock, setPasscode, turnOffAppLock
     case privacy, lastSeen, audience(ProfilePart), groupsAdd, messageRequests, defaultTimer, blocked
     case privacyCentre, helpArticle(String)
-    case chats, appearance, packs
+    case chats, appearance, packs, myStickers
     case notifications, ringtone, messageTone
     case storageData, manageStorage, networkUsage, chatStorage(Data)
     /// Contacts, and one contact to edit (`""`: a new one).
     case contacts, contact(String)
     case broadcasts
     case presence
-    /// Parental controls (..8): the page, the parent's link, rules and approvals, the
+    /// Parental controls: the page, the parent's link, rules and approvals, the
     /// child's link, the rules that apply to them, and "Ask your parent".
     case parental, linkChild, childRules, approveContact, childPreview, linkParent, myRules, askParent
     /// WhatsApp chats: not available yet, and why.
@@ -37,6 +37,7 @@ struct SettingsDestination: View {
     var body: some View {
         switch page {
         case .profile: ProfilePage()
+        case .myQRCode: MyQRCodePage()
         case .account: AccountPage()
         case .accountSecurity: AccountSecurityPage()
         case .accountInfo: AccountInfoPage()
@@ -56,6 +57,7 @@ struct SettingsDestination: View {
         case .chats: ChatsSettingsPage()
         case .appearance: AppearancePage()
         case .packs: PacksPage()
+        case .myStickers: MyStickersPage()
         case .notifications: NotificationsPage()
         case .ringtone: TonePage(ring: true)
         case .messageTone: TonePage(ring: false)

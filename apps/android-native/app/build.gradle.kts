@@ -17,11 +17,16 @@ android {
     defaultConfig {
         // The app's real id, the NSH app's: installing it replaces the NSH app.
         applicationId = "chat.songbird.app"
+        testInstrumentationRunner = if (providers.gradleProperty("linkedJourneys").orNull == "true") {
+            "chat.songbird.qa.LinkedJourneys"
+        } else {
+            "chat.songbird.qa.LocalJourneys"
+        }
         minSdk = 33
         targetSdk = 36
         // Raised for every build testers get (docs/RUNBOOKS/android-testers.md): Android
         // installs an update only over a lower versionCode signed by the same key.
-        versionCode = 6
+        versionCode = 9
         versionName = "0.1.1"
         ndk { abiFilters += "arm64-v8a" }
     }

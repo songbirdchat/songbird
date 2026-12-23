@@ -15,7 +15,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
-use crate::config::{ProxyConfig, TlsConfig};
+use crate::config::{Limits, ProxyConfig, TlsConfig, Upstream};
 use crate::sni::{RECORD_HEADER_LEN, Scan, scan};
 
 /// Pause after a failed `accept` (for example out of file descriptors) before trying again.
@@ -78,9 +78,64 @@ pub fn tls_acceptor(cfg: &TlsConfig) -> Result<TlsAcceptor, StartError> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
+/// One rotation per allowed name. Only configuration entries can become
+/// destinations. The client's requested name is used solely for matching.
+struct Pool {
+    sni: String,
+    addresses: Vec<String>,
+    next: AtomicUsize,
+}
+
+impl Pool {
+    fn group(targets: Vec<Upstream>) -> Vec<Self> {
+        let mut pools: Vec<Self> = Vec::new();
+        for Upstream { sni, address } in targets {
+            if let Some(pool) = pools.iter_mut().find(|p| p.sni.eq_ignore_ascii_case(&sni)) {
+                pool.addresses.push(address);
+            } else {
+                pools.push(Self {
+                    sni,
+                    addresses: vec![address],
+                    next: AtomicUsize::new(0),
+                });
+            }
+        }
+        pools
+    }
+
+    /// Divide the remaining budget among untried replicas. An immediate
+    /// refusal leaves its unused time for the rest. No client bytes have
+    /// been forwarded yet, so a failed TCP connect can safely be retried.
+    async fn connect(&self, budget: Duration) -> io::Result<TcpStream> {
+        let count = self.addresses.len();
+        let start = if count > 1 {
+            self.next.fetch_add(1, Ordering::Relaxed) % count
+        } else {
+            0
+        };
+        let deadline = tokio::time::Instant::now() + budget;
+        let targets = self.addresses.iter().cycle().skip(start).take(count);
+        let mut failure = io::ErrorKind::TimedOut;
+        for (i, address) in targets.enumerate() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let attempts = u32::try_from(count - i).unwrap_or(u32::MAX);
+            match timeout(remaining / attempts, TcpStream::connect(address.as_str())).await {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(err)) => failure = err.kind(),
+                Err(_) => failure = io::ErrorKind::TimedOut,
+            }
+        }
+        Err(failure.into())
+    }
+}
+
 /// A running relay's shared state.
 pub struct Relay {
-    config: ProxyConfig,
+    limits: Limits,
+    pools: Vec<Pool>,
     acceptor: TlsAcceptor,
     permits: Arc<Semaphore>,
 }
@@ -88,7 +143,8 @@ pub struct Relay {
 impl std::fmt::Debug for Relay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Relay")
-            .field("config", &self.config)
+            .field("limits", &self.limits)
+            .field("routes", &self.pools.len())
             .finish_non_exhaustive()
     }
 }
@@ -99,7 +155,8 @@ impl Relay {
     pub fn new(config: ProxyConfig, acceptor: TlsAcceptor) -> Arc<Self> {
         let permits = Arc::new(Semaphore::new(config.limits.max_connections));
         Arc::new(Self {
-            config,
+            limits: config.limits,
+            pools: Pool::group(config.upstream),
             acceptor,
             permits,
         })
@@ -138,12 +195,12 @@ impl Relay {
             });
         }
         drop(listener);
-        let all = u32::try_from(self.config.limits.max_connections).unwrap_or(u32::MAX);
+        let all = u32::try_from(self.limits.max_connections).unwrap_or(u32::MAX);
         let _ = timeout(drain, self.permits.acquire_many(all)).await;
     }
 
     async fn handle(&self, tcp: TcpStream) -> io::Result<()> {
-        let limits = &self.config.limits;
+        let limits = &self.limits;
         tcp.set_nodelay(true)?;
         let max = limits.max_client_hello_bytes;
         // Room for the hello plus worst-case record framing; bounded, not input-proportional.
@@ -168,10 +225,10 @@ impl Relay {
                     Scan::NeedMore => {}
                     Scan::Host(host) => {
                         let upstream = self
-                            .config
-                            .route(host)
-                            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?
-                            .to_owned();
+                            .pools
+                            .iter()
+                            .find(|pool| pool.sni.eq_ignore_ascii_case(host))
+                            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
                         return Ok((tls, upstream, filled));
                     }
                 }
@@ -185,12 +242,9 @@ impl Relay {
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         drop(scratch);
 
-        let mut up = timeout(
-            Duration::from_secs(limits.connect_timeout_secs),
-            TcpStream::connect(upstream.as_str()),
-        )
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let mut up = upstream
+            .connect(Duration::from_secs(limits.connect_timeout_secs))
+            .await?;
         up.set_nodelay(true)?;
         up.write_all(buf.get(..filled).ok_or_else(too_large)?)
             .await?;

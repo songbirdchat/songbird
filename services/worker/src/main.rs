@@ -1,20 +1,17 @@
 //! Songbird `worker` service binary. See the library for the design.
 #![forbid(unsafe_code)]
 
-use std::io::BufReader;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls_pki_types::CertificateDer;
-use rustls_pki_types::pem::PemObject as _;
 use serde::Deserialize;
 use songbird_jobs::{ConsumeConfig, Queue, QueueConfig, Stream};
 use songbird_service::telemetry::Metrics;
 use songbird_service::{BoxError, Ctx, HasCommon, Service};
 use songbird_types::SecretRef;
-use songbird_types::config::{CommonConfig, Validate, Validator};
+use songbird_types::config::{CommonConfig, S3Settings, Validate, Validator};
 use songbird_worker::{DeliveryLink, Worker, WorkerMetrics};
 use tokio::sync::watch;
 
@@ -69,8 +66,13 @@ impl Validate for WorkerConfig {
                 "is required in staging and production, with TLS, its own user and its own database",
             );
             v.check(
-                w.s3.tls_ca.is_some() && w.surrealdb.tls_ca.is_some() && w.jobs.valkey.tls(),
-                "worker.s3.tls_ca",
+                w.s3.has_mtls(),
+                "worker.s3.tls_cert",
+                "mutual TLS requires tls_ca, tls_domain, tls_cert and tls_key in staging and production",
+            );
+            v.check(
+                w.surrealdb.tls_ca.is_some() && w.jobs.valkey.tls(),
+                "worker.surrealdb.tls_ca",
                 "worker.surrealdb.tls_ca and worker.jobs.valkey.tls_ca are required in staging and production",
             );
         }
@@ -124,6 +126,7 @@ const fn default_sweep_secs() -> u64 {
 
 impl Validate for WorkerSettings {
     fn validate(&self, v: &mut Validator) {
+        v.section("s3", &self.s3);
         v.section("surrealdb", &self.surrealdb);
         v.section("jobs.valkey", &self.jobs.valkey);
         v.section("delivery", &self.delivery);
@@ -145,19 +148,6 @@ impl Validate for WorkerSettings {
 struct JobsSettings {
     valkey: songbird_valkey::ValkeySettings,
     secret: SecretRef,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct S3Settings {
-    addr: String,
-    #[serde(default)]
-    tls_domain: Option<String>,
-    #[serde(default)]
-    tls_ca: Option<PathBuf>,
-    bucket: String,
-    access_key: SecretRef,
-    secret_key: SecretRef,
 }
 
 /// `[worker.deletion_journal]`: where tombstones go (the backup bucket) and the journal key.
@@ -287,33 +277,6 @@ struct WorkerService {
     metrics: WorkerMetrics,
 }
 
-fn s3_config(s: &S3Settings) -> Result<songbird_s3::Config, BoxError> {
-    let mut cfg = songbird_s3::Config::new(
-        s.addr.clone(),
-        s.bucket.clone(),
-        s.access_key.resolve()?,
-        s.secret_key.resolve()?,
-    );
-    if let (Some(ca), Some(domain)) = (&s.tls_ca, &s.tls_domain) {
-        let file = std::fs::File::open(ca)?;
-        let mut roots = rustls::RootCertStore::empty();
-        for c in CertificateDer::pem_reader_iter(BufReader::new(file)) {
-            roots.add(c?)?;
-        }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        cfg.tls = Some(songbird_s3::Tls {
-            config: Arc::new(config),
-            server_name: domain.clone(),
-        });
-        cfg.host.clone_from(domain);
-    }
-    Ok(cfg)
-}
-
 impl Service for WorkerService {
     const NAME: &'static str = "worker";
     type Config = WorkerConfig;
@@ -345,11 +308,15 @@ impl Service for WorkerService {
         };
         let db = songbird_accounts::Db::connect(s.surrealdb.config()?).await?;
         let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
+        // Container replicas often all start with PID 1. Each process needs a
+        // distinct Valkey consumer identity, including during rolling updates.
+        let mut id = [0u8; 16];
+        aws_lc_rs::rand::fill(&mut id).map_err(|_| "no system randomness")?;
         let queue = Arc::new(
             Queue::connect(
                 s.jobs.valkey.client()?,
                 &s.jobs.secret.resolve_key32()?.clone(),
-                QueueConfig::new(format!("worker-{}", std::process::id())),
+                QueueConfig::new(format!("worker-{:032x}", u128::from_be_bytes(id))),
             )
             .await?,
         );
@@ -390,7 +357,7 @@ impl Service for WorkerService {
         let worker = Arc::new(Worker {
             push_store: Arc::new(push_store(s.push_tokens.as_ref(), &registry).await?),
             registry,
-            s3: songbird_s3::Client::new(s3_config(&s.s3)?)?,
+            s3: songbird_s3::Client::new(songbird_s3::Config::from_settings(&s.s3)?)?,
             queue: Arc::clone(&queue),
             delivery: DeliveryLink::Nodes(nodes),
             push_index_secret: *s.push_index_secret.resolve_key32()?,
@@ -400,7 +367,7 @@ impl Service for WorkerService {
             block_keys,
             vault_s3: match &s.vault_bucket {
                 Some(b) => {
-                    let mut cfg = s3_config(&s.s3)?;
+                    let mut cfg = songbird_s3::Config::from_settings(&s.s3)?;
                     cfg.bucket.clone_from(b);
                     Some(songbird_s3::Client::new(cfg)?)
                 }
@@ -556,6 +523,22 @@ nodes = [{ addr = "127.0.0.1:47950", name = "delivery.dev.songbird.internal" }]
             Vec::<(String, String)>::new(),
             "SONGBIRD",
         )
+    }
+
+    #[test]
+    fn deployed_workers_require_a_tunnel_identity() {
+        for env in ["staging", "production"] {
+            let text = WORKER
+                .replace("EXTRA", "")
+                .replace(r#""dev""#, &format!(r#""{env}""#));
+            let e = songbird_types::config::load_from_parts::<WorkerConfig, _>(
+                &text,
+                Vec::<(String, String)>::new(),
+                "SONGBIRD",
+            )
+            .expect_err("missing worker identity");
+            assert!(e.to_string().contains("worker.s3.tls_cert"), "{e}");
+        }
     }
 
     /// Signal's audit found deletion commands that default to dry runs. Here every

@@ -53,6 +53,9 @@ pub struct WebDavStore {
     base: String,
     path: String,
     auth: Zeroizing<String>,
+    // Avoid overlapping LOCK requests from the same adapter. Cross-device
+    // writers still need the remote lock, ETag and post-write verification.
+    writer: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for WebDavStore {
@@ -142,6 +145,7 @@ impl WebDavStore {
             base: url.get(..slash).unwrap_or_default().to_owned(),
             path: url.get(slash..).unwrap_or("/").to_owned(),
             auth: basic(&cfg.user, &cfg.password),
+            writer: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -315,6 +319,7 @@ impl BackupStore for WebDavStore {
 
     async fn swap_manifest(&self, expected: u64, object: Vec<u8>) -> Result<(), StoreError> {
         check_next(expected, &object)?;
+        let _writer = self.writer.lock().await;
         let token = self.lock().await?;
         let r = self.swap_locked(expected, object).await;
         if let Some(t) = token {

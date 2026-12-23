@@ -123,7 +123,7 @@ private object GroupKeys {
 // MARK: - Group info
 
 /**
- * A group's or channel's info (..91): members and roles, the link, permissions, requests.
+ * A group's or channel's info: members and roles, the link, permissions, requests.
  * The pages it opens stack inside it, sharing its details.
  */
 @Composable
@@ -222,7 +222,7 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
                     )
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!channel) {
+                    if (details != null && !channel && chat?.leftGroup != true) {
                         InfoTile(Icon.Phone, "Audio", Modifier.weight(1f)) { call(false) }
                         InfoTile(Icon.Video, "Video", Modifier.weight(1f)) { call(true) }
                         InfoTile(Icon.UserPlus, "Add", Modifier.weight(1f)) { add() }
@@ -233,12 +233,17 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
                             }
                         }
                         val link = details?.link
-                        if (link != null) InfoTile(Icon.Share, "Share link", Modifier.weight(1f)) { Nav.sheet = Sheet.Share(link) }
+                        if (chat?.leftGroup != true && link != null) InfoTile(Icon.Share, "Share link", Modifier.weight(1f)) { Nav.sheet = Sheet.Share(link) }
                     }
                     InfoTile(Icon.Search, "Search", Modifier.weight(1f)) { Nav.search(chatId) }
                 }
             }
 
+            if (chat?.leftGroup == true) {
+                Banner(Tone.Info, "You’re no longer a member. Your chat history is still here.", icon = Icon.Lock)
+            } else if (details?.invitationsPending == true) {
+                Banner(Tone.Info, "Some invitations are pending. People listed here may not have received an invitation yet.", icon = Icon.Users)
+            }
             val about = details?.about
             if (!about.isNullOrEmpty()) {
                 SBCard(Modifier.padding(top = 16.dp)) { SelectionContainer { Text(about, style = sbStyle(SBText.Body), color = t.fg) } }

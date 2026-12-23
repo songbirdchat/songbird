@@ -734,6 +734,20 @@ pub struct GifInfo {
     pub gif: String,
 }
 
+/// A compressed, device-local animation.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct LocalGif {
+    pub id: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for LocalGif {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalGif { .. }")
+    }
+}
+
 /// A page of GIFs, and where the next one starts (`None`: no more).
 #[data]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1648,6 +1662,32 @@ impl SongbirdCore {
                     .collect(),
                 next: p.next,
             })
+    }
+
+    /// Read a shelf (no id), remove a GIF (empty bytes), clear (both empty),
+    /// or move an animation to the front. Bound to the initiating account.
+    pub async fn gif_shelf(
+        &self,
+        account: Vec<u8>,
+        favorites: bool,
+        id: Option<String>,
+        bytes: Vec<u8>,
+    ) -> Result<Vec<LocalGif>, CoreFailure> {
+        let owner = id16(&account, "the account")?;
+        self.on_core(|core| async move {
+            core.gif_shelf(owner, favorites, id.map(|id| (id, bytes)))
+                .await
+        })
+        .await
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|g| LocalGif {
+                    id: g.id,
+                    bytes: g.bytes,
+                })
+                .collect()
+        })
     }
 
     /// A GIF file or still frame, from a path [`SongbirdCore::gifs`] gave.

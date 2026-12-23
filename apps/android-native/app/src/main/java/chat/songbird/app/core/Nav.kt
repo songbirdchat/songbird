@@ -57,6 +57,7 @@ sealed interface Route {
 /** Every settings page, as the You tab and its search reach them. */
 sealed interface SettingsPage {
     data object Profile : SettingsPage
+    data object MyQRCode : SettingsPage
     data object Account : SettingsPage
     data object AccountSecurity : SettingsPage
     data object AccountInfo : SettingsPage
@@ -92,7 +93,7 @@ sealed interface SettingsPage {
     data class Contact(val id: String) : SettingsPage
     data object Broadcasts : SettingsPage
     data object Presence : SettingsPage
-    /** Parental controls (..8). */
+    /** Parental controls. */
     data object Parental : SettingsPage
     data object LinkChild : SettingsPage
     data object ChildRules : SettingsPage
@@ -228,12 +229,14 @@ object Nav {
         sheet = null
         tab = Tab.Chats
         val p = path(Tab.Chats)
-        p.clear()
-        if (AppModel.chats.any { it.locked && it.id.contentEquals(chat) }) {
-            p.add(Route.Locked)
-            return
+        val destination = if (AppModel.chats.any { it.locked && it.id.contentEquals(chat) }) {
+            Route.Locked
+        } else {
+            Route.Chat(Id.of(chat))
         }
-        p.add(Route.Chat(Id.of(chat)))
+        if (p.singleOrNull() == destination) return
+        p.clear()
+        p.add(destination)
     }
 
     /** Opens a settings page on the You tab. */

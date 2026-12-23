@@ -244,8 +244,8 @@ async fn offline_devices_get_one_constant_wake_up() {
         fast_consumer(),
     );
 
-    // 1. A burst per device becomes one push at once and one trailing push at the window's end
-    //: never more than two, and the last message of the burst is never left without
+    // 1. A burst per device becomes one push at once and one trailing push at the window's end:
+    // never more than two, and the last message of the burst is never left without
     //    a wake-up after it.
     let mut burst = Vec::new();
     for _ in 0..5 {
@@ -436,4 +436,42 @@ async fn offline_devices_get_one_constant_wake_up() {
     assert!(took < Duration::from_secs(2), "the ring took {took:?}");
     println!("ring behind 10,000 queued wake-ups: {took:?}, {left} still queued");
     running.stop().await;
+}
+
+#[tokio::test]
+async fn provider_rejection_cannot_delete_a_replacement_from_another_node() {
+    let Some(env) = env().await else { return };
+    let api = &env.registry;
+    let push = PushStore::connect(Db::connect(api.db().config_clone().unwrap()).await.unwrap())
+        .await
+        .unwrap();
+    let index = [0x51; 32];
+    let (_, public) = push_token::key_pair(&[0x35; 32]).unwrap();
+    let seal = |byte| {
+        push_token::seal(
+            &public,
+            &index,
+            &Registration::Apns {
+                token: vec![byte; 32],
+                voip: None,
+            },
+        )
+        .unwrap()
+    };
+    let first = seal(1);
+    let next = seal(2);
+    api.put(&index, &first).await.unwrap();
+    let sent = push.get(&index).await.unwrap().unwrap();
+    // The device renewed after the provider's rejected send, before deletion.
+    api.put(&index, &next).await.unwrap();
+    push.delete_if_current(&index, &sent).await.unwrap();
+    assert!(
+        api.get(&index)
+            .await
+            .unwrap()
+            .is_some_and(|row| row.as_ref() == next.as_slice())
+    );
+    push.delete_if_current(&index, &next).await.unwrap();
+    push.delete_if_current(&index, &next).await.unwrap();
+    assert!(api.get(&index).await.unwrap().is_none());
 }

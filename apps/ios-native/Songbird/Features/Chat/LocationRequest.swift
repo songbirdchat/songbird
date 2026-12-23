@@ -56,6 +56,8 @@ struct LocationRequestCard: View {
                 if !m.mine {
                     if let mine {
                         Text(ownAnswer(mine.answer)).sbFont(.caption, .medium).foregroundStyle(ink.opacity(0.75))
+                    } else if model.chat(m.chat)?.leftGroup == true {
+                        Text("Read-only").sbFont(.caption).foregroundStyle(ink.opacity(0.6))
                     } else if open {
                         answerButtons
                     } else {

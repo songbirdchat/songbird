@@ -68,7 +68,7 @@ pub(crate) struct Args {
     /// Total messages per second across all devices.
     #[arg(long, default_value_t = 1000)]
     rate: u64,
-    /// Envelope size in bytes (at least 20).
+    /// Envelope size in bytes (at least 40).
     #[arg(long, default_value_t = 256)]
     size: usize,
     /// Load generator worker threads.
@@ -80,6 +80,12 @@ pub(crate) struct Args {
     /// Longest wait after sending stops for every accepted message to arrive.
     #[arg(long, default_value_t = 60)]
     settle_secs: u64,
+    /// Continue a previous phase of a synthetic drill using the same ordered device seeds.
+    #[arg(long, requires = "save_resume")]
+    resume_from: Option<PathBuf>,
+    /// Save verified synthetic device cursors to a new private fixture file.
+    #[arg(long)]
+    save_resume: Option<PathBuf>,
     /// Reconnect scenario: one random connection is dropped every this many milliseconds.
     #[arg(long, default_value_t = 200)]
     chaos_every_ms: u64,
@@ -230,10 +236,11 @@ impl StormClock {
     }
 
     /// A device connected: after the storm, the last of `online` to do so stops the clock.
-    fn reconnected(&self, epoch: Instant, online: u64) {
-        if self.at.load(Ordering::Acquire) == 0 {
+    fn reconnected(&self, epoch: Instant, online: u64, counted: &mut bool) {
+        if *counted || self.at.load(Ordering::Acquire) == 0 {
             return;
         }
+        *counted = true;
         if self.reconnected.fetch_add(1, Ordering::AcqRel) + 1 == online {
             self.done.store(ns_since(epoch), Ordering::Release);
         }
@@ -257,9 +264,37 @@ struct SenderOut {
 
 #[allow(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 async fn run(a: &Args) -> anyhow::Result<bool> {
+    ensure!(a.secs > 0, "--secs must be positive");
+    ensure!(
+        a.scenario == Scenario::Idle || a.rate > 0,
+        "--rate must be positive for traffic"
+    );
     ensure!(a.size >= HEADER, "--size must be at least {HEADER}");
     let keys = load_seeds(&a.seeds, a.devices)?;
     let n = keys.len();
+    let checkpoint = a.save_resume.is_some();
+    ensure!(
+        !checkpoint || matches!(a.scenario, Scenario::Steady | Scenario::Storm),
+        "resume files require steady or storm traffic"
+    );
+    let cursors = if let Some(path) = &a.resume_from {
+        let saved: Vec<(String, u64, u64)> = serde_json::from_slice(&std::fs::read(path)?)?;
+        ensure!(saved.len() == n, "resume device count changed");
+        let mut states = Vec::with_capacity(n);
+        for ((id, acked_seq, store_generation), key) in saved.into_iter().zip(&keys) {
+            ensure!(
+                id == hex::encode(key.device().as_bytes()),
+                "resume device order changed"
+            );
+            states.push(ResumeState {
+                acked_seq,
+                store_generation,
+            });
+        }
+        states
+    } else {
+        vec![ResumeState::default(); n]
+    };
     ensure!(n >= 2, "need at least 2 devices");
     let late = if a.scenario == Scenario::Restore {
         a.offline_recipients
@@ -267,7 +302,7 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
         0
     };
     ensure!(
-        late + 2 <= n,
+        late <= n - 2,
         "--offline-recipients leaves fewer than 2 senders"
     );
     let ids: Arc<Vec<DeviceId>> = Arc::new(keys.iter().map(DeviceKey::device).collect());
@@ -324,7 +359,11 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
         let Some(cfg) = cfgs.get(i % cfgs.len()).cloned() else {
             break;
         };
-        let (c, ev) = Client::start(device_cfg(cfg)?, key, ResumeState::default());
+        let (c, ev) = Client::start(
+            device_cfg(cfg)?,
+            key,
+            *cursors.get(i).context("missing cursor")?,
+        );
         clients.push(c);
         events.push(ev);
         tokio::time::sleep(gap).await;
@@ -355,6 +394,7 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
     let (stop_recv_tx, stop_recv) = watch::channel(false);
     let mut receivers = Vec::with_capacity(n);
     let receipts = a.scenario == Scenario::Restore;
+
     let all_clients = Arc::new(clients.clone());
     let online = clients
         .iter()
@@ -362,7 +402,7 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
         .zip(events)
         .map(|(c, ev)| Device::Online(c, ev));
     let offline = late_keys.into_iter().map(|kc| Device::Late(Box::new(kc)));
-    for device in online.chain(offline) {
+    for (device, initial) in online.chain(offline).zip(cursors.iter().copied()) {
         let total = Arc::clone(&delivered_total);
         let mut stop = stop_recv.clone();
         let all_clients = Arc::clone(&all_clients);
@@ -381,6 +421,8 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
             let mut seen = std::collections::HashSet::new();
             let mut lat: Vec<u32> = Vec::new();
             let mut failed = None;
+            let mut counted = false;
+            let mut generation = initial.store_generation;
             loop {
                 tokio::select! {
                     _ = async { stop.wait_for(|s| *s).await.is_ok() } => break,
@@ -412,7 +454,10 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
                         Some(Event::StoreGenerationChanged { .. }) => {
                             got.restores.push(got.items.len());
                         }
-                        Some(Event::Connected { .. }) => storm.reconnected(epoch, online_count),
+                        Some(Event::Connected { store_generation, .. }) => {
+                            generation = store_generation;
+                            storm.reconnected(epoch, online_count, &mut counted);
+                        }
                         Some(_) => {}
                         None => break,
                     }
@@ -422,7 +467,7 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
             if let Ok(c) = Arc::try_unwrap(c) {
                 c.close().await;
             }
-            (got, lat, failed)
+            (got, lat, failed, generation)
         }));
     }
 
@@ -500,7 +545,13 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
                 // failed with Disconnected may or may not have been stored; the key makes the
                 // retry safe either way.
                 loop {
-                    match c.send_with(key, SendHints::default(), send.clone()).await {
+                    let attempt = c.send_with(key, SendHints::default(), send.clone());
+                    let Ok(result) = tokio::time::timeout_at(settle_until.into(), attempt).await
+                    else {
+                        out.rejected += 1;
+                        break;
+                    };
+                    match result {
                         Ok(SendStatus::Accepted) => {
                             out.sends += 1;
                             out.accepted.extend(to.iter().map(|&t| (t, (me, counter))));
@@ -511,10 +562,12 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
                             retry_after_ms,
                         }) if reason.is_retryable() => {
                             out.retries += 1;
-                            tokio::time::sleep(Duration::from_millis(u64::from(
-                                retry_after_ms.max(10),
-                            )))
-                            .await;
+                            let delay = Duration::from_millis(u64::from(retry_after_ms.max(10)));
+                            if delay >= settle_until.saturating_duration_since(Instant::now()) {
+                                out.rejected += 1;
+                                break;
+                            }
+                            tokio::time::sleep(delay).await;
                         }
                         Ok(_) => {
                             out.rejected += 1;
@@ -528,7 +581,10 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
                             }
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }
-                        Err(ClientError::Stopped) => return out,
+                        Err(ClientError::Stopped) => {
+                            out.rejected += 1;
+                            return out;
+                        }
                     }
                 }
                 counter += 1;
@@ -605,16 +661,35 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
     let mut received = Vec::with_capacity(n);
     let mut lat = Vec::new();
     let mut failed = 0u64;
-    for r in receivers {
-        let (got, l, f) = r.await?;
+    let mut saved = Vec::new();
+    for ((r, initial), id) in receivers.into_iter().zip(cursors).zip(ids.iter()) {
+        let (got, l, f, generation) = r.await?;
+        if checkpoint {
+            ensure!(
+                got.restores.is_empty()
+                    && (initial.store_generation == 0 || initial.store_generation == generation),
+                "store generation changed in drill"
+            );
+            if let Some((seq, _)) = got.items.first() {
+                ensure!(
+                    follows(initial.acked_seq, *seq),
+                    "sequence gap or repeat across phases"
+                );
+            }
+            let cursor = got.items.last().map_or(initial.acked_seq, |(seq, _)| *seq);
+            saved.push((hex::encode(id.as_bytes()), cursor, generation));
+        }
         received.push(got);
         lat.extend(l);
         failed += u64::from(f.is_some());
     }
+    // The receipt directory owns a second Arc per online client even in
+    // steady mode. Release it before closing so pending ACKs get flushed.
+    drop(all_clients);
     for c in clients {
-        if let Ok(c) = Arc::try_unwrap(c) {
-            c.close().await;
-        }
+        let c = Arc::try_unwrap(c)
+            .map_err(|_| anyhow::anyhow!("a task still holds an online client at teardown"))?;
+        c.close().await;
     }
     let report = checker::check(&expected, &received);
     let s = stats::summarize(&mut lat);
@@ -678,9 +753,15 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
     }
     println!("settle: {settle_secs:.2}s");
     println!("latency send->deliver (client-observed): {s}");
+    // A clean empty ledger is meaningful only in an explicitly idle run.
+    let passed = report.passed()
+        && (!sending || report.expected > 0)
+        && rejected == 0
+        && failed == 0
+        && (a.scenario != Scenario::Storm || storm_recovery.is_some());
     println!(
         "checker: {} expected={} delivered={} lost={} duplicates={} seq_violations={} fifo_violations={} unexpected={} stale_from_earlier_runs={} deduplicated_after_restore={}",
-        if report.passed() { "PASS" } else { "FAIL" },
+        if passed { "PASS" } else { "FAIL" },
         report.expected,
         report.delivered,
         report.lost,
@@ -712,7 +793,8 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
             "storm_recovery_secs": storm_recovery.map(|d| d.as_secs_f64()),
             "server": server,
             "checker": {
-                "passed": report.passed(),
+                "passed": passed,
+                "failed_clients": failed,
                 "expected": report.expected,
                 "delivered": report.delivered,
                 "lost": report.lost,
@@ -723,5 +805,50 @@ async fn run(a: &Args) -> anyhow::Result<bool> {
         });
         std::fs::write(path, format!("{j:#}\n")).context("writing --json-out")?;
     }
-    Ok(report.passed() && rejected == 0)
+    if let Some(path) = &a.save_resume {
+        ensure!(
+            passed && report.stale == 0,
+            "cannot checkpoint an incomplete phase"
+        );
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(path)?;
+        serde_json::to_writer(&file, &saved)?;
+        file.sync_all()?;
+    }
+    Ok(passed)
+}
+
+fn follows(previous: u64, next: u64) -> bool {
+    previous.checked_add(1) == Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_boundary_rejects_repeats_gaps_and_wraparound() {
+        assert!(follows(0, 1));
+        assert!(follows(17, 18));
+        assert!(!follows(17, 17));
+        assert!(!follows(17, 19));
+        assert!(!follows(u64::MAX, 0));
+    }
+
+    #[test]
+    fn storm_recovery_requires_every_device() {
+        let clock = StormClock::default();
+        let epoch = Instant::now();
+        let (mut first, mut second) = (false, false);
+        clock.reconnected(epoch, 2, &mut first);
+        clock.start(epoch);
+        clock.reconnected(epoch, 2, &mut first);
+        clock.reconnected(epoch, 2, &mut first);
+        assert!(clock.recovery().is_none());
+        clock.reconnected(epoch, 2, &mut second);
+        assert!(clock.recovery().is_some());
+    }
 }

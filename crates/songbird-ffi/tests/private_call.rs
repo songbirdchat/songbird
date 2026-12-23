@@ -174,7 +174,13 @@ async fn member_starts_and_removal_ends_the_room() {
                 .then_some(())
         })
         .await;
+    // A locally removed member should not briefly start phone call services.
+    let previous = member.core.call().get().map(|state| state.id);
     assert!(member.core.start_group_call(g, false).await.is_err());
+    assert!(
+        member.core.call().get().map(|state| state.id) == previous,
+        "an ineligible call published a fresh call state"
+    );
 }
 
 async fn wait_policy(phone: &Phone, g: [u8; 16], expected: songbird_session::GroupPolicy) {

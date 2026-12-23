@@ -1,0 +1,25 @@
+# Optional hosted tests on a fresh, unsigned-in simulator.
+include:
+  - project.yml
+name: Songbird
+targets:
+  SettingsTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [tests/SettingsTests.swift, tests/SceneTests.swift, tests/VisualTests.swift, tests/NoticeOpenTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.settingstests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Songbird.app/Songbird"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Songbird
+schemes:
+  SettingsTests:
+    build:
+      targets:
+        Songbird: all
+        SettingsTests: [test]
+    test:
+      targets: [SettingsTests]

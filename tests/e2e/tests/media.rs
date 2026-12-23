@@ -239,11 +239,29 @@ async fn located(s: &Stack, id: &str) -> Option<String> {
     (st == 303).then(|| h["location"].to_str().unwrap().to_owned())
 }
 
-/// A fetch confirmation from 127.0.0.`source`: each recipient device is its own source.
+/// Each recipient device confirms from a distinct loopback address.
 async fn confirm(s: &Stack, id: &str, source: u8) -> u16 {
+    let peer = (s.addr, [127, 0, 0, source].into());
+    // macOS only assigns 127.0.0.1 by default. Give the second recipient a real
+    // TCP path to the same API via IPv6 loopback, without modifying lo0.
+    #[cfg(target_os = "macos")]
+    let peer = if source == 2 {
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(songbird_api::server::serve(
+            listener,
+            None,
+            Arc::clone(&s.app),
+            256,
+            s.stop.subscribe(),
+        ));
+        (addr, addr.ip())
+    } else {
+        peer
+    };
     songbird_api::client::unsigned_from(
-        s.addr,
-        [127, 0, 0, source].into(),
+        peer.0,
+        peer.1,
         SERVER,
         "POST",
         &format!("/v1/attachments/{id}/fetched"),
@@ -253,19 +271,30 @@ async fn confirm(s: &Stack, id: &str, source: u8) -> u16 {
     .0
 }
 
-/// Runs the worker over every queued cleanup job.
-async fn drain(s: &Stack) {
+/// Run through the batch containing this attachment. An empty delivery can
+/// mean a whole batch of entries from another fixture was dead-lettered.
+async fn run_cleanup(s: &Stack, expected: &ObjectKey) {
+    use std::sync::atomic::Ordering;
+
+    let stats = s.worker.queue.stats();
+    let mut handled = false;
     for _ in 0..50 {
+        let before = stats.unopenable.load(Ordering::Relaxed);
         let jobs = s.worker.queue.read(Stream::Cleanup, 64).await.unwrap();
-        if jobs.is_empty() {
-            return;
+        if jobs.is_empty() && stats.unopenable.load(Ordering::Relaxed) == before {
+            break;
         }
         for d in jobs {
+            handled |= matches!(&d.job.work, songbird_jobs::Work::DeleteObject { object } if object == expected);
             let out = s.worker.handle(d.job.clone()).await;
             assert!(matches!(out, Outcome::Done), "{out:?}");
             s.worker.queue.finish(&d, out).await.unwrap();
         }
+        if handled {
+            return;
+        }
     }
+    panic!("worker did not receive the last-fetch deletion");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -360,8 +389,8 @@ async fn an_encrypted_file_goes_up_in_parts_comes_back_by_range_and_goes_after_t
         assert_eq!(rec.map_or(0, |r| r.left), left);
     }
     // The last confirmation queued the deletion; the worker runs it; the object is gone.
-    drain(&s).await;
     let object = ObjectKey::parse_hex(&id).unwrap();
+    run_cleanup(&s, &object).await;
     assert!(
         s.app
             .s3

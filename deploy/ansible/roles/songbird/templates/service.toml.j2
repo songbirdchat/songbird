@@ -7,3 +7,191 @@ shutdown_grace_secs = 30
 [common.log]
 format = "json"
 filter = "info"
+
+{% set data = hostvars[groups['data'][0]] %}
+{% set domain = songbird_public_domain | default('songbird.chat') %}
+{% macro db(user, password, database='songbird') %}
+addr = "{{ data.private_ip }}:8000"
+host = "{{ data.fqdn }}"
+tls_ca = "/etc/songbird/tls/ca.crt"
+namespace = "songbird"
+database = "{{ database }}"
+user = "db:{{ user }}"
+pass = { file = "/run/songbird/secrets/{{ password }}" }
+{% endmacro %}
+{% macro mtls(domain) %}
+tls_domain = "{{ domain }}"
+tls_ca = "/etc/songbird/tls/ca.crt"
+tls_cert = "/etc/songbird/tls/tls.crt"
+tls_key = { file = "/etc/songbird/tls/tls.key" }
+{% endmacro %}
+{% macro valkey(name='hot') %}
+addr = "{{ data.private_ip }}:{{ 6380 if name == 'jobs' else 6379 }}"
+pass = { file = "/run/songbird/secrets/valkey_{{ name }}_password" }
+{{ mtls(data.private_ip) }}
+{% endmacro %}
+{% macro tls() %}
+cert_chain = "/etc/songbird/tls/tls.crt"
+key = { file = "/etc/songbird/tls/tls.key" }
+{% endmacro %}
+{% macro link() %}
+node_name = "{{ item }}.{{ fqdn }}"
+ca = "/etc/songbird/tls/ca.crt"
+{{ tls() }}
+{% endmacro %}
+{% macro mailbox() %}
+stream = "songbird"
+topic = "mailbox"
+partitions = {{ songbird_mailbox_partitions }}
+idempotency_secret = { file = "/run/songbird/secrets/idempotency_secret" }
+{% endmacro %}
+{% if item == 'calls' %}
+{{ lookup('ansible.builtin.template', songbird_calls_template) }}
+{% elif item == 'api' %}
+[api]
+listen = "{{ private_ip }}:8443"
+server_name = "api.{{ domain }}"
+push_public_key = {{ secrets.push_public_key | to_json }}
+push_index_secret = { file = "/run/songbird/secrets/push_index_secret" }
+[api.tls]
+{{ tls() }}
+[api.valkey_hot]
+{{ valkey() }}
+[api.registration]
+secret = { file = "/run/songbird/secrets/registration_secret" }
+invite_only = true
+allowance = 5
+[api.keys]
+secret = { file = "/run/songbird/secrets/keys_secret" }
+system_key = { file = "/run/songbird/secrets/system_key" }
+[api.profiles]
+secret = { file = "/run/songbird/secrets/profiles_secret" }
+sealed_sender = true
+{% for feature in ['usernames', 'storage', 'media', 'requests'] %}
+[api.{{ feature }}]
+secret = { file = "/run/songbird/secrets/{{ feature }}_secret" }
+{% endfor %}
+[api.reports]
+moderation_key = {{ secrets.moderation_public_key | to_json }}
+[api.send]
+{{ mailbox() }}
+cluster_secret = { file = "/run/songbird/secrets/cluster_secret" }
+franking_key = { file = "/run/songbird/secrets/franking_key" }
+{{ link() }}
+[api.send.valkey]
+{{ valkey() }}
+{% set nodes = groups['calls'] | sort %}
+{% set calls = hostvars[nodes[(groups['edge'] | sort).index(inventory_hostname) % (nodes | length)]] %}
+[api.calls]
+secret = { file = "/run/songbird/secrets/calls_secret" }
+livekit_url = "wss://{{ calls_domain }}{{ ':8443' if nodes[0] in groups['edge'] else '' }}"
+api_url = "https://{{ calls.private_ip }}:7880"
+api_key = {{ secrets.livekit_api_key | to_json }}
+api_secret = { file = "/run/songbird/secrets/livekit_api_secret" }
+[api.calls.tls]
+server_name = "livekit.{{ calls.fqdn }}"
+ca = "/etc/songbird/tls/ca.crt"
+{{ tls() }}
+[api.vault]
+secret = { file = "/run/songbird/secrets/vault_secret" }
+bucket = "songbird-vault"
+[api.kt]
+secret = { file = "/run/songbird/secrets/kt_secret" }
+log_key = { file = "/run/songbird/secrets/kt_log_key" }
+vrf_key = { file = "/run/songbird/secrets/kt_vrf_key" }
+[api.support]
+key = {{ secrets.support_public_key | to_json }}
+{% elif item == 'delivery' %}
+[delivery]
+listen = "{{ private_ip }}:9201"
+server_name = "ws.{{ domain }}"
+franking_key = { file = "/run/songbird/secrets/franking_key" }
+[delivery.tls]
+{{ tls() }}
+[delivery.mailbox]
+backend = "iggy"
+[delivery.mailbox.iggy]
+addr = "{{ data.private_ip }}:8090"
+tls_domain = "iggy.{{ data.fqdn }}"
+tls_ca = "/etc/songbird/tls/ca.crt"
+user = {{ secrets.iggy_user | to_json }}
+pass = { file = "/run/songbird/secrets/iggy_password" }
+{{ mailbox() }}
+key_dir = "/var/lib/songbird/mailbox-keys"
+master_key = { file = "/run/songbird/secrets/mailbox_master_key" }
+[delivery.router]
+backend = "valkey"
+[delivery.router.valkey]
+{{ valkey() }}
+cluster_secret = { file = "/run/songbird/secrets/cluster_secret" }
+[delivery.cluster]
+link_listen = "{{ private_ip }}:9211"
+link_advertise = "{{ private_ip }}:9211"
+senders = ["api."]
+{{ link() }}
+[delivery.internal]
+listen = "{{ private_ip }}:9212"
+{{ link() }}
+[delivery.requests]
+secret = { file = "/run/songbird/secrets/requests_secret" }
+[delivery.requests.valkey]
+{{ valkey() }}
+[delivery.registry]
+poll_ms = 1000
+[delivery.registry.surrealdb]
+{{ db('registry_delivery', 'registry_db_password_delivery') }}
+{% elif item == 'worker' %}
+[worker]
+push_index_secret = { file = "/run/songbird/secrets/push_index_secret" }
+requests_secret = { file = "/run/songbird/secrets/requests_secret" }
+{% if inventory_hostname == songbird_publisher %}
+kt_vrf_key = { file = "/run/songbird/secrets/kt_vrf_key" }
+{% endif %}
+vault_bucket = "songbird-vault"
+[worker.deletion_journal]
+addr = "{{ backup_s3_endpoint }}"
+region = "{{ backup_s3_region }}"
+bucket = {{ secrets.backup_s3_bucket | to_json }}
+tls = true
+key = { file = "/run/songbird/secrets/deletion_journal_key" }
+access_key = { file = "/run/songbird/secrets/journal_s3_access_key" }
+secret_key = { file = "/run/songbird/secrets/journal_s3_secret_key" }
+[worker.delivery]
+{{ link() }}
+nodes = [
+{% for host in groups['edge'] | sort %}
+  { addr = "{{ hostvars[host].private_ip }}:9212", name = "delivery.{{ hostvars[host].fqdn }}" },
+{% endfor %}
+]
+{% elif item == 'billing' %}
+[billing]
+listen = "{{ private_ip }}:8445"
+environment = "{{ 'production' if songbird_env_kind == 'production' else 'sandbox' }}"
+secret = { file = "/run/songbird/secrets/billing_secret" }
+[billing.tls]
+{{ tls() }}
+[billing.surrealdb]
+{{ db('billing_service', 'billing_db_password', 'billing') }}
+{% endif %}
+{% if item in ['api', 'billing'] %}
+[{{ item }}.tokens]
+secret = { file = "/run/songbird/secrets/tokens_secret" }
+{% endif %}
+{% if item in ['api', 'worker'] %}
+[{{ item }}.surrealdb]
+{{ db('registry_' ~ item, 'registry_db_password_' ~ item) }}
+[{{ item }}.push_tokens]
+{{ db('push_' ~ item, 'push_db_password_' ~ item, 'push') }}
+[{{ item }}.s3]
+addr = "{{ data.private_ip }}:9010"
+{{ mtls('rustfs.' ~ data.fqdn) }}
+bucket = "songbird-attachments"
+access_key = { file = "/run/songbird/secrets/rustfs_access_key" }
+secret_key = { file = "/run/songbird/secrets/rustfs_secret_key" }
+{% endif %}
+{% if item in ['api', 'delivery', 'worker'] %}
+[{{ item }}.jobs]
+secret = { file = "/run/songbird/secrets/jobs_secret" }
+[{{ item }}.jobs.valkey]
+{{ valkey('jobs') }}
+{% endif %}

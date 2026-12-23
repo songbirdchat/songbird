@@ -2,18 +2,23 @@ package chat.songbird.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Notices
 import chat.songbird.app.core.ProxySetting
@@ -41,7 +46,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Shield.attach(this)
         take(intent)
-        setContent { RootView() }
+        setContent { RootView(window) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -70,9 +75,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Each full-screen window follows the app appearance, including the lock dialog. */
 @Composable
-fun RootView() {
+private fun SystemBarAppearance(window: Window) {
+    val dark = sb.dark
+    LaunchedEffect(window, dark) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}
+
+@Composable
+private fun RootView(window: Window) {
     SongbirdTheme(AppModel.settings?.theme, (AppModel.settings?.appTint ?: 0u).toInt()) {
+        SystemBarAppearance(window)
         LaunchedEffect(AppModel.settings?.blockScreenshots, AppModel.settings?.hideInSwitcher, AppModel.onboarded) {
             Shield.applySecure()
         }
@@ -84,7 +102,7 @@ fun RootView() {
         // While the lock is up, everything beneath it (this window, and the sheets and dialogs
         // it opened) is out of the accessibility tree: TalkBack reads the lock alone.
         val covered = Shield.locked && AppModel.onboarded
-        CompositionLocalProvider(LocalCovered provides covered) {
+        CompositionLocalProvider(LocalCovered provides covered, LocalContentColor provides sb.fg) {
             HideWindowWhileCovered()
             Box(Modifier.fillMaxSize().background(sb.bg).hiddenWhileCovered(covered)) {
                 val failure = AppModel.startFailure ?: (AppModel.state as? CoreState.Failed)?.reason
@@ -104,6 +122,7 @@ fun RootView() {
                 onDismissRequest = {},
                 properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
             ) {
+                (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SystemBarAppearance(it) }
                 ToastScope {
                     LockScreen()
                     // Calls still ring and carry on above the lock; folding one shows the

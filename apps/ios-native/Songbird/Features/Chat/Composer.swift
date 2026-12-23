@@ -20,6 +20,8 @@ struct Composer: View {
     @State private var typingSent = false
     @State private var typingStop: Task<Void, Never>?
     @State private var draftSave: Task<Void, Never>?
+    /// A rejected send may only put its text back into the same, untouched field.
+    @State private var pendingSubmission: UUID?
     @State private var preview: LinkPreview?
     @State private var recorder = VoiceRecorder()
     @State private var focused = false
@@ -116,6 +118,7 @@ struct Composer: View {
                         muted: UIColor(sb.mutedFg),
                         tint: UIColor(sb.primary),
                         submit: send,
+                        willFocus: { state.composerWillFocus.send() },
                         pasteImages: pasteHandler
                     )
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -155,6 +158,7 @@ struct Composer: View {
         // A draft keeps words only: a picture's place without its picture is dropped.
         .onAppear { text = (chat?.draft ?? "").replacingOccurrences(of: "\u{FFFC}", with: "") }
         .onChange(of: state.editing?.id) { _, _ in
+            pendingSubmission = nil
             if let e = state.editing { pictures = []; text = e.copyText; focused = true }
         }
         .onChange(of: state.replyTo?.id) { _, id in if id != nil { focused = true } }
@@ -165,17 +169,30 @@ struct Composer: View {
         }
         .onChange(of: model.conversation.messages.last?.id) { _, _ in departing = nil }
         .onChange(of: text) { _, new in
-            if !new.isEmpty { departing = nil }
+            if !new.isEmpty { departing = nil; pendingSubmission = nil }
             changed(new)
             // UIKit can report the caret before the text it follows, so both look again.
             lookUpEmoticons()
         }
         .onChange(of: caret) { _, _ in lookUpEmoticons() }
         .onDisappear {
+            pendingSubmission = nil
+            draftSave?.cancel()
             stopTyping()
+            // An in-progress edit is not the chat draft. Keep the saved words
+            // when membership changes while the editor is visible.
+            if state.editing != nil, model.chat(chatId)?.leftGroup == true {
+                state.editing = nil
+                return
+            }
             let draft = state.editing == nil ? KeyboardPictures.words(text, pictures) : ""
             let id = chatId
-            Task { try? await AppModel.shared.core?.setDraft(chat: id, draft: draft) }
+            if let core = model.core, let account = model.me {
+                Task {
+                    guard model.core === core, model.me == account else { return }
+                    try? await core.setDraft(chat: id, draft: draft)
+                }
+            }
         }
         .task(id: mentionable.map(\.account)) { await loadHandles() }
         .onChange(of: settled) { _, done in
@@ -207,14 +224,12 @@ struct Composer: View {
         .fullScreenCover(isPresented: $makingSticker) {
             StickerMaker(target: MakerTarget(chat: chatId, draft: nil)) { _ in makingSticker = false }
         }
-        .sheet(item: $pastedPhotos) { photos in
-            PastedPhotosSheet(photos: photos, caption: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        .fullScreenCover(item: $pastedPhotos) { photos in
+            PhotoSendPreview(files: photos.files, inputs: photos.inputs, fixedCaption: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 pastedPhotos = nil
-            } send: {
-                pastedPhotos = nil
-                sendPasted(photos.files)
+            } send: { files, caption in
+                await sendPasted(files, caption: caption)
             }
-            .presentationDetents([.large])
         }
         .sheet(isPresented: $attaching) {
             AttachSheet(chatId: chatId) { attaching = false }
@@ -307,13 +322,13 @@ struct Composer: View {
         }
         // The draft, kept a moment after typing stops.
         draftSave?.cancel()
-        if state.editing == nil {
+        if state.editing == nil, let core = model.core, let account = model.me {
             let id = chatId
             let draft = KeyboardPictures.words(new, pictures)
             draftSave = Task {
                 try? await Task.sleep(for: .seconds(1.5))
-                guard !Task.isCancelled else { return }
-                try? await AppModel.shared.core?.setDraft(chat: id, draft: draft)
+                guard !Task.isCancelled, model.core === core, model.me == account else { return }
+                try? await core.setDraft(chat: id, draft: draft)
             }
         }
         // A link's preview, through the content relay, when previews are on.
@@ -341,52 +356,95 @@ struct Composer: View {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let pics = pictures
-        if !reduceMotion && Playful.on && state.editing == nil {
-            state.textSubmittedMs = Times.nowMs
-            if pics.isEmpty { departing = String(body.prefix(150)) }
-        }
-        text = ""
-        pictures = []
-        preview = nil
-        stopTyping()
         if let edit = state.editing {
-            state.editing = nil
+            // Keep the edit and its context in place until the core accepts it.
             let words = KeyboardPictures.words(body, pics)
-            Task { await model.run { try await $0.edit(chat: edit.chat, id: edit.id, text: words) } }
+            submit(editing: true) { core in
+                try await core.edit(chat: edit.chat, id: edit.id, text: words)
+                return []
+            }
             return
         }
         let reply = state.replyTo
-        state.replyTo = nil
         let id = chatId
         let places = body.filter { $0 == KeyboardPictures.placeholder }.count
-        Task {
-            let sent: Data?
-            if pics.isEmpty || places != pics.count {
-                // No pictures (or the field lost track of them): the words alone.
-                let words = KeyboardPictures.words(body, pics).replacingOccurrences(of: "\u{FFFC}", with: "")
-                sent = await model.ask { try await $0.sendText(chat: id, text: words, replyAuthor: reply?.author, replyId: reply?.id) }
-            } else if body == String(KeyboardPictures.placeholder), let p = pics.first, p.bytes == nil {
-                // One picture alone goes as a sticker, as Messages sends it.
-                guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.stickerSide, limit: KeyboardPictures.stickerLimit) else {
-                    toast("That sticker couldn't be read."); return
-                }
-                let description = p.description
-                sent = await model.ask { try await $0.sendOwnSticker(chat: id, bytes: png, description: description) }
-            } else {
-                var out: [PictureToSend] = []
-                for p in pics {
-                    // An emoticon goes as its pack has it.
-                    if let bytes = p.bytes { out.append(PictureToSend(bytes: bytes, description: p.description)); continue }
-                    guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.inlineSide, limit: KeyboardPictures.inlineLimit) else {
-                        toast("A picture in the message couldn't be read."); return
-                    }
-                    out.append(PictureToSend(bytes: png, description: p.description))
-                }
-                let pictures = out
-                sent = await model.ask { try await $0.sendTextWithPictures(chat: id, text: body, pictures: pictures, replyAuthor: reply?.author, replyId: reply?.id) }
+        // Finish validating and encoding before clearing any part of the draft.
+        if pics.isEmpty || places != pics.count {
+            let words = KeyboardPictures.words(body, pics).replacingOccurrences(of: "\u{FFFC}", with: "")
+            submit { core in
+                [try await core.sendText(chat: id, text: words, replyAuthor: reply?.author, replyId: reply?.id)]
             }
-            if let sent { watch([sent]) }
-            try? await model.core?.setDraft(chat: id, draft: "")
+        } else if body == String(KeyboardPictures.placeholder), let p = pics.first, p.bytes == nil {
+            // One keyboard picture alone goes as a sticker.
+            guard let png = KeyboardPictures.png(p.image, side: KeyboardPictures.stickerSide, limit: KeyboardPictures.stickerLimit) else {
+                toast("That sticker couldn't be read.")
+                return
+            }
+            let description = p.description
+            submit { core in
+                [try await core.sendOwnSticker(chat: id, bytes: png, description: description)]
+            }
+        } else {
+            var out: [PictureToSend] = []
+            for p in pics {
+                // An emoticon goes as its pack has it.
+                guard let bytes = p.bytes ?? KeyboardPictures.png(p.image, side: KeyboardPictures.inlineSide, limit: KeyboardPictures.inlineLimit) else {
+                    toast("A picture in the message couldn't be read.")
+                    return
+                }
+                out.append(PictureToSend(bytes: bytes, description: p.description))
+            }
+            submit { [out] core in
+                [try await core.sendTextWithPictures(chat: id, text: body, pictures: out, replyAuthor: reply?.author, replyId: reply?.id)]
+            }
+        }
+    }
+
+    private func submit(editing: Bool = false, _ work: @escaping @Sendable (SongbirdCore) async throws -> [Data]) {
+        guard let core = model.core, let account = model.me else { toast("Songbird is still starting."); return }
+        guard !editing || pendingSubmission == nil else { return }
+        let original = text
+        let pics = pictures
+        let reply = state.replyTo
+        let edit = state.editing?.id
+        let submission = UUID()
+        pendingSubmission = submission
+        draftSave?.cancel()
+        stopTyping()
+        if !editing {
+            if !reduceMotion && Playful.on {
+                state.textSubmittedMs = Times.nowMs
+                if pics.isEmpty { departing = String(original.prefix(150)) }
+            }
+            text = ""
+            pictures = []
+            preview = nil
+            state.replyTo = nil
+        }
+        Task {
+            defer { if pendingSubmission == submission { pendingSubmission = nil } }
+            guard model.core === core, model.me == account else { return }
+            let sent = await model.ask(work)
+            guard model.core === core, model.me == account else { return }
+            if let sent, !sent.isEmpty { watch(sent) }
+            guard pendingSubmission == submission else { return }
+            if editing {
+                guard sent != nil, state.editing?.id == edit, text == original, pictures == pics else { return }
+                state.editing = nil
+                text = ""
+                pictures = []
+                preview = nil
+                return
+            }
+            guard text.isEmpty, pictures.isEmpty, state.editing == nil, state.replyTo == nil else { return }
+            if sent == nil {
+                // No outbox entry exists to retry. Restore only to the same untouched field.
+                pictures = pics
+                text = original
+                state.replyTo = reply
+            } else {
+                try? await core.setDraft(chat: chatId, draft: "")
+            }
         }
     }
 
@@ -394,24 +452,36 @@ struct Composer: View {
     /// then shown for a look before they go.
     private func pasted(_ images: [Data]) {
         let hd = model.settings?.hdUploads ?? false
-        let files = images.compactMap { Outgoing.photo($0, hd: hd) }
+        var files: [FileToSend] = []
+        var inputs = PhotoInputs()
+        for data in images {
+            guard let file = Outgoing.photo(data, hd: hd) else { continue }
+            if !hd && !file.gif { inputs.keep(data, at: files.count) }
+            files.append(file)
+        }
         guard !files.isEmpty else { toast("That image couldn't be read."); return }
         if files.count < images.count { toast("Some images couldn't be read.") }
-        pastedPhotos = PastedPhotos(files: files)
+        pastedPhotos = PastedPhotos(inputs: inputs, files: files)
     }
 
     /// Sends pasted images with what's typed as their caption, which then leaves the field.
-    private func sendPasted(_ files: [FileToSend]) {
-        let caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func sendPasted(_ files: [FileToSend], caption: String) async {
+        let id = chatId
+        let draft = text
+        guard let core = model.core,
+              let sent = await model.ask({ try await $0.sendFiles(chat: id, files: files, caption: caption) }),
+              model.core === core else { return }
+        pastedPhotos = nil
+        watch(sent)
+        guard text == draft, text.trimmingCharacters(in: .whitespacesAndNewlines) == caption,
+              state.editing == nil else { return }
+        draftSave?.cancel()
+        stopTyping()
+        pictures = []
         text = ""
         preview = nil
-        stopTyping()
         state.replyTo = nil
-        let id = chatId
-        Task {
-            if let sent = await model.ask({ try await $0.sendFiles(chat: id, files: files, caption: caption) }) { watch(sent) }
-            try? await model.core?.setDraft(chat: id, draft: "")
-        }
+        try? await core.setDraft(chat: id, draft: "")
     }
 
     private func sendVoice(_ url: URL, _ ms: UInt32) {
@@ -574,6 +644,7 @@ struct ComposerField: UIViewRepresentable {
     let muted: UIColor
     let tint: UIColor
     let submit: () -> Void
+    let willFocus: () -> Void
     /// Images pasted into the field (a screenshot, an image copied from an app), in the
     /// pasteboard's order, as their bytes. A text view holds text, so they come here instead.
     var pasteImages: (([Data]) -> Void)?
@@ -739,6 +810,11 @@ struct ComposerField: UIViewRepresentable {
             guard !updating else { return }
             let at = v.selectedRange.location + v.selectedRange.length
             if parent.caret != at { parent.caret = at }
+        }
+
+        func textViewShouldBeginEditing(_ v: UITextView) -> Bool {
+            parent.willFocus()
+            return true
         }
 
         func textViewDidBeginEditing(_ v: UITextView) { if !parent.focused { parent.focused = true } }
@@ -985,62 +1061,9 @@ private struct RecordingBar: View {
 
 /// Images pasted into the composer, waiting to be sent.
 struct PastedPhotos: Identifiable {
+    var inputs = PhotoInputs()
     let id = UUID()
     let files: [FileToSend]
-}
-
-/// A look at pasted images before they go, with the caption they'll carry: a paste is easy to
-/// make by mistake, and a sent screenshot can't be taken back from the other phone.
-struct PastedPhotosSheet: View {
-    let photos: PastedPhotos
-    let caption: String
-    let cancel: () -> Void
-    let send: () -> Void
-    @Environment(\.sb) private var sb
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                // Centred in the space, as WhatsApp and Instagram show what's about to go;
-                // several page from one to the next.
-                TabView {
-                    ForEach(Array(photos.files.enumerated()), id: \.offset) { i, file in
-                        Group {
-                            if let image = UIImage(data: file.bytes) {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .clipShape(RoundedRectangle(cornerRadius: sb.r.card, style: .continuous))
-                                    .accessibilityLabel(photos.files.count == 1 ? "Pasted image" : "Pasted image \(i + 1) of \(photos.files.count)")
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(.horizontal, 20)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: photos.files.count > 1 ? .always : .never))
-                .indexViewStyle(.page(backgroundDisplayMode: .always))
-                .frame(maxHeight: .infinity)
-                if !caption.isEmpty {
-                    Text(caption)
-                        .sbFont(.small)
-                        .foregroundStyle(sb.mutedFg)
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                        .accessibilityLabel("Caption: \(caption)")
-                }
-            }
-            .padding(.vertical, 12)
-            .navigationTitle(photos.files.count == 1 ? "Send image" : "Send \(photos.files.count) images")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
-                ToolbarItem(placement: .confirmationAction) { Button("Send", action: send).bold() }
-            }
-        }
-    }
 }
 
 // MARK: - Attach
@@ -1058,6 +1081,15 @@ struct AttachSheet: View {
     @State private var pickingViewOnce = false
     @State private var page: Page?
     @State private var sending = false
+    @State private var review: Review?
+    @State private var cameraPhoto: Review?
+
+    private struct Review: Identifiable {
+        let id = UUID()
+        let files: [FileToSend]
+        var once = false
+        var inputs = PhotoInputs()
+    }
     @Environment(\.sb) private var sb
 
     enum Page: Hashable { case poll, event, contact, location, sticker }
@@ -1115,13 +1147,35 @@ struct AttachSheet: View {
             guard !items.isEmpty else { return }
             Task { await sendPicked(items) }
         }
-        .fullScreenCover(isPresented: $camera) {
+        .fullScreenCover(item: $review) { draft in
+            PhotoSendPreview(files: draft.files, inputs: draft.inputs, viewOnce: draft.once) {
+                review = nil
+            } send: { files, caption in
+                guard !files.isEmpty, !draft.once || files.count == 1 else { return }
+                let id = chatId
+                let sent = await AppModel.shared.run { core in
+                    if draft.once {
+                        var one = files[0]
+                        one.gif = false
+                        _ = try await core.sendViewOnce(chat: id, file: one)
+                    } else {
+                        _ = try await core.sendFiles(chat: id, files: files, caption: caption)
+                    }
+                }
+                if sent { review = nil; done() }
+            }
+        }
+        .fullScreenCover(isPresented: $camera, onDismiss: {
+            if let cameraPhoto { review = cameraPhoto; self.cameraPhoto = nil }
+        }) {
             CameraPicker { shot in
                 camera = false
                 switch shot {
                 case .photo(let data)?:
                     guard let file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false) else { toast("That couldn't be read."); return }
-                    send([file])
+                    var inputs = PhotoInputs()
+                    inputs.keep(data, at: 0)
+                    cameraPhoto = Review(files: [file], inputs: inputs)
                 case .movie(let url)?:
                     Task { await sendRecorded(url) }
                 case nil:
@@ -1157,17 +1211,20 @@ struct AttachSheet: View {
         defer { sending = false; photos = [] }
         let hd = AppModel.shared.settings?.hdUploads ?? false
         var out: [FileToSend] = []
+        var inputs = PhotoInputs()
         for item in items {
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
                 if let movie = try? await item.loadTransferable(type: PickedMovie.self), let f = await Self.cleanVideo(movie.url, hd: hd) {
                     out.append(f)
                 }
             } else if let data = try? await item.loadTransferable(type: Data.self), let f = Outgoing.photo(data, hd: hd) {
+                if !hd && !f.gif { inputs.keep(data, at: out.count) }
                 out.append(f)
             }
         }
         if out.count < items.count { toast("Some items couldn't be read.") }
-        if !out.isEmpty { send(out) }
+        if out.contains(where: { $0.mime.hasPrefix("image/") }) { review = Review(files: out, inputs: inputs) }
+        else if !out.isEmpty { send(out) }
     }
 
     /// A video just recorded with the camera: re-exported without its metadata (where and
@@ -1197,14 +1254,17 @@ struct AttachSheet: View {
         sending = true
         defer { sending = false; viewOnce = nil }
         var file: FileToSend?
+        var inputs = PhotoInputs()
         if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
             if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
                 file = await Self.cleanVideo(movie.url, hd: AppModel.shared.settings?.hdUploads ?? false)
             }
         } else if let data = try? await item.loadTransferable(type: Data.self) {
+            inputs.keep(data, at: 0)
             file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false)
         }
         guard var f = file else { toast("That couldn't be read."); return }
+        if f.mime.hasPrefix("image/") { review = Review(files: [f], once: true, inputs: inputs); return }
         f.gif = false
         let (id, ready) = (chatId, f)
         done()

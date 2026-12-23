@@ -49,6 +49,8 @@ message Content {
     Presence presence = 17;    // sealed, never stored (PROTOCOL §10.5)
     Attention attention = 18;  // the attention class, never stored (PROTOCOL §10.5)
     Story story = 20; // 24 hours from sent_at_ms, direct only
+    bytes story_view = 21; // 16-byte story message ID, to the author only
+    bytes story_delete = 22; // 16-byte story message ID, from the author only
     GroupReceipt group_receipt = 19; // a group's receipts, inside the group
   }
 }

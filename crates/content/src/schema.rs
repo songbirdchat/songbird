@@ -50,7 +50,7 @@ pub struct Content {
     pub sent_at_ms: u64,
     #[prost(
         oneof = "content::Body",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
     )]
     pub body: Option<content::Body>,
 }
@@ -81,6 +81,10 @@ pub mod content {
         GroupReceipt(super::GroupReceipt),
         #[prost(message, tag = "20")]
         Story(super::Story),
+        #[prost(bytes, tag = "21")]
+        StoryView(Vec<u8>),
+        #[prost(bytes, tag = "22")]
+        StoryDelete(Vec<u8>),
     }
 }
 

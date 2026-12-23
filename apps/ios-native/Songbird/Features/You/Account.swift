@@ -69,10 +69,8 @@ struct AccountSecurityPage: View {
     @State private var model = AppModel.shared
     @State private var factors: Factors?
     @State private var main = true
-    @State private var link: String?
     @State private var settingPin = false
     @State private var confirmOff = false
-    @State private var confirmReset = false
     @State private var deleting = false
     @State private var report: String?
     @State private var preparing = false
@@ -98,11 +96,8 @@ struct AccountSecurityPage: View {
             SectionTitle("How people find you")
             SBGroup {
                 SBRow("Username", icon: .user, end: .value(username.map { "@\($0)" } ?? "Not set"))
-                if username != nil {
-                    linkRow
-                }
             }
-            Footnote("People can find you only with your exact username or link.")
+            if username != nil { UsernameLinkCard(large: false) }
 
             SectionTitle("Security")
             SBGroup {
@@ -177,50 +172,6 @@ struct AccountSecurityPage: View {
         } message: {
             Text("Anyone who gets your recovery key or a linked device could then link a new device without it.")
         }
-        .confirmationDialog("Reset your username link?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Reset", role: .destructive, action: resetLink)
-        } message: {
-            Text("Your old link and QR code stop working. People who already have you as a contact aren't affected.")
-        }
-    }
-
-    /// The username link with Copy and Reset; made only when asked for.
-    private var linkRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                IconTile(icon: .link)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Username link").sbFont(.body).foregroundStyle(sb.fg)
-                    Text(link.map { $0.replacingOccurrences(of: "https://", with: "") } ?? "No link yet")
-                        .font(.system(size: 13, design: link == nil ? .default : .monospaced))
-                        .foregroundStyle(sb.mutedFg)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 8) {
-                if let link {
-                    Button { copyText(link, done: "Username link copied") } label: {
-                        Label { Text("Copy") } icon: { Glyph(.copy, size: 16) }
-                    }
-                    .buttonStyle(.sb(.secondary, .small, fill: false))
-                    Button { confirmReset = true } label: {
-                        Label { Text("Reset link") } icon: { Glyph(.refresh, size: 16) }
-                    }
-                    .buttonStyle(.sb(.ghost, .small, fill: false))
-                } else {
-                    Button { resetLink() } label: {
-                        Label { Text("Make a link") } icon: { Glyph(.link, size: 16) }
-                    }
-                    .buttonStyle(.sb(.secondary, .small, fill: false))
-                }
-            }
-            .padding(.leading, 44)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     /// The account report: request it, wait while the server prepares it, then export it.
@@ -243,9 +194,6 @@ struct AccountSecurityPage: View {
         main = (try? model.core?.isMainDevice()) ?? true
         factors = await model.ask { try await $0.factors() }
         if main { passkeys = await model.ask { try await $0.passkeys() } }
-        if username != nil, let kept = await model.ask({ try await $0.usernameLink() }) {
-            link = kept
-        }
     }
 
     /// The system's passkey sheet, then the server.
@@ -276,15 +224,6 @@ struct AccountSecurityPage: View {
                 passkeys = await model.ask { try await $0.passkeys() } ?? passkeys?.filter { $0 != id }
                 toast("Passkey removed")
             }
-        }
-    }
-
-    private func resetLink() {
-        let had = link != nil
-        Task {
-            guard let made = await model.ask({ try await $0.makeUsernameLink() }) else { return }
-            link = made
-            toast(had ? "New username link made" : "Username link made")
         }
     }
 

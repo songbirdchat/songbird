@@ -77,22 +77,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.TimeZone
 
-/** A byte id as a map key (ByteArray compares by identity). */
-@JvmInline
-value class Id(val hex: String) {
-    val bytes: ByteArray get() = hex.hexBytes()
-    companion object {
-        fun of(b: ByteArray) = Id(b.hex())
-    }
-}
-
-fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
-
-fun String.hexBytes(): ByteArray {
-    require(length % 2 == 0)
-    return ByteArray(length / 2) { i -> substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-}
-
 /** Whether two ids are the same bytes. */
 infix fun ByteArray?.sameAs(other: ByteArray?): Boolean =
     if (this == null || other == null) this == null && other == null else contentEquals(other)
@@ -114,7 +98,10 @@ object AppModel {
     var startFailure by mutableStateOf<String?>(null); private set
     /** The core is starting again (`restart`): the screens stay while it does. */
     var restarting by mutableStateOf(false); private set
-    var account by mutableStateOf<AccountInfo?>(null); private set
+    internal var gifShelf by mutableStateOf(chat.songbird.app.chat.GifShelf())
+        private set
+    var account by mutableStateOf<AccountInfo?>(null)
+        private set
     var link by mutableStateOf<LinkState>(LinkState.Off); private set
     var call by mutableStateOf<CallInfo?>(null); private set
     /** A call going on on another of this account's devices, which this one may carry on. */
@@ -153,7 +140,7 @@ object AppModel {
     /** The latest nudge: who, and when (the open chat with them shakes). */
     var nudge by mutableStateOf<Pair<Id, Long>?>(null); private set
     /** A chat a notification asked to open. */
-    var openRequest by mutableStateOf<ByteArray?>(null)
+    internal var openRequest by mutableStateOf<ChatOpenRequest?>(null)
     /** A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names. */
     var pendingLink by mutableStateOf<String?>(null)
     /** Pictures, GIFs or videos shared to "Make a sticker": the shell opens the maker (one) or
@@ -259,7 +246,13 @@ object AppModel {
             // The streams arrive independently. Restore the saved choices before the
             // first lock check or launcher icon sync can run.
             if (s is CoreState.Ready) {
-                account = core.account()
+                val openedAccount = core.account()
+                if (!account?.id.contentEquals(openedAccount?.id)) gifShelf = chat.songbird.app.chat.GifShelf()
+                account = openedAccount
+                chats = core.chatList().chats
+                if (openedAccount == null) openRequest = null
+                if (openedAccount == null && prefs.getBoolean("onboarded", false)) onboarded = false
+                if (!restarting && !onboarded) chat.songbird.app.onboarding.Onboarding.current.resumeRegistration(core)
                 link = core.link()
                 adopt(core.settings())
                 plan = core.plan()
@@ -282,6 +275,14 @@ object AppModel {
             }
         }
         read(core.accounts()) { a ->
+            // The account stream can still be draining the initial null after Ready.
+            if (a.account == null && (restarting || core.account() != null)) return@read
+            if (!account?.id.contentEquals(a.account?.id)) gifShelf = chat.songbird.app.chat.GifShelf()
+            // Do not carry "finished setup" across logout, erasure or re-registration.
+            if (account != null && a.account == null) {
+                openRequest = null
+                onboarded = false
+            }
             account = a.account
             if (a.account != null) Push.send()
         }
@@ -301,7 +302,9 @@ object AppModel {
             CallCenter.softRing()
         }
         read(core.chatLists()) { l ->
-            chats = l.chats
+            // The initial empty list can arrive after the current ready snapshot.
+            if (!ready) return@read
+            chats = if (l.chats.isEmpty() && chats.isNotEmpty()) core.chatList().chats else l.chats
             Notices.updateBadge()
         }
         read(core.conversations()) { conversation = it }
@@ -508,6 +511,31 @@ object AppModel {
         chats.firstOrNull { it.id sameAs account && it.title.isNotEmpty() }?.let { return it.title }
         if (!username.isNullOrEmpty()) return "@$username"
         return "Someone"
+    }
+
+    /** The chat-list stream and Ready can arrive in either order. Use the core snapshot
+     * so a cold notification tap sees the same lock, request and scene as an in-app open. */
+    internal suspend fun takeNotification(request: ChatOpenRequest) {
+        // A foreground alert can precede the coalesced list update. Stop waiting on
+        // background, lock or replacement, and never retry a blocked destination.
+        for (attempt in 0..8) {
+            if (openRequest !== request || !canOpenNotification(ready, inFront, Shield.checking || Shield.locked)) return
+            if (!request.belongsTo(me)) {
+                openRequest = null
+                return
+            }
+            val current = core ?: return
+            val snapshot = current.chatList().chats
+            val target = snapshot.firstOrNull { it.id.contentEquals(request.chat) }
+            if (target != null || attempt == 8) {
+                openRequest = null
+                if (!request.mayOpen(blocked = target?.blocked == true, present = target != null)) return
+                chats = snapshot
+                Nav.open(request.chat)
+                return
+            }
+            delay(250)
+        }
     }
 
     fun chat(id: ByteArray): ChatEntry? = chats.firstOrNull { it.id sameAs id }

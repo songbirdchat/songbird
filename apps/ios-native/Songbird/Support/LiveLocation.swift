@@ -160,11 +160,9 @@ final class LiveLocationService: NSObject, CLLocationManagerDelegate {
         // A passing failure (no fix yet) keeps following; a refusal ends the shares here, as
         // the others would otherwise watch a place that no longer follows the person.
         guard (error as? CLError)?.code == .denied else { return }
-        MainActor.assumeIsolated {
-            Task {
-                await stopAll()
-                toast("Live location stopped: Songbird isn't allowed to use your location.")
-            }
+        Task { @MainActor in
+            await stopAll()
+            toast("Live location stopped: Songbird isn't allowed to use your location.")
         }
     }
 }

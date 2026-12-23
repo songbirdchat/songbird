@@ -19,7 +19,7 @@ push_index_secret = { file = "/run/songbird/secrets/push_index_secret" }
 addr = "{{ data.private_ip }}:8000"
 host = "{{ data.fqdn }}"
 tls_ca = "/etc/songbird/tls/ca.crt"
-user = "push_service"
+user = "db:push_service"
 pass = { file = "/run/songbird/secrets/push_db_password" }
 namespace = "songbird"
 database = "push"
@@ -29,7 +29,7 @@ secret = { file = "/run/songbird/secrets/jobs_secret" }
 
 [push.jobs.valkey]
 addr = "{{ data.private_ip }}:6380"
-tls_domain = "{{ data.fqdn }}"
+tls_domain = "{{ data.private_ip }}"
 tls_ca = "/etc/songbird/tls/ca.crt"
 tls_cert = "/etc/songbird/tls/tls.crt"
 tls_key = { file = "/etc/songbird/tls/tls.key" }

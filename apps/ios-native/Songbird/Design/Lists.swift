@@ -40,7 +40,7 @@ struct SectionTitle: View {
     }
 }
 
-/// Muted help text under a group: 13pt on an 18pt line (NSH's), in line with the rows' text.
+/// Muted help text under a group: 13pt on an 18pt line, in line with the rows' text.
 struct Footnote: View {
     let text: String
     init(_ text: String) { self.text = text }
@@ -341,25 +341,26 @@ struct EmptyState<Action: View>: View {
     let icon: Icon
     let title: String
     let message: String
+    var compact = false
     @ViewBuilder var action: Action
     @Environment(\.sb) private var sb
 
     var body: some View {
         VStack(spacing: 0) {
-            Glyph(icon, size: 28)
+            Glyph(icon, size: compact ? 21 : 28)
                 .foregroundStyle(sb.primary)
-                .frame(width: 64, height: 64)
+                .frame(width: compact ? 40 : 64, height: compact ? 40 : 64)
                 .background(sb.accent, in: Circle())
             VStack(spacing: 6) {
                 Text(title).sbFont(.title, .semibold).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                 Text(message).sbFont(.preview).lineSpacing(3).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
             }
             .frame(maxWidth: 320)
-            .padding(.top, 16)
-            action.padding(.top, 24)
+            .padding(.top, compact ? 8 : 16)
+            action.padding(.top, compact ? 12 : 24)
         }
-        .padding(.horizontal, 32)
-        .padding(.vertical, 40)
+        .padding(.horizontal, compact ? 16 : 32)
+        .padding(.vertical, compact ? 12 : 40)
         .frame(maxWidth: .infinity)
     }
 }

@@ -74,7 +74,7 @@ impl SurrealStore {
     /// # Errors
     /// The database refused.
     pub async fn connect(db: std::sync::Arc<Db>) -> Result<Self, StorageError> {
-        db.exec(SCHEMA, Vec::new()).await.map_err(other)?;
+        db.install_schema(SCHEMA).await.map_err(other)?;
         Ok(Self { db })
     }
 

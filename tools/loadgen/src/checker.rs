@@ -61,15 +61,17 @@ pub(crate) fn check(expected: &[Vec<MsgId>], received: &[Received]) -> Report {
     let mut r = Report::default();
     for (d, exp) in expected.iter().enumerate() {
         r.expected += u64::try_from(exp.len()).unwrap_or(u64::MAX);
-        let mut want: HashMap<MsgId, bool> = exp.iter().map(|m| (*m, false)).collect();
+        // Zero means unseen. Otherwise remember the last generation of this delivery.
+        let mut want: HashMap<MsgId, usize> = exp.iter().map(|m| (*m, 0)).collect();
         let empty = Received::default();
         let got = received.get(d).unwrap_or(&empty);
         let mut prev_seq: Option<u64> = None;
         let mut last_per_sender: HashMap<u32, u64> = HashMap::new();
-        let restored = !got.restores.is_empty();
+        let mut generation = 1;
         for (i, (seq, id)) in got.items.iter().enumerate() {
             if got.restores.contains(&i) {
                 // A new generation: numbering and per-sender order start over.
+                generation += 1;
                 prev_seq = None;
                 last_per_sender.clear();
             }
@@ -85,14 +87,14 @@ pub(crate) fn check(expected: &[Vec<MsgId>], received: &[Received]) -> Report {
             };
             match want.get_mut(id) {
                 None => r.unexpected += 1,
-                // After a restore the app drops a repeat by its message ID.
-                Some(seen) if *seen && restored => {
-                    r.deduplicated += 1;
-                    continue;
-                }
-                Some(seen) if *seen => r.duplicates += 1,
+                Some(seen) if *seen == generation => r.duplicates += 1,
                 Some(seen) => {
-                    *seen = true;
+                    let replay = *seen != 0;
+                    *seen = generation;
+                    if replay {
+                        r.deduplicated += 1;
+                        continue;
+                    }
                     r.delivered += 1;
                 }
             }
@@ -102,7 +104,7 @@ pub(crate) fn check(expected: &[Vec<MsgId>], received: &[Received]) -> Report {
             }
             *last = (*last).max(id.1);
         }
-        r.lost += u64::try_from(want.values().filter(|s| !**s).count()).unwrap_or(u64::MAX);
+        r.lost += u64::try_from(want.values().filter(|s| **s == 0).count()).unwrap_or(u64::MAX);
     }
     r
 }
@@ -136,6 +138,24 @@ mod tests {
         lossy.restores = vec![1];
         let r = check(&exp, &[lossy]);
         assert_eq!(r.lost, 1);
+        assert!(!r.passed());
+    }
+
+    #[test]
+    fn a_restore_never_excuses_duplicates_in_the_same_generation() {
+        let expected = vec![vec![(1, 0)]];
+        // One replay per new store generation is legitimate, repetitions within it are not.
+        let mut got = recv(&[
+            (6, (1, 0)),
+            (7, (1, 0)),
+            (1, (1, 0)),
+            (2, (1, 0)),
+            (1, (1, 0)),
+            (2, (1, 0)),
+        ]);
+        got.restores = vec![2, 4];
+        let r = check(&expected, &[got]);
+        assert_eq!((r.delivered, r.duplicates, r.deduplicated), (1, 3, 2));
         assert!(!r.passed());
     }
 

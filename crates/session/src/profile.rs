@@ -249,6 +249,15 @@ pub(crate) async fn adopt(
             })
             .await;
     }
+    adopt_profile(actor, records, view).await;
+}
+
+/// Reconciles just the profile cache, including on launch from an older store.
+pub(crate) async fn adopt_profile(
+    actor: &crate::actor::Actor,
+    records: &crate::records::Records,
+    view: &crate::observable::Observable<MyProfile>,
+) {
     if let Some(p) = records
         .get(RECORD_PROFILE)
         .and_then(|j| serde_json::from_str::<MyProfile>(&j).ok())

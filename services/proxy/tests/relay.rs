@@ -84,6 +84,33 @@ async fn proxy(
     up: SocketAddr,
     limits: Limits,
 ) -> (SocketAddr, CertificateDer<'static>, tempfile::TempDir) {
+    proxy_pool(&[up], limits).await
+}
+
+async fn proxy_pool(
+    targets: &[SocketAddr],
+    limits: Limits,
+) -> (SocketAddr, CertificateDer<'static>, tempfile::TempDir) {
+    let upstream = targets
+        .iter()
+        .enumerate()
+        .map(|(i, address)| Upstream {
+            sni: if i == 0 {
+                "edge.songbird.test"
+            } else {
+                "EDGE.songbird.test"
+            }
+            .into(),
+            address: address.to_string(),
+        })
+        .collect();
+    proxy_routes(upstream, limits).await
+}
+
+async fn proxy_routes(
+    upstream: Vec<Upstream>,
+    limits: Limits,
+) -> (SocketAddr, CertificateDer<'static>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let (der, cert_pem, key_pem) = cert("proxy.test");
     let cert_path = dir.path().join("cert.pem");
@@ -102,10 +129,7 @@ async fn proxy(
             key: SecretRef::File(key_path),
         },
         mode: Mode::Relay,
-        upstream: vec![Upstream {
-            sni: "edge.songbird.test".into(),
-            address: up.to_string(),
-        }],
+        upstream,
         limits,
         content: ContentLimits::default(),
     };
@@ -196,4 +220,172 @@ async fn non_tls_probes_get_nothing() {
         "proxy answered a non-TLS probe with HTTP ({} bytes)",
         buf.len()
     );
+}
+
+#[test]
+fn config_accepts_distinct_replicas_only_in_relay_mode() {
+    let parse = |mode: &str, second: &str| {
+        let config = format!(
+            r#"
+mode = "{mode}"
+[tls]
+cert = "/unused"
+key = {{ file = "/unused" }}
+[[upstream]]
+sni = "edge.songbird.test"
+address = "first.test:443"
+[[upstream]]
+sni = "EDGE.songbird.test"
+address = "{second}"
+"#
+        );
+        songbird_types::config::load_from_parts::<ProxyConfig, _>(
+            &config,
+            Vec::<(String, String)>::new(),
+            "SONGBIRD_PROXY",
+        )
+    };
+    assert!(parse("relay", "other.test:443").is_ok());
+    assert!(parse("relay", "FIRST.TEST:443").is_err());
+    assert!(parse("relay", "other.test:0").is_err());
+    assert!(parse("content", "other.test:443").is_err());
+}
+
+async fn echo_via(
+    px: SocketAddr,
+    proxy_root: &CertificateDer<'static>,
+    upstream_root: &CertificateDer<'static>,
+) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let tcp = TcpStream::connect(px).await.unwrap();
+        let outer = client(proxy_root.clone())
+            .connect(ServerName::try_from("proxy.test").unwrap(), tcp)
+            .await
+            .unwrap();
+        // Trust only this particular backend's certificate, so this also
+        // checks which server the relay actually selected.
+        let mut inner = client(upstream_root.clone())
+            .connect(ServerName::try_from("edge.songbird.test").unwrap(), outer)
+            .await
+            .unwrap();
+        inner.write_all(b"hello").await.unwrap();
+        inner.flush().await.unwrap();
+        let mut got = [0; 5];
+        inner.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"hello");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn independent_relays_rotate_among_the_same_two_replicas() {
+    let (a, root_a) = upstream("edge.songbird.test").await;
+    let (b, root_b) = upstream("edge.songbird.test").await;
+    let (first, cert1, _dir1) = proxy_pool(&[a, b], Limits::default()).await;
+    let (second, cert2, _dir2) = proxy_pool(&[a, b], Limits::default()).await;
+    echo_via(first, &cert1, &root_a).await;
+    echo_via(second, &cert2, &root_a).await;
+    echo_via(first, &cert1, &root_b).await;
+    echo_via(second, &cert2, &root_b).await;
+    echo_via(first, &cert1, &root_a).await;
+}
+
+#[tokio::test]
+async fn an_unavailable_replica_falls_back_before_forwarding() {
+    let down = tokio::net::TcpSocket::new_v4().unwrap();
+    down.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (up, root) = upstream("edge.songbird.test").await;
+    let (proxy, cert, _dir) = proxy_pool(
+        &[down.local_addr().unwrap(), up],
+        Limits {
+            connect_timeout_secs: 1,
+            ..Limits::default()
+        },
+    )
+    .await;
+    echo_via(proxy, &cert, &root).await;
+}
+
+#[tokio::test]
+async fn never_replays_forwarded_bytes_to_another_replica() {
+    let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (px, root, _dir) = proxy_pool(
+        &[a.local_addr().unwrap(), b.local_addr().unwrap()],
+        Limits::default(),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let tcp = TcpStream::connect(px).await.unwrap();
+        let mut outer = client(root)
+            .connect(ServerName::try_from("proxy.test").unwrap(), tcp)
+            .await
+            .unwrap();
+        let hello = songbird_proxy::sni::build_client_hello("edge.songbird.test", None);
+        outer.write_all(&hello).await.unwrap();
+        outer.flush().await.unwrap();
+        let (mut first, _) = a.accept().await.unwrap();
+        let mut got = vec![0; hello.len()];
+        first.read_exact(&mut got).await.unwrap();
+        assert_eq!(hello, got);
+        drop(first);
+
+        let mut byte = [0];
+        tokio::select! {
+            biased;
+            _ = b.accept() => panic!("a second replica received the same stream"),
+            result = outer.read(&mut byte) => assert!(matches!(result, Ok(0) | Err(_))),
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_replicas_share_one_deadline_and_cannot_reach_another_service() {
+    // Bind without listening. Depending on the OS this gives an immediate
+    // refusal or a timeout. Neither may send a hello to the other service.
+    let mut reserved = Vec::new();
+    let mut targets = Vec::new();
+    for _ in 0..4 {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        targets.push(Upstream {
+            sni: "edge.songbird.test".into(),
+            address: socket.local_addr().unwrap().to_string(),
+        });
+        reserved.push(socket);
+    }
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    targets.insert(
+        1,
+        Upstream {
+            sni: "other.songbird.test".into(),
+            address: other.local_addr().unwrap().to_string(),
+        },
+    );
+    let (px, root, _dir) = proxy_routes(
+        targets,
+        Limits {
+            connect_timeout_secs: 1,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let tcp = TcpStream::connect(px).await.unwrap();
+    let mut outer = client(root)
+        .connect(ServerName::try_from("proxy.test").unwrap(), tcp)
+        .await
+        .unwrap();
+    let hello = songbird_proxy::sni::build_client_hello("edge.songbird.test", None);
+    outer.write_all(&hello).await.unwrap();
+    outer.flush().await.unwrap();
+    let mut byte = [0];
+    tokio::select! {
+        biased;
+        _ = other.accept() => panic!("cross-service fallback"),
+        result = outer.read(&mut byte) => assert!(matches!(result, Ok(0) | Err(_))),
+        () = tokio::time::sleep(Duration::from_secs(3)) => panic!("each replica got a new deadline"),
+    }
 }

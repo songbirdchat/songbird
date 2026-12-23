@@ -233,7 +233,20 @@ jobs:
       - run: cargo test --locked -p songbird-backup-format --test vectors
       - name: i686 (32-bit usize)
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q gcc-multilib g++-multilib
+          # A slow regional mirror once consumed the entire job before the
+          # 32-bit tests started. Limit only the download, never interrupt dpkg.
+          packages=(gcc-multilib g++-multilib)
+          opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20)
+          sudo apt-get "${opts[@]}" update -q
+          if ! sudo timeout 180s apt-get "${opts[@]}" install -y -q --download-only "${packages[@]}"; then
+            # Keep Ubuntu's suites, components and Signed-By settings intact.
+            sources="$RUNNER_TEMP/ubuntu.sources"
+            sed -E 's|https?://azure[.]archive[.]ubuntu[.]com/|https://archive.ubuntu.com/|g' \
+              /etc/apt/sources.list.d/ubuntu.sources > "$sources"
+            opts+=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${opts[@]}" update -q
+          fi
+          sudo apt-get "${opts[@]}" install -y -q "${packages[@]}"
           rustup target add i686-unknown-linux-gnu
           cargo test --locked -p songbird-backup-format --target i686-unknown-linux-gnu --test vectors --test format
 
@@ -258,6 +271,10 @@ jobs:
           # Pull requests restore main's cache but never save their own: per-branch
           # caches went past the free 10 GB of Actions cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: choose available loopback ports below the ephemeral range
+        run: |
+          python3 scripts/test_ci_compose_ports.py
+          python3 scripts/ci_compose_ports.py >> "$GITHUB_ENV"
       - name: start SurrealDB, Iggy, valkey-hot, valkey-jobs, RustFS, WebDAV, LiveKit and wait for health
         run: cargo xtask compose up
       - run: cargo xtask compose ps
@@ -362,6 +379,10 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --features dev-tls -- -D warnings
           cargo deny check
+      - name: choose available loopback ports below the ephemeral range
+        run: |
+          python3 scripts/test_ci_compose_ports.py
+          python3 scripts/ci_compose_ports.py >> "$GITHUB_ENV"
       - name: start SurrealDB, Iggy, valkey-hot, valkey-jobs, RustFS, LiveKit and wait for health
         run: cargo xtask compose up
       - name: the api and delivery servers the cores talk to

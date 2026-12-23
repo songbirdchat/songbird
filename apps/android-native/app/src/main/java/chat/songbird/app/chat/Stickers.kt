@@ -78,6 +78,7 @@ import chat.songbird.app.media.FileRef
 import chat.songbird.app.media.MediaCache
 import chat.songbird.app.media.Outgoing
 import chat.songbird.core.GifInfo
+import kotlinx.coroutines.sync.withLock
 import chat.songbird.core.MessageEntry
 import chat.songbird.core.PackInfo
 import chat.songbird.core.PackItem
@@ -167,76 +168,190 @@ private class PackArt {
  * fetched through the proxy and sent as an encrypted photo.
  */
 private val gifCategories = listOf(
-    Triple("🔥", "Trending", ""),
-    Triple("😂", "Funny", "funny"),
-    Triple("❤️", "Love", "love"),
-    Triple("👋", "Hello", "hello"),
-    Triple("🥳", "Celebrate", "celebrate"),
-    Triple("👏", "Bravo", "applause"),
-    Triple("🤗", "Hugs", "hug"),
-    Triple("🥹", "Thanks", "thank you"),
-    Triple("😮", "Wow", "surprised"),
-    Triple("😢", "Sad", "sad"),
-    Triple("🙄", "Seriously?", "eye roll"),
-    Triple("😤", "Angry", "angry"),
-    Triple("🐾", "Cute", "cute animals"),
-    Triple("🎂", "Birthday", "happy birthday"),
-    Triple("🌙", "Good night", "good night"),
+    Triple("🕘", "Recent", "recent"), Triple("⭐", "Favorites", "stars"),
+    Triple("🔥", "Trending", ""), Triple("😂", "Funny", "funny"),
+    Triple("❤️", "Love", "love"), Triple("😢", "Sad", "sad"),
+    Triple("👍", "Yes", "thumbs up"), Triple("🥳", "Celebrate", "celebrate"),
+    Triple("👋", "Hello", "hello"), Triple("👏", "Bravo", "applause"),
+    Triple("🥹", "Thanks", "thank you"), Triple("🐾", "Cute", "cute animals"),
+    Triple("🎂", "Birthday", "happy birthday"), Triple("🌙", "Good night", "good night"),
+    Triple("👎", "No", "nope"), Triple("😮", "Wow", "surprised"),
+    Triple("😤", "Angry", "angry"), Triple("🤗", "Hugs", "hug"), Triple("🙄", "Seriously?", "eye roll"),
 )
 
+// A view cache only. The account’s SQLCipher store owns ordering and eviction.
+internal class GifShelf {
+    data class Entry(val gif: GifInfo, val bytes: ByteArray)
+    var recent by mutableStateOf<List<Entry>>(emptyList())
+        private set
+    var stars by mutableStateOf<List<Entry>>(emptyList())
+        private set
+    private var recentLoaded by mutableStateOf(false)
+    var ready by mutableStateOf(false)
+        private set
+    private val writes = kotlinx.coroutines.sync.Mutex()
+    fun saved(id: String) = stars.any { it.gif.id == id }
+    fun load() {
+        if (!recentLoaded) update(false)
+        if (!ready) update(true)
+    }
+    fun clearRecent() = update(false, "")
+    fun used(entry: Entry) = update(false, entry.gif.id, entry.bytes)
+    fun toggle(entry: Entry) = update(true, entry.gif.id, entry.bytes)
+
+    private fun update(favorites: Boolean, id: String? = null, bytes: ByteArray = byteArrayOf()) {
+        val owner = AppModel.account?.id ?: return
+        AppModel.scope.launch {
+            writes.withLock {
+                if (AppModel.gifShelf !== this@GifShelf) return@withLock
+                val core = AppModel.core ?: return@withLock
+                try {
+                    val remove = favorites && id != null && saved(id)
+                    val result = core.gifShelf(owner, favorites, id, if (remove) byteArrayOf() else bytes)
+                    if (AppModel.gifShelf !== this@GifShelf) return@withLock
+                    val items = result.map {
+                        val b = it.bytes
+                        fun side(i: Int) = (b[i].toUByte().toUInt() + 256u * b[i + 1].toUByte().toUInt())
+                        Entry(GifInfo(it.id, side(6), side(8), "", ""), b)
+                    }
+                    if (favorites) { stars = items; ready = true } else { recent = items; recentLoaded = true }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) {
+                    if (AppModel.gifShelf === this@GifShelf) {
+                        if (favorites) ready = false else recentLoaded = false
+                        toast("Couldn’t update saved GIFs. Reopen GIFs to retry.")
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
-private fun GifPreview(gif: GifInfo, back: () -> Unit, send: (ByteArray) -> Unit) {
-    var bytes by remember(gif.gif) { mutableStateOf<ByteArray?>(null) }
-    var image by remember(gif.gif) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+private fun GifPreview(gif: GifInfo, shelf: GifShelf, cached: ByteArray?, back: () -> Unit, send: suspend (ByteArray, ByteArray, String) -> Unit) {
+    var caption by remember(gif.id) { mutableStateOf("") }
+    val tooLong = !captionFits(caption.trim())
+    var bytes by remember(gif.id, gif.gif) { mutableStateOf<ByteArray?>(null) }
+    var image by remember(gif.id, gif.gif) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+    var editing by remember(gif.id) { mutableStateOf(false) }
+    var recipe by remember(gif.id) { mutableStateOf(PhotoEdit()) }
+    var edited by remember(gif.id) { mutableStateOf<ByteArray?>(null) }
+    var updating by remember(gif.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var retry by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf(false) }
-    val motion = convPlayful()
-    LaunchedEffect(gif.gif, retry) {
+    LaunchedEffect(gif.id, gif.gif, retry) {
         failed = false
         try {
-            val data = checkNotNull(AppModel.core).gifFile(gif.gif)
-            val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(data))
-                android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-                    check(info.mimeType == "image/gif")
-                    val longest = maxOf(info.size.width, info.size.height)
-                    if (longest > 640) decoder.setTargetSampleSize((longest + 639) / 640)
-                }
-            }
-            image = decoded
+            val data = cached ?: checkNotNull(AppModel.core).gifFile(gif.gif)
+            image = checkNotNull(chat.songbird.app.media.decodeGif(data, 640))
             bytes = data
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { failed = true }
     }
-    androidx.compose.runtime.DisposableEffect(image, motion) {
-        val animation = image as? android.graphics.drawable.AnimatedImageDrawable
-        if (motion) animation?.start()
-        onDispose { animation?.stop() }
+    var confirming by remember { mutableStateOf(false) }
+    fun close() {
+        if (sent || updating) return
+        if (edited == null && caption.isBlank()) back() else confirming = true
     }
+    if (confirming) DiscardPhotoChanges(back) { confirming = false }
     AlertDialog(
-        onDismissRequest = back,
-        title = { Text("GIF preview") },
+        onDismissRequest = ::close,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("GIF preview", Modifier.weight(1f))
+                IconButton(Icon.Edit, "Edit GIF", { editing = true }, enabled = bytes != null && !updating && !sent)
+                val saved = shelf.saved(gif.id)
+                IconButton(Icon.Star, if (saved) "Remove from favorites" else "Add to favorites",
+                    { bytes?.let { shelf.toggle(GifShelf.Entry(gif, it)) } }, filled = saved, enabled = bytes != null && shelf.ready)
+            }
+        },
         text = {
-            Box(Modifier.fillMaxWidth().heightIn(min = 128.dp, max = 340.dp), contentAlignment = Alignment.Center) {
-                val drawable = image
-                when {
-                    failed -> TextButton(onClick = { retry++ }) { Text("Retry preview") }
-                    drawable == null -> Spinner()
-                    else -> androidx.compose.ui.viewinterop.AndroidView(
-                        factory = { android.widget.ImageView(it).apply { adjustViewBounds = true; setImageDrawable(drawable) } },
-                        modifier = Modifier.fillMaxWidth().clip(sb.smallShape),
-                    )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 128.dp, max = 340.dp), contentAlignment = Alignment.Center) {
+                    val drawable = image
+                    when {
+                        failed -> TextButton(onClick = { retry++ }) { Text("Retry preview") }
+                        drawable == null || updating || sent -> Spinner()
+                        else -> chat.songbird.app.media.GifPlayer(drawable,
+                            Modifier.fillMaxWidth().aspectRatio(drawable.intrinsicWidth.toFloat() /
+                                drawable.intrinsicHeight.coerceAtLeast(1)).clip(sb.smallShape), controls = true, active = !editing)
+                    }
+                }
+                if (bytes != null) {
+                    SBField(caption, { if (!sent) caption = it }, "Add a caption", modifier = Modifier.fillMaxWidth(),
+                        singleLine = false, maxLines = 3, label = "Caption", limit = 4096)
+                    if (tooLong) Text("Caption exceeds 4,096 bytes.", color = sb.destructive)
                 }
             }
         },
-        dismissButton = { TextButton(onClick = back) { Text("Back") } },
+        dismissButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Powered by GIPHY", style = sbStyle(SBText.Caption), color = sb.mutedFg)
+                TextButton(onClick = ::close) { Text("Back") }
+            }
+        },
         confirmButton = {
-            TextButton(enabled = bytes != null && !sent, onClick = {
-                if (!sent) bytes?.let { sent = true; send(it) }
+            TextButton(enabled = bytes != null && !sent && !updating && !tooLong, onClick = {
+                if (!sent) bytes?.let { source ->
+                    sent = true
+                    scope.launch {
+                        try {
+                            send(edited ?: source, source, caption.trim())
+                        } finally {
+                            sent = false
+                        }
+                    }
+                }
             }) { Text("Send") }
         },
     )
+    val original = bytes
+    if (editing && original != null) {
+        PhotoWorkbench(original, recipe, PhotoEdit(), PhotoTool.Trim, false, { editing = false }) { next, result ->
+            editing = false
+            updating = true
+            scope.launch {
+                val preview = chat.songbird.app.media.decodeGif(result?.bytes ?: original, 640)
+                if (preview == null) toast("Couldn't preview this edit.") else {
+                    recipe = next
+                    edited = result?.bytes
+                    image = preview
+                }
+                updating = false
+            }
+        }
+    }
+}
+
+@Composable
+private fun GifThumbnail(gif: GifInfo, cached: ByteArray?, active: Boolean, open: () -> Unit) {
+    val autoplay = convPlayful()
+    val path = if (autoplay) gif.gif else gif.still
+    var drawable by remember(path) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+    var failed by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(path) {
+        delay(130)
+        val data = cached ?: runCatching { AppModel.core?.gifFile(path) }.getOrNull()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        drawable = data?.let { chat.songbird.app.media.decodeGif(it, 320) }
+        if (drawable == null) {
+            val still = if (!autoplay) data else runCatching { AppModel.core?.gifFile(gif.still) }.getOrNull()
+            val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                still?.let { MediaCache.decode(it, 320) }
+            }
+            drawable = bitmap?.let { android.graphics.drawable.BitmapDrawable(android.content.res.Resources.getSystem(), it) }
+        }
+        failed = drawable == null
+    }
+    val ratio = (gif.width.toFloat() / maxOf(1u, gif.height).toFloat()).coerceIn(0.55f, 2f)
+    Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp))
+        .background(sb.secondary).clickable(role = Role.Button, onClick = open)
+        .semantics { contentDescription = "Preview GIF" }, contentAlignment = Alignment.Center) {
+        drawable?.let { chat.songbird.app.media.GifPlayer(it, Modifier.fillMaxSize(), crop = true, active = active) }
+        if (failed) Glyph(Icon.Refresh, 20.dp, sb.mutedFg)
+    }
 }
 
 @Composable
@@ -247,7 +362,12 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
     var next by remember { mutableStateOf<UInt?>(null) }
     var phase by remember { mutableIntStateOf(0) } // 0 loading, 1 shown, 2 failed
     var more by remember { mutableStateOf(false) }
-    val stills = remember { mutableStateMapOf<String, ImageBitmap>() }
+    var category by remember { mutableStateOf<String?>("") }
+    val shelf = AppModel.gifShelf
+    LaunchedEffect(shelf) { shelf.load() }
+    val entries = when (category) { "recent" -> shelf.recent; "stars" -> shelf.stars; else -> null }
+    val results = entries?.map { it.gif } ?: gifs
+    val search = category ?: query.trim()
     val grid = rememberLazyStaggeredGridState()
     val scope = rememberCoroutineScope()
 
@@ -256,15 +376,16 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
     var retry by remember { mutableIntStateOf(0) }
     var moreFailed by remember { mutableStateOf(false) }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    LaunchedEffect(query, retry) {
+    LaunchedEffect(search, category, retry) {
         generation++
-        val term = query.trim()
+        val term = search
         phase = 0
         gifs = emptyList()
         moreFailed = false
         more = false
         next = null
-        stills.clear()
+        grid.requestScrollToItem(0)
+        if (entries != null) return@LaunchedEffect
         if (gifCategories.none { it.third == term }) delay(350)
         val core = AppModel.core
         if (core == null) { phase = 2; return@LaunchedEffect }
@@ -287,12 +408,12 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
         val core = AppModel.core ?: return
         if (more) return
         more = true
-        val q = query
+        val q = search
         val current = generation
         moreFailed = false
         scope.launch {
             val page = runCatching { core.gifs(q, offset) }.getOrNull()
-            if (generation != current || q != query) return@launch
+            if (generation != current || q != (category ?: query.trim())) return@launch
             more = false
             if (page == null) { moreFailed = true; return@launch }
             val seen = gifs.mapTo(mutableSetOf()) { it.id }
@@ -304,67 +425,52 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
     }
 
     val nearEnd by remember { derivedStateOf { val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1; gifs.isNotEmpty() && last >= gifs.size - 2 } }
-    LaunchedEffect(nearEnd, next, generation) { if (nearEnd && !moreFailed) loadMore() }
+    LaunchedEffect(nearEnd, next, generation) { if (entries == null && nearEnd && !moreFailed) loadMore() }
 
-    fun pick(data: ByteArray) {
+    suspend fun pick(gif: GifInfo, data: ByteArray, original: ByteArray, caption: String) {
+        val file = Outgoing.photo(data, hd = true)
+        if (file == null) { toast("The GIF couldn't be fetched."); return }
+        if (!AppModel.run { it.sendFiles(chatId, listOf(file), caption) }) return
+        val chat = AppModel.chat(chatId)
+        if (chat != null && !chat.locked && chat.timerSecs == 0u) shelf.used(GifShelf.Entry(gif, original))
         preview = null
         done()
-        toast("Sending GIF…")
-        AppModel.scope.launch {
-            val file = Outgoing.photo(data, hd = true)
-            if (file == null) { toast("The GIF couldn't be fetched."); return@launch }
-            AppModel.run { it.sendFiles(chatId, listOf(file), "") }
-        }
     }
 
-    preview?.let { GifPreview(it, { preview = null }, ::pick) }
+    preview?.let { gif ->
+        GifPreview(gif, shelf, entries?.firstOrNull { it.gif.id == gif.id }?.bytes, { preview = null }) { data, original, caption ->
+            pick(gif, data, original, caption)
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         SBSearchField(query, { value ->
             query = value.substring(0, value.offsetByCodePoints(0, minOf(64, value.codePointCount(0, value.length))))
+            category = if (query.isEmpty()) "" else null
         }, "Search GIFs", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            gifCategories.forEach { (symbol, label, term) ->
-                val active = query.trim().equals(term, ignoreCase = true)
-                Text("$symbol  $label", style = sbStyle(SBText.Small, FontWeight.SemiBold),
-                    color = if (active) t.onPrimary else t.fg,
-                    modifier = Modifier.clip(CircleShape).background(if (active) t.primary else t.muted)
-                        .semantics { selected = active }
-                        .clickable(role = Role.Button) { focus.clearFocus(); query = term }
-                        .padding(horizontal = 12.dp, vertical = 9.dp))
+        if (entries != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (category == "recent") "Recent · On this device" else "Favorites · On this device", Modifier.weight(1f))
+                if (category == "recent" && entries.isNotEmpty()) TextButton(onClick = { shelf.clearRecent() }) { Text("Clear") }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                phase == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner() }
-                phase == 2 -> TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.Center)) { Text("Couldn’t load GIFs · Try again") }
-                gifs.isEmpty() -> EmptyState(Icon.Search, "No GIFs found", "Try another word.")
+                entries != null && entries.isEmpty() -> if (category == "recent")
+                    EmptyState(Icon.Clock, "No recent GIFs", "GIFs you send appear here.")
+                else EmptyState(Icon.Star, "No favorites yet", "Open a GIF and tap the star.")
+                entries == null && phase == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner() }
+                entries == null && phase == 2 -> TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.Center)) { Text("Couldn’t load GIFs · Try again") }
+                results.isEmpty() -> EmptyState(Icon.Search, "No GIFs found", "Try another word.")
                 else -> LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
+                    columns = StaggeredGridCells.Fixed(3),
                     state = grid,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalItemSpacing = 4.dp,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(gifs, key = { it.id }) { g ->
-                        val ratio = (maxOf(g.width, 1u).toFloat() / maxOf(g.height, 1u).toFloat()).coerceIn(0.6f, 1.8f)
-                        LaunchedEffect(g.still) {
-                            if (stills[g.still] != null) return@LaunchedEffect
-                            val data = runCatching { AppModel.core?.gifFile(g.still) }.getOrNull() ?: return@LaunchedEffect
-                            MediaCache.decode(data, 480)?.let { stills[g.still] = it.asImageBitmap() }
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(ratio)
-                                .clip(t.smallShape)
-                                .background(t.secondary)
-                                .clickable(role = Role.Button) { preview = g }
-                                .semantics { contentDescription = "Preview GIF" },
-                        ) {
-                            stills[g.still]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                        }
+                    items(results, key = { it.id }) { g ->
+                        GifThumbnail(g, entries?.firstOrNull { it.gif.id == g.id }?.bytes, preview == null) { preview = g }
                     }
                     if (moreFailed) item(span = StaggeredGridItemSpan.FullLine) {
                         TextButton(onClick = ::loadMore) { Text("Try loading more") }
@@ -372,6 +478,27 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
                     if (more) item(span = StaggeredGridItemSpan.FullLine) {
                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { Spinner() }
                     }
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            gifCategories.forEach { (symbol, label, term) ->
+                val active = category == term
+                Box(Modifier.size(44.dp).clip(CircleShape).background(if (active) t.muted else Color.Transparent)
+                    .semantics { selected = active; contentDescription = label }
+                    .clickable(role = Role.Button) { focus.clearFocus(); query = ""; category = term },
+                    contentAlignment = Alignment.Center) {
+                    val icon = when (term) {
+                        "recent" -> Icon.Clock
+                        "stars" -> Icon.Star
+                        "" -> Icon.Sparkles
+                        "funny" -> Icon.Smile
+                        "love" -> Icon.Heart
+                        else -> null
+                    }
+                    if (icon != null) Glyph(icon, 22.dp, if (active) t.fg else t.mutedFg)
+                    else Text(symbol, fontSize = 20.sp, modifier = Modifier.clearAndSetSemantics {})
                 }
             }
         }

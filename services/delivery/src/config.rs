@@ -80,11 +80,34 @@ impl Validate for DeliveryConfig {
                 "and tls_domain are required in staging and production",
             );
             v.check(
-                d.router.backend == RouterBackend::Local
-                    || d.router
-                        .valkey
-                        .as_ref()
-                        .is_some_and(|s| s.tls_ca.is_some() && s.tls_cert.is_some()),
+                d.cluster.is_some(),
+                "delivery.cluster",
+                "shared partition leases are required in staging and production",
+            );
+            if let Some(cluster) = &d.cluster {
+                v.check(
+                    !cluster.link_advertise.ip().is_loopback(),
+                    "delivery.cluster.link_advertise",
+                    "must be reachable from other delivery nodes",
+                );
+                if let Some(internal) = &d.internal {
+                    v.check(
+                        internal.node_name == cluster.node_name,
+                        "delivery.internal.node_name",
+                        "must match the delivery cluster identity",
+                    );
+                }
+            }
+            v.check(
+                d.router.backend == RouterBackend::Valkey,
+                "delivery.router.backend",
+                "must be valkey in staging and production",
+            );
+            v.check(
+                d.router
+                    .valkey
+                    .as_ref()
+                    .is_some_and(|s| s.tls_ca.is_some() && s.tls_cert.is_some()),
                 "delivery.router.valkey.tls_ca",
                 "and tls_cert are required in staging and production",
             );
@@ -147,8 +170,8 @@ pub struct DeliverySettings {
     /// this node.
     #[serde(default)]
     pub internal: Option<InternalSettings>,
-    /// The franking key (64 hex characters, the same on every node that sends,
-    ///): franked sends are stamped with it. Absent: franked sends are refused.
+    /// The franking key (64 hex characters, the same on every node that sends):
+    /// franked sends are stamped with it. Absent: franked sends are refused.
     #[serde(default)]
     pub franking_key: Option<SecretRef>,
     /// The gate of message requests and broadcasts. Absent: requests and
@@ -304,6 +327,12 @@ impl Validate for ClusterSettings {
                 && self.node_name.ends_with(".songbird.internal"),
             "node_name",
             "must be delivery.<host>.songbird.internal",
+        );
+        v.check(
+            self.link_advertise.port() != 0
+                && songbird_types::config::is_internal_ip(self.link_advertise.ip()),
+            "link_advertise",
+            "must use a private or loopback address and a nonzero port",
         );
         v.check(
             (1_000..=60_000).contains(&self.lease_ttl_ms),
@@ -1103,6 +1132,11 @@ mod tests {
             v.violations().len()
         };
         assert_eq!(violations(&cluster(&[])), 0);
+        for addr in ["0.0.0.0:9211", "10.0.0.1:0", "203.0.113.1:9211"] {
+            let mut c = cluster(&[]);
+            c.link_advertise = addr.parse().unwrap();
+            assert_eq!(violations(&c), 1, "{addr}");
+        }
         assert_eq!(violations(&cluster(&["api.", "worker."])), 0);
         // A full member, a service that never sends, or a prefix without its dot: refused.
         for bad in ["delivery.", "push.", "admin.", "api", ""] {
@@ -1131,6 +1165,8 @@ mod tests {
         let e = load(&text).unwrap_err();
         assert!(e.contains("delivery.tls"), "{e}");
         assert!(e.contains("delivery.directory.file"), "{e}");
+        assert!(e.contains("delivery.cluster"), "{e}");
+        assert!(e.contains("delivery.router.backend"), "{e}");
     }
 
     #[test]

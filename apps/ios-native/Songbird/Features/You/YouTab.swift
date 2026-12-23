@@ -35,7 +35,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Account", keywords: "security notifications two-step pin delete request info report inactivity", icon: .key) { push(.account) },
         SettingsEntry(title: "Two-step PIN", keywords: "account security pin", icon: .key) { push(.accountSecurity) },
         SettingsEntry(title: "Request account info", keywords: "account report data gdpr export", icon: .file) { push(.accountInfo) },
-        SettingsEntry(title: "Privacy", keywords: "last seen online profile photo about status read receipts typing groups requests username blocked timer disappearing app lock screenshots switcher link previews ip", icon: .lock) { push(.privacy) },
+        SettingsEntry(title: "Privacy", keywords: "last seen online profile photo about status read receipts typing indicators groups requests find me by username blocked timer disappearing app lock block screenshots hide content screen sharing recording switcher link previews ip", icon: .lock) { push(.privacy) },
         SettingsEntry(title: "Last seen and online", keywords: "privacy presence invisible", icon: .eye) { push(.lastSeen) },
         SettingsEntry(title: "Blocked contacts", keywords: "privacy block unblock", icon: .ban) { push(.blocked) },
         SettingsEntry(title: "Default message timer", keywords: "privacy disappearing messages timer", icon: .timer) { push(.defaultTimer) },
@@ -45,7 +45,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Appearance", keywords: "theme dark light mode high contrast app icon text size reduce motion", icon: .palette) { push(.appearance) },
         SettingsEntry(title: "Notifications", keywords: "sounds tone ringtone reactions groups calls preview hide sender alerts", icon: .bell) { push(.notifications) },
         SettingsEntry(title: "Storage and data", keywords: "storage space files delete network usage data mobile wifi auto-download hd upload quality less data calls", icon: .database) { push(.storageData) },
-        SettingsEntry(title: "Backups", keywords: "backup restore recovery key transfer new phone cloud nextcloud s3 export", icon: .cloud) { push(.backups) },
+        SettingsEntry(title: "Backups", keywords: "chat backup restore recovery key transfer new phone cloud nextcloud s3 export", icon: .cloud) { push(.backups) },
         SettingsEntry(title: "Transfer to a new phone", keywords: "backups move migrate new phone wifi", icon: .smartphone) { push(.transfer) },
         SettingsEntry(title: "Subscription", keywords: "plan plus family premium pay billing price restore purchases manage cancel app store", icon: .sparkles, value: { PlanName.current }) { push(.subscription) },
         SettingsEntry(title: "Manage subscription", keywords: "plan billing cancel renew app store", icon: .settings) { push(.manageSubscription) },
@@ -55,6 +55,7 @@ enum SettingsIndex {
         SettingsEntry(title: "Contact us", keywords: "help support message ticket bug problem logs", icon: .send) { push(.contactUs) },
         SettingsEntry(title: "Account status", keywords: "standing limited suspended restricted banned appeal moderation", icon: .shieldCheck) { push(.standing) },
         SettingsEntry(title: "Server connection", keywords: "server connection connected delivery reconnect endpoint address self-host own server account device id", icon: .server) { push(.serverConnection) },
+        SettingsEntry(title: "My stickers", keywords: "make create sticker pack favorites share packs", icon: .sticker) { push(.myStickers) },
         SettingsEntry(title: "Stickers and packs", keywords: "stickers packs sticker pack gif gifs emoticons sounds scenes install", icon: .sticker) { push(.packs) },
         SettingsEntry(title: "App version and licences", keywords: "about version build open source licenses licences credits", icon: .info) { push(.licences) },
         SettingsEntry(title: "Family", keywords: "plan family seats share plus invite join leave", icon: .users) { push(.family) },
@@ -73,6 +74,11 @@ enum SettingsIndex {
         SettingsEntry(title: "Parental controls", keywords: "child children kids family supervise supervision parent safety rules approve", icon: .users) { push(.parental) },
         SettingsEntry(title: "Presence and nudges", keywords: "online away busy invisible nudge shake attention buzz", icon: .zap) { push(.presence) },
         SettingsEntry(title: "Starred messages", keywords: "saved favourite star", icon: .star) { Nav.shared.push(.starred, on: .you) },
+        SettingsEntry(title: "My QR code", keywords: "username link share profile scan", icon: .qrCode) { push(.myQRCode) },
+        SettingsEntry(title: "Passkeys", keywords: "account security add remove passkey", icon: .key) { push(.accountSecurity) },
+        SettingsEntry(title: "Message requests", keywords: "privacy who can send requests", icon: .chats) { push(.messageRequests) },
+        SettingsEntry(title: "Who can add me to groups", keywords: "privacy groups membership", icon: .users) { push(.groupsAdd) },
+        SettingsEntry(title: "Only send sealed", keywords: "privacy sealed sender", icon: .shield) { push(.privacy) },
         SettingsEntry(title: "Profile", keywords: "name photo about username link qr status", icon: .user) { push(.profile) },
         SettingsEntry(title: "Status", keywords: "custom status emoji away meeting", icon: .smile) { push(.profile) },
     ]
@@ -80,7 +86,7 @@ enum SettingsIndex {
     static func entry(_ title: String) -> SettingsEntry? { entries.first { $0.title == title } }
 }
 
-/// The You tab (..3): the profile card, presence and status, search, then the settings.
+/// The You tab: the profile card, presence and status, search, then the settings.
 struct YouTab: View {
     @State private var model = AppModel.shared
     @State private var query = ""
@@ -103,7 +109,7 @@ struct YouTab: View {
         .navigationTitle("You")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { SettingsIndex.push(.profile) } label: { Glyph(.qrCode, size: 22) }
+                Button { SettingsIndex.push(.myQRCode) } label: { Glyph(.qrCode, size: 22) }
                     .accessibilityLabel("My QR code")
             }
         }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,7 +73,6 @@ import chat.songbird.app.core.Sheet
 import chat.songbird.app.core.Tab
 import chat.songbird.app.core.copySecret
 import chat.songbird.app.core.displayTitle
-import chat.songbird.app.core.firstWord
 import chat.songbird.app.core.fitted
 import chat.songbird.app.media.GroupPhotos
 import chat.songbird.app.media.rememberPhotoPicker
@@ -334,26 +332,6 @@ private fun ColumnScope.GroupMembers(picked: MutableList<GroupCandidate>, close:
     SheetHeader("New group", back) { CloseButton(close) }
     Column(Modifier.padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SBSearchField(query, { query = it }, "Search name or username")
-        AnimatedVisibility(picked.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                picked.forEach { p ->
-                    Row(
-                        Modifier
-                            .clip(CircleShape)
-                            .background(t.muted)
-                            .clickable(role = Role.Button) { picked.remove(p) }
-                            .padding(start = 3.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
-                            .clearAndSetSemantics { contentDescription = "Remove ${p.name}" },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Avatar(p.name, p.id.bytes, 28.dp, AppModel.photoOf(p.id.bytes))
-                        Text(firstWord(p.name), style = sbStyle(SBText.Small, FontWeight.Medium), color = t.fg)
-                        Glyph(Icon.Close, 13.dp, t.mutedFg)
-                    }
-                }
-            }
-        }
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
         SBPage {
@@ -370,7 +348,7 @@ private fun ColumnScope.GroupMembers(picked: MutableList<GroupCandidate>, close:
                                 Modifier.semantics { selected = on },
                                 subtitle = p.username?.let { handle(it) },
                                 end = RowEnd.Check(on),
-                                onClick = { if (on) picked.remove(p) else picked.add(p) },
+                                onClick = { if (!picked.remove(p)) picked.add(p) },
                                 leading = { Avatar(p.name, p.id.bytes, 36.dp, AppModel.photoOf(p.id.bytes)) },
                             )
                         }
@@ -384,7 +362,26 @@ private fun ColumnScope.GroupMembers(picked: MutableList<GroupCandidate>, close:
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (picked.isEmpty()) Text("Pick at least one person to continue.", style = sbStyle(SBText.Small), color = t.mutedFg)
+        if (picked.isEmpty()) Text("Pick at least one person to continue.", style = sbStyle(SBText.Small), color = t.mutedFg) else {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                picked.forEach { p ->
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(t.muted)
+                            .clickable(role = Role.Button) { picked.remove(p) }
+                            .padding(start = 3.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
+                            .clearAndSetSemantics { contentDescription = "Remove ${p.name}" },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Avatar(p.name, p.id.bytes, 28.dp, AppModel.photoOf(p.id.bytes))
+                        Text(p.name, maxLines = 1, style = sbStyle(SBText.Small, FontWeight.Medium), color = t.fg)
+                        Glyph(Icon.Close, 13.dp, t.mutedFg)
+                    }
+                }
+            }
+        }
         SBButton(
             when (picked.size) { 0 -> "Next"; 1 -> "Next: 1 person"; else -> "Next: ${picked.size} people" },
             next,
@@ -413,6 +410,7 @@ private fun ColumnScope.NewGroupDetails(community: ByteArray?, members: List<Gro
     var approve by rememberSaveable { mutableStateOf(true) }
     var creating by remember { mutableStateOf(false) }
     var made by remember { mutableStateOf<Pair<ByteArray, String?>?>(null) }
+    var invitationsPending by remember { mutableStateOf(false) }
     // The group's photo, made small (640 px a side) as it's picked.
     var photo by remember { mutableStateOf<Bitmap?>(null) }
     var photoMenu by remember { mutableStateOf(false) }
@@ -446,7 +444,9 @@ private fun ColumnScope.NewGroupDetails(community: ByteArray?, members: List<Gro
                     if (model.run { it.setGroupPhoto(id, jpeg) }) GroupPhotos.set(picked, id)
                 }
                 model.run { core ->
-                    val rules = core.groupInfo(id).rules
+                    val details = core.groupInfo(id)
+                    invitationsPending = details.invitationsPending
+                    val rules = details.rules
                     if (rules.adminsAdd != !add || rules.approval != appr) core.setGroupRules(id, rules.copy(adminsAdd = !add, approval = appr))
                 }
                 if (secs > 0u) model.run { it.setTimer(id, secs) }
@@ -464,7 +464,7 @@ private fun ColumnScope.NewGroupDetails(community: ByteArray?, members: List<Gro
     if (done != null) {
         SheetHeader("Share invite link")
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            GroupLinkShare(name.trim(), done.second, approve) { open(done.first) }
+            GroupLinkShare(name.trim(), done.second, approve, invitationsPending) { open(done.first) }
         }
         return
     }
@@ -563,7 +563,7 @@ internal fun shareText(c: Context, text: String) {
  * can make one.
  */
 @Composable
-fun GroupLinkShare(title: String, link: String?, approval: Boolean, open: () -> Unit) {
+fun GroupLinkShare(title: String, link: String?, approval: Boolean, invitationsPending: Boolean, open: () -> Unit) {
     val t = sb
     val context = LocalContext.current
     SBPage {
@@ -572,6 +572,9 @@ fun GroupLinkShare(title: String, link: String?, approval: Boolean, open: () -> 
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (invitationsPending) {
+                Text("Group created. Some invitations are pending. Check Group info for updates.", style = sbStyle(SBText.Body, FontWeight.Medium), color = t.fg, textAlign = TextAlign.Center)
+            }
             if (link != null) {
                 Text(
                     if (approval) "Anyone with this link can ask to join “$title”. You approve who gets in. It works for 7 days."
@@ -632,7 +635,8 @@ internal fun GroupComposerContent(kind: GroupKind, onDismiss: () -> Unit, back: 
                 Nav.sheet = null
                 onDismiss()
                 if (!channel) {
-                    toast("\"$name\" is ready")
+                    val pending = AppModel.ask { it.groupInfo(id).invitationsPending }
+                    toast(if (pending == true) "Space created. Some invitations are pending." else "\"$name\" is ready")
                     Nav.push(Route.Community(Id.of(id)), Tab.Spaces)
                 } else {
                     Nav.open(id)

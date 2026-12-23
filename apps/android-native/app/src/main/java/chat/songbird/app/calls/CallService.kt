@@ -40,7 +40,20 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         starting = false
         running = this
-        post()
+        // A refusal or a rapid hang-up can arrive before Android delivers this start.
+        // stopSelf alone still leaves the foreground-start deadline outstanding.
+        if (AppModel.call?.live == true) {
+            post()
+        } else {
+            try {
+                startForeground(CallNotices.ID, CallNotices.ended(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
+            } catch (_: RuntimeException) {
+                // Android may deny promotion once the app is in the background. Nothing is live
+                // to notify about, so just stop the service.
+            } finally {
+                finish()
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -129,6 +142,17 @@ internal object CallNotices {
     const val ID = 0x5B11
     private const val RING = "songbird.calls.ring"
     private const val ONGOING = "songbird.calls.ongoing"
+
+    /** Complete a stale service start without ringing or re-exposing the caller's identity. */
+    fun ended(c: Context): android.app.Notification {
+        channels(c)
+        return NotificationCompat.Builder(c, ONGOING)
+            .setSmallIcon(R.drawable.icon_feather_songbird)
+            .setContentTitle("Call ended")
+            .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+            .build()
+    }
 
     fun build(c: Context, call: CallInfo): android.app.Notification {
         channels(c)

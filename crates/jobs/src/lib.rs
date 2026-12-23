@@ -19,7 +19,7 @@ use std::time::Duration;
 pub use job::{Job, JobError, ObjectKey, Work};
 pub use queue::{Delivery, Outcome, Queue, QueueConfig, QueueError, QueueStats, Stream};
 use songbird_types::JobId;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 
 /// Where outbox rows live (SurrealDB in `crates/accounts`).
 pub trait Outbox: Send + Sync {
@@ -86,40 +86,49 @@ pub async fn consume<H, F>(
     F: Future<Output = Outcome> + Send + 'static,
 {
     let handler = Arc::new(handler);
-    let permits = Arc::new(Semaphore::new(cfg.concurrency.max(1)));
+    let limit = cfg.concurrency.max(1);
     let mut next_housekeeping = tokio::time::Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
     while !*stop.borrow() {
         while tasks.try_join_next().is_some() {}
+        // Visibility starts at read or claim. Leave excess work on the stream
+        // for other replicas instead of letting it age behind busy handlers.
+        if tasks.len() >= limit {
+            tokio::select! {
+                _ = tasks.join_next() => continue,
+                _ = stop.changed() => break,
+            }
+        }
+        let count = cfg.batch.max(1).min(limit - tasks.len());
         let mut batch = Vec::new();
         if tokio::time::Instant::now() >= next_housekeeping {
             next_housekeeping = tokio::time::Instant::now() + cfg.housekeeping;
             if let Err(e) = queue.promote(stream).await {
                 tracing::warn!(stream = stream.name(), error = %e, "promoting retries failed");
             }
-            match queue.reclaim(stream, cfg.batch).await {
+            match queue.reclaim(stream, count).await {
                 Ok(d) => batch.extend(d),
                 Err(e) => tracing::warn!(stream = stream.name(), error = %e, "reclaim failed"),
             }
         }
-        let read = tokio::select! {
-            r = queue.read(stream, cfg.batch) => r,
-            _ = stop.changed() => break,
-        };
-        match read {
-            Ok(d) => batch.extend(d),
-            Err(e) => {
-                tracing::warn!(stream = stream.name(), error = %e, "reading jobs failed");
-                tokio::select! {
-                    () = tokio::time::sleep(cfg.error_pause) => {}
-                    _ = stop.changed() => break,
+        // A reclaimed batch is ready now. Do not wait on a blocking read.
+        if batch.is_empty() {
+            let read = tokio::select! {
+                r = queue.read(stream, count) => r,
+                _ = stop.changed() => break,
+            };
+            match read {
+                Ok(d) => batch = d,
+                Err(e) => {
+                    tracing::warn!(stream = stream.name(), error = %e, "reading jobs failed");
+                    tokio::select! {
+                        () = tokio::time::sleep(cfg.error_pause) => {}
+                        _ = stop.changed() => break,
+                    }
                 }
             }
         }
         for d in batch {
-            let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
-                break;
-            };
             let (queue, handler) = (Arc::clone(&queue), Arc::clone(&handler));
             tasks.spawn(async move {
                 let outcome = handler(d.job.clone()).await;
@@ -127,7 +136,6 @@ pub async fn consume<H, F>(
                     // Stays pending: reclaimed after the visibility timeout.
                     tracing::warn!(stream = d.stream.name(), error = %e, "finishing a job failed");
                 }
-                drop(permit);
             });
         }
     }

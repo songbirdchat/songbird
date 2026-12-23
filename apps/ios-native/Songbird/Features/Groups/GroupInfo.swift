@@ -59,7 +59,7 @@ struct GroupInfoScreen: View {
                         .sbFont(.small).foregroundStyle(sb.mutedFg)
                 }
                 HStack(spacing: 12) {
-                    if details?.channel != true {
+                    if details?.channel == false && chat?.leftGroup != true {
                         InfoTile(icon: .phone, title: "Audio") { call(video: false) }
                         InfoTile(icon: .video, title: "Video") { call(video: true) }
                         InfoTile(icon: .userPlus, title: "Add") { add() }
@@ -67,7 +67,7 @@ struct GroupInfoScreen: View {
                         if let chat {
                             InfoTile(icon: .bellOff, title: chat.muted ? "Unmute" : "Mute") { ChatActions.setMuted(chat, for: chat.muted ? nil : UInt64.max) }
                         }
-                        if let link = details?.link {
+                        if chat?.leftGroup != true, let link = details?.link {
                             InfoTile(icon: .share, title: "Share link") { Nav.shared.sheet = .share(link) }
                         }
                     }
@@ -79,6 +79,11 @@ struct GroupInfoScreen: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 16)
 
+            if chat?.leftGroup == true {
+                Banner(tone: .info, icon: .lock, text: "You’re no longer a member. Your chat history is still here.")
+            } else if details?.invitationsPending == true {
+                Banner(tone: .info, icon: .users, text: "Some invitations are pending. People listed here may not have received an invitation yet.")
+            }
             if details?.removalPending == true {
                 Banner(tone: .info, icon: .lock, text: "Device removal pending. An unlinked device may still read messages until an admin updates this group’s keys. Sending is paused here.")
             }

@@ -63,6 +63,11 @@ struct TestNet {
     deferred: std::sync::atomic::AtomicBool,
     proof_reads: std::sync::atomic::AtomicUsize,
     silent_sends: std::sync::atomic::AtomicUsize,
+    fail_next_silent: std::sync::atomic::AtomicBool,
+    /// Explicit non-storage response to a sealed contact acceptance.
+    mismatch_silent: std::sync::atomic::AtomicUsize,
+    directory_waits: std::sync::atomic::AtomicUsize,
+    refuse_welcome: std::sync::Mutex<Option<Vec<u8>>>,
     api: ApiClient,
     addr: std::net::SocketAddr,
     ws: Arc<Client>,
@@ -90,10 +95,27 @@ struct TestNet {
 }
 
 impl Net for TestNet {
+    async fn wait_for_directory(&self) {
+        self.directory_waits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     async fn private_log(&self, body: Vec<u8>) -> songbird_app_core::Result<(u16, Vec<u8>)> {
         use songbird_proto::private_group::rpc;
         use std::sync::atomic::Ordering::SeqCst;
-        let post = rpc::Frame::parse(&body).unwrap().kind == rpc::POST;
+        let kind = rpc::Frame::parse(&body).unwrap().kind;
+        if kind == rpc::WELCOME {
+            let mut slot = self.refuse_welcome.lock().unwrap();
+            if let Some(first) = slot.as_mut() {
+                if first.is_empty() {
+                    *first = body;
+                    return Ok((404, vec![]));
+                }
+                assert!(first == &body, "retry changed the saved invitation");
+                *slot = None;
+            }
+        }
+        let post = kind == rpc::POST;
         if post && self.offline_groups.load(SeqCst) {
             return Err(songbird_app_core::Error::Network);
         }
@@ -235,6 +257,12 @@ impl Net for TestNet {
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
     ) -> songbird_app_core::Result<SendStatus> {
         if hints.silent {
+            if self
+                .fail_next_silent
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(songbird_app_core::Error::Network);
+            }
             self.silent_sends
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -261,7 +289,13 @@ impl Net for TestNet {
         mut access: [u8; 16],
     ) -> songbird_app_core::Result<Sealed> {
         use std::sync::atomic::Ordering::SeqCst;
-        if self.lagging_directory.load(SeqCst) && !hints.silent {
+        if (self.lagging_directory.load(SeqCst) && !hints.silent)
+            || (hints.silent
+                && self
+                    .mismatch_silent
+                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .is_ok())
+        {
             let mismatch = songbird_proto::control::DeviceMismatch {
                 extra: recipients.iter().map(|(d, _)| d.to_vec()).collect(),
                 ..Default::default()
@@ -402,6 +436,10 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         deferred: false.into(),
         proof_reads: 0.into(),
         silent_sends: 0.into(),
+        fail_next_silent: false.into(),
+        mismatch_silent: 0.into(),
+        directory_waits: 0.into(),
+        refuse_welcome: None.into(),
         addr: api,
         api: ApiClient::new(
             api,
@@ -983,6 +1021,7 @@ async fn next_message(p: &mut Person) -> songbird_app_core::store::MessageRow {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_is_accepted_or_deleted_without_a_reply() {
+    use std::sync::atomic::Ordering::SeqCst;
     let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
@@ -1000,8 +1039,23 @@ async fn a_request_is_accepted_or_deleted_without_a_reply() {
         }
     ));
     assert!(bob.core.is_request(&alice.account).unwrap());
-    // Accepting tells Alice (her app gets Bob's profile key) and ends the request at once.
+    // Refuse the initial acceptance and one retry. A persistent mismatch
+    // must return control to the caller without any stored response.
+    let before = bob.core.net().sealed.load(SeqCst);
+    bob.core.net().mismatch_silent.store(3, SeqCst);
+    assert!(matches!(
+        bob.core.accept_request(&alice.account).await,
+        Err(songbird_app_core::Error::Server(409))
+    ));
+    assert_eq!(bob.core.net().directory_waits.load(SeqCst), 1);
+    assert_eq!(bob.core.net().mismatch_silent.load(SeqCst), 1);
+    assert_eq!(bob.core.net().sealed.load(SeqCst), before);
+    // A new attempt hits the final mismatch, refreshes the verified list
+    // and delivers one response to Alice without a chat message.
     bob.core.accept_request(&alice.account).await.unwrap();
+    assert_eq!(bob.core.net().directory_waits.load(SeqCst), 2);
+    assert_eq!(bob.core.net().mismatch_silent.load(SeqCst), 0);
+    assert_eq!(bob.core.net().sealed.load(SeqCst), before + 1);
     assert!(!bob.core.is_request(&alice.account).unwrap());
     assert_eq!(pump(&mut alice).await, Received::Nothing);
     assert!(
@@ -1262,6 +1316,49 @@ async fn group_of_two(alice: &mut Person, bob: &mut Person) -> [u8; 16] {
         }
     );
     gid
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_welcome_refusal_retries_the_original_invite_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    *alice.core.net().refuse_welcome.lock().unwrap() = Some(Vec::new());
+    group_of_two(&mut alice, &mut bob).await;
+    assert!(alice.core.net().refuse_welcome.lock().unwrap().is_none());
+    assert_eq!(alice.core.net().directory_waits.load(SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_welcome_does_not_hide_the_group_or_block_another_invitation() {
+    let Some((_app, mut alice, mut bob, mut carol, _stop)) = stack3().await else {
+        return;
+    };
+    // Invitations are walked in device order. Refuse the first device persistently.
+    if bob.core.local().device > carol.core.local().device {
+        std::mem::swap(&mut bob, &mut carol);
+    }
+    // Only the second recipient has shared contact access.
+    share_access(&carol, &mut alice).await;
+    let g = alice
+        .core
+        .create_group("Pier", &[bob.account, carol.account])
+        .await
+        .expect("an activated group must return its original id");
+    assert!(alice.core.in_group(&g).unwrap());
+    assert!(alice.core.private_invitations_pending(g).unwrap());
+    receive_invite(&mut carol, g).await;
+    assert!(!bob.core.in_group(&g).unwrap());
+    assert!(matches!(
+        alice.core.resume_private_group(g).await,
+        Err(songbird_app_core::Error::Server(404))
+    ));
+    share_access(&bob, &mut alice).await;
+    alice.core.resume_private_group(g).await.unwrap();
+    assert!(!alice.core.private_invitations_pending(g).unwrap());
+    receive_invite(&mut bob, g).await;
+    assert!(carol.core.in_group(&g).unwrap());
 }
 
 /// A private message queued offline waits for review when the audience changes.
@@ -1888,6 +1985,11 @@ async fn typing_reports_and_blocks_work_for_real() {
     let new_key = [0x42u8; 32];
     bob.core.block(&alice.account, &new_key).await.unwrap();
     assert!(bob.core.store.is_blocked(&alice.account).unwrap());
+    assert_eq!(
+        bob.core.send_text(&alice.account, "not sent").await,
+        Err(songbird_app_core::Error::Blocked)
+    );
+    assert_eq!(bob.core.store.outbox().unwrap().len(), 0);
     let _ = alice.core.send_text(&bob.account, "are you there?").await;
     let before = bob
         .core
@@ -3107,6 +3209,9 @@ async fn a_view_once_photo_is_shown_once_then_gone() {
     bob.core.consume_view_once(&alice.account, &id).unwrap();
     // …then gone for good.
     assert!(bob.core.view_once_opened(&alice.account, &id).unwrap());
+    assert!(bob.core.consume_view_once(&alice.account, &id).is_err());
+    assert!(bob.core.keep_file(&alice.account, &id, 0, &photo).is_err());
+    assert_eq!(bob.core.files_kept(&alice.account, &id).unwrap(), 0);
     assert!(bob.core.file(&alice.account, &id, 0).await.is_err());
 }
 
@@ -3406,7 +3511,24 @@ async fn a_voice_note_arrives_with_its_waveform_and_is_marked_played() {
         &*bob.core.file(&alice.account, &id, 0).await.unwrap(),
         &wav[..]
     );
-    // Played: kept here, and Alice is told.
+    // A request, then an accepted chat with receipts off. Playback stays
+    // local in both cases, with neither a sealed nor identified submission.
+    let sends = |p: &Person| {
+        use std::sync::atomic::Ordering::SeqCst;
+        let net = p.core.net();
+        (net.sealed.load(SeqCst), net.silent_sends.load(SeqCst))
+    };
+    assert!(bob.core.is_request(&alice.account).unwrap());
+    let before = sends(&bob);
+    bob.core.mark_played(&alice.account, &id).await.unwrap();
+    assert_eq!(sends(&bob), before);
+    bob.core.accept_request(&alice.account).await.unwrap();
+    bob.core.set_read_receipts(false).unwrap();
+    let before = sends(&bob);
+    bob.core.mark_played(&alice.account, &id).await.unwrap();
+    assert_eq!(sends(&bob), before);
+    // Replaying with receipts on tells Alice.
+    bob.core.set_read_receipts(true).unwrap();
     bob.core.mark_played(&alice.account, &id).await.unwrap();
     let mut st = pump_app(&mut alice).await;
     while !matches!(
@@ -3725,6 +3847,10 @@ async fn linked(
         deferred: false.into(),
         proof_reads: 0.into(),
         silent_sends: 0.into(),
+        fail_next_silent: false.into(),
+        mismatch_silent: 0.into(),
+        directory_waits: 0.into(),
+        refuse_welcome: None.into(),
         addr: api,
         api: ApiClient::new(
             api,
@@ -3938,6 +4064,14 @@ async fn deferred_directory_and_transcript_work_survives_a_burst() {
         ProofProgress::Idle
     );
     assert!(alice.core.net().proof_reads.load(SeqCst) >= 2);
+    // A temporary disconnect before submission must not discard the head
+    // of the burst or allow the next copy to overtake it.
+    alice.core.net().fail_next_silent.store(true, SeqCst);
+    assert_eq!(
+        alice.core.flush_transcripts().await,
+        Err(songbird_app_core::Error::Network)
+    );
+    assert_eq!(alice.core.net().silent_sends.load(SeqCst), before);
     alice.core.flush_transcripts().await.unwrap();
     assert_eq!(alice.core.net().silent_sends.load(SeqCst), before + 2);
     for id in [first, second] {
@@ -3948,4 +4082,23 @@ async fn deferred_directory_and_transcript_work_survives_a_burst() {
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_creations_do_not_wait_for_an_unrequested_retry() {
+    let Some((_app, mut alice, _bob, _stop)) = stack().await else {
+        return;
+    };
+    for i in 1..=4 {
+        alice.core.create_channel([i; 16], "News").await.unwrap();
+    }
+    let refused = [5; 16];
+    assert!(matches!(
+        alice.core.create_channel(refused, "Extra").await,
+        Err(songbird_app_core::Error::Server(429))
+    ));
+    assert!(!alice.core.outbox_waits().unwrap());
+    alice.core.flush_queued().await.unwrap();
+    assert!(!alice.core.has_private_group(refused).unwrap());
+    assert_eq!(alice.core.private_group_ids().unwrap().len(), 4);
 }

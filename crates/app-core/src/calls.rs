@@ -385,6 +385,7 @@ impl<N: Net> Messenger<N> {
         callee: &[u8; 16],
         video: bool,
     ) -> Result<(Ticket, Zeroizing<[u8; 32]>)> {
+        self.require_unblocked(callee)?;
         let access = self
             .store
             .profile_key(callee)?

@@ -528,21 +528,26 @@ struct PhotoTile: View {
     @State private var viewing = false
 
     var body: some View {
-        Button { if !ref.removed { viewing = true } } label: {
-            MessageImage(ref: ref, aspect: aspect, blurhash: blurhash)
+        if ref.gif && !ref.removed {
+            MessageImage(ref: ref, aspect: aspect, blurhash: blurhash, inlineGIF: true)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(alignment: .bottomLeading) {
-                    if let label {
-                        Text(label).font(.caption2.weight(.bold)).foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.black.opacity(0.5), in: Capsule()).padding(8)
+        } else {
+            Button { if !ref.removed { viewing = true } } label: {
+                MessageImage(ref: ref, aspect: aspect, blurhash: blurhash)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(alignment: .bottomLeading) {
+                        if let label {
+                            Text(label).font(.caption2.weight(.bold)).foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.black.opacity(0.5), in: Capsule()).padding(8)
+                        }
                     }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : label == "HD" ? "HD photo" : label == "GIF" ? "GIF" : "Photo")
-        .fullScreenCover(isPresented: $viewing) {
-            if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: false) }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ref.removed ? "Photo, deleted from this device to free space" : label == "HD" ? "HD photo" : label == "GIF" ? "GIF" : "Photo")
+            .fullScreenCover(isPresented: $viewing) {
+                if let message { MediaViewer(messages: [message], start: 0) } else { MediaViewer(refs: [ref], start: 0, video: false) }
+            }
         }
     }
 }
@@ -584,22 +589,26 @@ struct AlbumGrid: View {
     @ViewBuilder private func cell(_ i: Int, aspect: CGFloat) -> some View {
         if i < items.count {
             let m = items[i]
-            Button { viewing = i } label: {
-                MessageImage(ref: FileRef(m), aspect: aspect, video: m.isVideo, blurhash: m.blurhash)
-                    .overlay {
-                        if m.isVideo && !(i == 3 && more > 0) {
-                            Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
-                                .frame(width: 36, height: 36).background(.black.opacity(0.45), in: Circle())
+            if FileRef(m).gif && !(i == 3 && more > 0) {
+                MessageImage(ref: FileRef(m), aspect: aspect, blurhash: m.blurhash, inlineGIF: true)
+            } else {
+                Button { viewing = i } label: {
+                    MessageImage(ref: FileRef(m), aspect: aspect, video: m.isVideo, blurhash: m.blurhash)
+                        .overlay {
+                            if m.isVideo && !(i == 3 && more > 0) {
+                                Image(systemName: "play.fill").font(.body).foregroundStyle(.white)
+                                    .frame(width: 36, height: 36).background(.black.opacity(0.45), in: Circle())
+                            }
                         }
-                    }
-                    .overlay {
-                        if i == 3 && more > 0 {
-                            ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
+                        .overlay {
+                            if i == 3 && more > 0 {
+                                ZStack { Color.black.opacity(0.45); Text("+\(more)").font(.title2.weight(.semibold)).foregroundStyle(.white) }
+                            }
                         }
-                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(m.isVideo ? "Video \(i + 1) of \(total)" : "Photo \(i + 1) of \(total)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(m.isVideo ? "Video \(i + 1) of \(total)" : "Photo \(i + 1) of \(total)")
         } else {
             sb.muted
                 .aspectRatio(aspect, contentMode: .fit)
@@ -923,7 +932,7 @@ struct StatusLine: View {
 
 /// Signal-style receipt circles, as NSH draws them (not WhatsApp's ticks): a faint ring while
 /// sending, a ring with a check once sent, two overlapping rings once delivered, both filled in
-/// the chat theme's bubble colour once read or played. The front circle is cut out of the back
+/// the read receipt colour once read or played. The front circle is cut out of the back
 /// one, so two filled circles read as a pair; only it carries the check. Unread circles are
 /// clear inside: over a wallpaper or scene a canvas-coloured fill showed as dark dots.
 struct ReceiptMark: View {
@@ -969,11 +978,11 @@ struct ReceiptMark: View {
 
     private func circle(check: Bool) -> some View {
         Circle()
-            .fill(read ? ink.outFill : .clear)
-            .overlay { Circle().strokeBorder(read ? ink.outFill : outline, lineWidth: 1) }
+            .fill(read ? sb.p.tickRead.color : .clear)
+            .overlay { Circle().strokeBorder(read ? sb.p.tickRead.color : outline, lineWidth: 1) }
             .overlay {
                 if check {
-                    Glyph(.check, size: 8).foregroundStyle(read ? ink.outText : sb.mutedFg)
+                    Glyph(.check, size: 8).foregroundStyle(read ? ink.canvas : sb.mutedFg)
                 }
             }
             .frame(width: Self.side, height: Self.side)

@@ -34,15 +34,19 @@ extension SceneFrame {
     static let whole = SceneFrame(x: 500, y: 500, zoom: 100, strength: 0)
 
     /// How strongly it shows, 0 to 1: its own, or the faint 14 % packs always had.
-    var opacity: Double { strength == 0 ? 0.14 : Double(strength) / 100 }
+    var opacity: Double { strength == 0 ? 0.14 : min(1, Double(strength) / 100) }
 }
 
 enum SceneLayout {
     /// Where a picture of `image` size is drawn in `box` for `frame`: covering the box, zoomed,
     /// its focus point as near the middle as the edges allow.
     static func rect(image: CGSize, in box: CGSize, frame: SceneFrame) -> CGRect {
-        guard image.width > 0, image.height > 0, box.width > 0, box.height > 0 else { return CGRect(origin: .zero, size: box) }
-        let scale = max(box.width / image.width, box.height / image.height) * CGFloat(frame.zoom) / 100
+        guard box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else { return .zero }
+        guard image.width.isFinite, image.height.isFinite, image.width > 0, image.height > 0 else {
+            return CGRect(origin: .zero, size: box)
+        }
+        let zoom = min(500, max(100, CGFloat(frame.zoom)))
+        let scale = max(box.width / image.width, box.height / image.height) * zoom / 100
         let size = CGSize(width: image.width * scale, height: image.height * scale)
         let fx = CGFloat(frame.x) / 1000 * size.width
         let fy = CGFloat(frame.y) / 1000 * size.height
@@ -51,13 +55,19 @@ enum SceneLayout {
         return CGRect(origin: CGPoint(x: x, y: y), size: size)
     }
 
-    /// `frame` moved by a drag of `translation` points over a picture drawn at `drawn`.
-    static func panned(_ frame: SceneFrame, by translation: CGSize, drawn: CGSize) -> SceneFrame {
-        guard drawn.width > 0, drawn.height > 0 else { return frame }
-        var f = frame
-        f.x = clamp(Double(frame.x) - translation.width / drawn.width * 1000, 0, 1000)
-        f.y = clamp(Double(frame.y) - translation.height / drawn.height * 1000, 0, 1000)
-        return f
+    /// Start from the visible crop, not an offscreen focus point. Even the first
+    /// small drag back from a pinned edge should move the picture.
+    static func panned(_ frame: SceneFrame, by translation: CGSize, image: CGSize, box: CGSize) -> SceneFrame {
+        let rect = rect(image: image, in: box, frame: frame)
+        func focus(_ original: UInt16, _ delta: CGFloat, _ origin: CGFloat, _ size: CGFloat, _ extent: CGFloat) -> UInt16 {
+            guard size > extent, delta.isFinite, delta != 0 else { return original }
+            let center = min(size - extent / 2, max(extent / 2, extent / 2 - origin - delta))
+            return clamp(center / size * 1000, 0, 1000)
+        }
+        var result = frame
+        result.x = focus(frame.x, translation.width, rect.minX, rect.width, box.width)
+        result.y = focus(frame.y, translation.height, rect.minY, rect.height, box.height)
+        return result
     }
 
     static func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> UInt16 {
@@ -67,16 +77,55 @@ enum SceneLayout {
 
 // MARK: - The artwork
 
+/// Only the owner of a picked preview removes it. A pack import, cancelled
+/// picker, or interrupted editor can release the last copy without ever showing it.
+final class SceneMovie {
+    let url: URL
+    private let temporary: Bool
+    private let expectedBytes: Int?
+
+    // A readable but truncated copy can leave AVPlayer stuck on a blank frame.
+    var available: Bool {
+        guard FileManager.default.isReadableFile(atPath: url.path),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0 else { return false }
+        return expectedBytes == nil || size == expectedBytes
+    }
+
+    init(installed url: URL, expectedBytes: Int? = nil) {
+        self.url = url
+        self.expectedBytes = expectedBytes
+        temporary = false
+    }
+
+    init(preview data: Data) throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("scene-preview-\(UUID().uuidString).mp4")
+        temporary = true
+        expectedBytes = data.count
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    deinit {
+        if temporary { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
 /// A scene's artwork as this device draws it: a picture, or a video kept in a protected file.
 enum SceneArt {
     case picture(UIImage)
-    case video(URL, poster: UIImage?, size: CGSize)
+    case video(SceneMovie, poster: UIImage, size: CGSize)
 
     var size: CGSize {
         switch self {
         case .picture(let image): image.size
         case .video(_, _, let size): size
         }
+    }
+
+    /// The poster can survive a sweep of its on-disk playback copy.
+    var available: Bool {
+        guard case .video(let movie, _, _) = self else { return true }
+        return movie.available
     }
 
     var poster: UIImage? {
@@ -92,7 +141,17 @@ enum SceneArt {
 /// files no scene uses go when the chats are read again.
 @MainActor
 enum SceneArtwork {
-    private static var cache: [String: SceneArt] = [:]
+    private final class Cached {
+        let art: SceneArt
+        init(_ art: SceneArt) { self.art = art }
+    }
+    private static let cache: NSCache<NSString, Cached> = {
+        let cache = NSCache<NSString, Cached>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 24
+        return cache
+    }()
+    private static weak var owner: SongbirdCore?
 
     static func key(_ pack: Data, _ object: UInt32) -> String {
         pack.map { String(format: "%02x", $0) }.joined() + "-\(object)"
@@ -106,16 +165,28 @@ enum SceneArtwork {
         guard let core = AppModel.shared.core,
               let info = try? await core.packs().first(where: { $0.id == pack && $0.kind == .scene }),
               let item = object == 0 ? info.items.first : info.items.first(where: { $0.object == object }) else { return nil }
+        guard !Task.isCancelled, AppModel.shared.core === core else { return nil }
+        if owner !== core {
+            cache.removeAllObjects()
+            owner = core
+        }
         let k = key(pack, item.object)
-        if let hit = cache[k] { return hit }
-        guard let data = try? await core.packItem(pack: pack, object: item.object) else { return nil }
+        if let hit = cache.object(forKey: k as NSString) {
+            if hit.art.available { return hit.art }
+            cache.removeObject(forKey: k as NSString)
+        }
+        guard let data = try? await core.packItem(pack: pack, object: item.object),
+              !Task.isCancelled, AppModel.shared.core === core else { return nil }
         let art: SceneArt?
         if item.contentType.hasPrefix("video/") {
             art = await video(data, key: k, type: item.contentType)
         } else {
             art = UIImage(data: data).map(SceneArt.picture)
         }
-        if let art { cache[k] = art }
+        guard let art, !Task.isCancelled, AppModel.shared.core === core else { return nil }
+        let pixels = art.poster?.cgImage
+        let cost = pixels.map { $0.bytesPerRow * $0.height } ?? data.count
+        cache.setObject(Cached(art), forKey: k as NSString, cost: cost)
         return art
     }
 
@@ -132,7 +203,8 @@ enum SceneArtwork {
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
         let url = dir.appendingPathComponent(key + (type == "video/quicktime" ? ".mov" : ".mp4"))
-        if !fm.fileExists(atPath: url.path) {
+        let movie = SceneMovie(installed: url, expectedBytes: data.count)
+        if !movie.available {
             do {
                 try data.write(to: url, options: [.atomic, .completeFileProtection])
             } catch {
@@ -140,18 +212,25 @@ enum SceneArtwork {
             }
         }
         let (poster, size) = await SceneMedia.poster(of: url)
-        return .video(url, poster: poster, size: size)
+        guard let poster, fm.fileExists(atPath: url.path) else {
+            try? fm.removeItem(at: url)
+            return nil
+        }
+        return .video(movie, poster: poster, size: size)
     }
 
     /// Takes away the video files no chat's scene uses any more.
     static func sweep(keeping chats: [ChatEntry]) {
         let used = Set(chats.compactMap { c in c.scene.map { key($0, c.sceneObject) } })
+        let first = Set(chats.compactMap { chat in
+            chat.sceneObject == 0 ? chat.scene.map { key($0, 0).dropLast() } : nil
+        })
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
         for f in files where !used.contains(f.deletingPathExtension().lastPathComponent) {
             // A scene's object 0 means its first picture: keep anything a chat could mean.
-            if used.contains(where: { f.lastPathComponent.hasPrefix(String($0.split(separator: "-").first ?? "")) }) { continue }
+            if first.contains(where: { f.lastPathComponent.hasPrefix($0) }) { continue }
             try? FileManager.default.removeItem(at: f)
-            cache[f.deletingPathExtension().lastPathComponent] = nil
+            cache.removeObject(forKey: f.deletingPathExtension().lastPathComponent as NSString)
         }
     }
 }
@@ -166,7 +245,13 @@ struct SceneCanvas: View {
     /// Plays a video (the scene behind a chat); off for thumbnails.
     var live = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    static func plays(live: Bool, visible: Bool, phase: ScenePhase, reduced: Bool, lowPower: Bool) -> Bool {
+        live && visible && phase == .active && !reduced && !lowPower
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -177,16 +262,19 @@ struct SceneCanvas: View {
                     Image(uiImage: image).resizable()
                         .frame(width: rect.width, height: rect.height)
                         .offset(x: rect.minX, y: rect.minY)
-                case .video(let url, let poster, _):
-                    if live, !reduceMotion, !lowPower {
-                        LoopingVideo(url: url)
-                            .frame(width: rect.width, height: rect.height)
-                            .offset(x: rect.minX, y: rect.minY)
-                    } else if let poster {
-                        Image(uiImage: poster).resizable()
-                            .frame(width: rect.width, height: rect.height)
-                            .offset(x: rect.minX, y: rect.minY)
-                    }
+                case .video(let movie, let poster, _):
+                    // A decoded poster also covers start-up and decoder failures.
+                    Image(uiImage: poster).resizable()
+                        .overlay {
+                            if Self.plays(live: live && AppModel.shared.settings?.animations != false,
+                                          visible: visible && !Shield.shared.showing, phase: phase,
+                                          reduced: reduceMotion, lowPower: lowPower) {
+                                // A repaired file can have exactly the same URL as a failed item.
+                                LoopingVideo(url: movie.url).id(ObjectIdentifier(movie))
+                            }
+                        }
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
@@ -194,6 +282,11 @@ struct SceneCanvas: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onAppear {
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            visible = true
+        }
+        .onDisappear { visible = false }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -207,37 +300,94 @@ struct LoopingVideo: UIViewRepresentable {
     final class PlayerView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-        var looper: AVPlayerLooper?
-        var url: URL?
+        private var looper: AVPlayerLooper?
+        private(set) var url: URL?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { stop() } else { startIfNeeded() }
+        }
+
+        func setSource(_ source: URL?) {
+            guard url != source else { return }
+            stop()
+            url = source
+            startIfNeeded()
+        }
+
+        private func stop() {
+            playerLayer.player?.pause()
+            looper?.disableLooping()
+            looper = nil
+            (playerLayer.player as? AVQueuePlayer)?.removeAllItems()
+            playerLayer.player = nil
+        }
+
+        private func startIfNeeded() {
+            guard window != nil, let url, playerLayer.player == nil else { return }
+            let player = AVQueuePlayer()
+            player.isMuted = true
+            player.preventsDisplaySleepDuringVideoPlayback = false
+            player.audiovisualBackgroundPlaybackPolicy = .pauses
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            playerLayer.player = player
+            player.play()
+        }
     }
 
     func makeUIView(context: Context) -> PlayerView {
         let view = PlayerView()
         view.playerLayer.videoGravity = .resize
         view.isUserInteractionEnabled = false
-        load(url, into: view)
+        view.setSource(url)
         return view
     }
 
-    func updateUIView(_ view: PlayerView, context: Context) {
-        if view.url != url { load(url, into: view) }
+    func updateUIView(_ view: PlayerView, context: Context) { view.setSource(url) }
+
+    static func dismantleUIView(_ view: PlayerView, coordinator: ()) { view.setSource(nil) }
+}
+
+/// A notification can open the chat before the store has reopened or its
+/// scene pack has arrived. Keep a valid poster through that handoff, but
+/// never reuse another account's or another scene's result.
+struct SceneBackdrop: View {
+    private struct Request: Equatable {
+        let scene: SceneRef
+        let account: Data?
+        let generation: Int
     }
 
-    static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
-        view.playerLayer.player?.pause()
-        view.looper = nil
-        view.playerLayer.player = nil
-    }
+    let scene: SceneRef
+    let account: Data?
+    let generation: Int
+    let ready: Bool
+    var load: @MainActor (SceneRef) async -> SceneArt? = SceneArtwork.art
+    @Environment(\.scenePhase) private var phase
+    @State private var loaded: (Request, SceneArt)?
 
-    private func load(_ url: URL, into view: PlayerView) {
-        let player = AVQueuePlayer()
-        player.isMuted = true
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        player.audiovisualBackgroundPlaybackPolicy = .pauses
-        view.looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
-        view.playerLayer.player = player
-        view.url = url
-        player.play()
+    var body: some View {
+        let request = Request(scene: scene, account: account, generation: generation)
+        Color.clear.overlay {
+            if let (prior, art) = loaded, prior.account == account, prior.scene == scene {
+                SceneCanvas(art: art, frame: scene.frame, live: ready).opacity(scene.frame.opacity)
+            }
+        }
+        .task(id: ready && phase == .active ? request : nil) {
+            guard ready, phase == .active else { return }
+            if let (prior, art) = loaded, prior == request, art.available { return }
+            // A pack fetch can finish after the first ready chat snapshot. Bound
+            // retries to each wake and cancel the wait on any change of target.
+            for delay in [0, 200, 500, 1000, 2000, 4000, 8000, 15000] {
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard !Task.isCancelled else { return }
+                if let art = await load(scene) {
+                    guard !Task.isCancelled else { return }
+                    loaded = (request, art)
+                    return
+                }
+            }
+        }
     }
 }
 
@@ -247,7 +397,6 @@ struct ChatWallpaper: View {
     let ink: BubbleInk
     var themed = false
     var scene: SceneRef?
-    @State private var art: SceneArt?
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -257,15 +406,12 @@ struct ChatWallpaper: View {
             if index > 0, !themed {
                 sb.avatarHue(index - 1).opacity(Tokens.wallpaperOpacity)
             }
-            if let scene, let art {
-                SceneCanvas(art: art, frame: scene.frame)
-                    .opacity(scene.frame.opacity)
+            if let scene {
+                let model = AppModel.shared
+                SceneBackdrop(scene: scene, account: model.me, generation: model.storeGeneration, ready: model.ready)
             }
         }
         .clipped()
-        .task(id: scene.map { SceneArtwork.key($0.pack, $0.object) }) {
-            art = if let scene { await SceneArtwork.art(scene) } else { nil }
-        }
     }
 }
 
@@ -333,7 +479,11 @@ struct ChatScenePage: View {
     @State private var packName = "My scenes"
     @State private var busy: String?
     @State private var removing = false
-    @State private var current: SceneArt?
+    @State private var loaded: (SceneRef, SceneArt)?
+    private var current: SceneArt? {
+        guard let (ref, art) = loaded, ref == SceneRef(chat: entry) else { return nil }
+        return art
+    }
     @Environment(\.sb) private var sb
 
     /// The chat as the core has it now (the page outlives the entry it was opened with).
@@ -342,6 +492,8 @@ struct ChatScenePage: View {
 
     var body: some View {
         let ink = BubbleInk.of(theme: entry.theme, sb: sb)
+        let pickScene = SBRow("Choose a photo or video", icon: .camera, subtitle: "Move and zoom it to fit", end: .chevron)
+        let newScenePack = SBRow("New scene pack", icon: .plus, subtitle: "Pictures to share as one pack", end: .chevron)
         SBPage {
             preview(ink)
                 .padding(.horizontal, 16)
@@ -353,7 +505,7 @@ struct ChatScenePage: View {
             }
             SBGroup {
                 PhotosPicker(selection: $picked, matching: .any(of: [.images, .videos, .livePhotos]), photoLibrary: .shared()) {
-                    SBRow("Choose a photo or video", icon: .camera, subtitle: "Move and zoom it to fit", end: .chevron)
+                    pickScene
                 }
                 .buttonStyle(.plain)
                 SBRow(title: "No scene", subtitle: nil, end: .check(entry.scene == nil), action: { removeTapped() }, leading: { IconTile(icon: .close) }, trailing: { EmptyView() })
@@ -362,7 +514,7 @@ struct ChatScenePage: View {
             ForEach(listed, id: \.id) { pack in section(pack) }
             SBGroup {
                 PhotosPicker(selection: $newPack, maxSelectionCount: 20, matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
-                    SBRow("New scene pack", icon: .plus, subtitle: "Pictures to share as one pack", end: .chevron)
+                    newScenePack
                 }
                 .buttonStyle(.plain)
                 if packs?.contains(where: { $0.kind == .scene && !$0.photo }) != true {
@@ -378,11 +530,17 @@ struct ChatScenePage: View {
                 : "Only you see the scene you choose in a group.")
         }
         .navigationTitle("Chat scene")
-        .onDisappear { SceneArtwork.sweep(keeping: model.chats) }
+        .onDisappear {
+            // Presenting the editor can hide this page while its chosen file is in use.
+            if draft == nil { SceneArtwork.sweep(keeping: model.chats) }
+        }
         .overlay { if let busy { busyOverlay(busy) } }
         .task { await load() }
         .task(id: SceneRef(chat: entry)) {
-            current = if let ref = SceneRef(chat: entry) { await SceneArtwork.art(ref) } else { nil }
+            guard let ref = SceneRef(chat: entry) else { loaded = nil; return }
+            let art = await SceneArtwork.art(ref)
+            guard !Task.isCancelled else { return }
+            loaded = art.map { (ref, $0) }
         }
         .onChange(of: picked) { _, item in
             guard let item else { return }
@@ -525,9 +683,11 @@ struct ChatScenePage: View {
     private func load() async {
         guard let core = model.core else { return }
         let all = (try? await core.packs())?.filter { $0.kind == .scene } ?? []
+        guard !Task.isCancelled, model.core === core else { return }
         packs = all
         for p in all where !p.photo {
             for item in p.items {
+                guard !Task.isCancelled, model.core === core else { return }
                 let k = SceneArtwork.key(p.id, item.object)
                 if thumbs[k] != nil { continue }
                 if let art = await SceneArtwork.art(pack: p.id, object: item.object), let poster = art.poster {
@@ -645,7 +805,9 @@ struct SceneEditor: View {
     let draft: SceneDraft
     var saved: () async -> Void = {}
     @State private var frame: SceneFrame = .whole
-    @State private var start: SceneFrame?
+    @GestureState private var dragStart: SceneFrame?
+    @GestureState private var pinchStart: UInt16?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var strength: Double = 40
     @State private var live = true
     @State private var asking = false
@@ -681,11 +843,12 @@ struct SceneEditor: View {
             }
         }
         .navigationTitle("Move and zoom")
+        .interactiveDismissDisabled(saving)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { dismiss() }.disabled(saving)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Set") { done() }.fontWeight(.semibold).disabled(saving)
@@ -702,14 +865,6 @@ struct SceneEditor: View {
             Text("\(chat.displayTitle) can go back to their own scene.")
         }
         .overlay { if saving { ProgressView().controlSize(.large).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
-        .onDisappear {
-            // A picked video's preview copy goes; the core keeps the scene itself.
-            for a in [draft.art, draft.movingArt].compactMap({ $0 }) {
-                if case .video(let url, _, _) = a, url.path.hasPrefix(FileManager.default.temporaryDirectory.path) {
-                    try? FileManager.default.removeItem(at: url)
-                }
-            }
-        }
     }
 
     /// The frame with the slider's strength.
@@ -737,9 +892,9 @@ struct SceneEditor: View {
             }
             HStack {
                 Button("Reset") {
-                    withAnimation(.snappy) { frame = .whole; strength = 40 }
+                    withAnimation(reduceMotion ? nil : .snappy) { frame = .whole; strength = 40 }
                 }
-                .disabled(frame.x == 500 && frame.y == 500 && frame.zoom == 100)
+                .disabled(frame.x == 500 && frame.y == 500 && frame.zoom == 100 && strength == 40)
                 Spacer()
                 Text("Drag to move · Pinch to zoom").sbFont(.caption).foregroundStyle(sb.mutedFg)
             }
@@ -752,27 +907,22 @@ struct SceneEditor: View {
 
     private func pan(_ box: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 1)
+            .updating($dragStart) { _, origin, _ in if origin == nil { origin = frame } }
             .onChanged { g in
-                let base = start ?? frame
-                if start == nil { start = frame }
-                let drawn = SceneLayout.rect(image: art.size, in: box, frame: base).size
-                let moved = SceneLayout.panned(base, by: g.translation, drawn: drawn)
+                let moved = SceneLayout.panned(dragStart ?? frame, by: g.translation, image: art.size, box: box)
                 frame.x = moved.x
                 frame.y = moved.y
             }
-            .onEnded { _ in start = nil }
     }
 
     private var pinch: some Gesture {
         MagnifyGesture()
+            .updating($pinchStart) { _, origin, _ in if origin == nil { origin = frame.zoom } }
             .onChanged { g in
-                let base = start ?? frame
-                if start == nil { start = frame }
-                let z = SceneLayout.clamp(Double(base.zoom) * g.magnification, 100, 500)
+                let z = SceneLayout.clamp(Double(pinchStart ?? frame.zoom) * g.magnification, 100, 500)
                 if z != frame.zoom, z == 100 || z == 500 { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                 frame.zoom = z
             }
-            .onEnded { _ in start = nil }
     }
 
     private func done() {
@@ -780,7 +930,8 @@ struct SceneEditor: View {
     }
 
     private func save(forBoth: Bool) {
-        let (id, f) = (chat.id, framed)
+        guard !saving else { return }
+        let (id, f, useLive) = (chat.id, framed, live)
         saving = true
         Task {
             defer { saving = false }
@@ -789,7 +940,7 @@ struct SceneEditor: View {
             case .pack(let pack, let object):
                 ok = await AppModel.shared.run { try await $0.setChatScene(chat: id, pack: pack, object: object, frame: f, forBoth: forBoth) }
             case .picked(let still, let moving):
-                let chosen = live ? (moving ?? still) : still
+                let chosen = useLive ? (moving ?? still) : still
                 ok = await AppModel.shared.run { _ = try await $0.sceneFromPhoto(chat: id, image: chosen, frame: f, forBoth: forBoth) }
             }
             if ok {
@@ -876,8 +1027,10 @@ enum SceneMedia {
         }
         let (poster, size) = await poster(of: out)
         // The art plays from a copy of its own until it's set (then the core's copy plays).
-        let preview = FileManager.default.temporaryDirectory.appendingPathComponent("scene-preview-\(UUID().uuidString).mp4")
-        try? data.write(to: preview, options: [.completeFileProtection])
+        guard !Task.isCancelled, let poster, let preview = try? SceneMovie(preview: data) else {
+            if !quiet && !Task.isCancelled { toast("That video couldn't be prepared.") }
+            return nil
+        }
         return (SceneImage(bytes: data, width: UInt32(size.width), height: UInt32(size.height)), .video(preview, poster: poster, size: size))
     }
 
@@ -935,6 +1088,7 @@ enum SceneMedia {
             try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options)
             return url
         } catch {
+            try? FileManager.default.removeItem(at: url)
             return nil
         }
     }

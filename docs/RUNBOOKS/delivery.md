@@ -1,7 +1,16 @@
 # Delivery service degraded modes
 
-Metrics are on the private admin endpoint (`/metrics`, prefix `songbird_delivery_`). They are
-aggregate counters only; nothing in them or in the logs identifies a device (invariant 6).
+Use the private `/metrics` endpoint and the `songbird_delivery_` prefix.
+Correlate aggregate counters with readiness and the [WebSocket close
+code](../PROTOCOL.md#24-close-codes-and-reconnecting).
+
+| Observation | First check |
+| --- | --- |
+| 4101 | Open connections and accept rate against configured limits |
+| 4100 | Consumer lag and write timeouts |
+| 4104 or send refusal 6 | Mailbox availability and writer ownership |
+| 4000 or 4102 | Device authentication and handshake timing |
+| 4200 | Active deployment or drain |
 
 ## Cores and threads (thread-per-core)
 
@@ -243,12 +252,18 @@ because it rejects a development backend. Both use the release profile and retai
 up to four idle sealed connections per HTTP client.
 
 1. Run `python3 scripts/check-testflight-kt.py` offline. The build runs this too.
-   The manifest contains only the server name and the public log and VRF keys.
+   The transparency manifest contains the server name and the public log and VRF keys.
+   The separate `config/testflight/token-1.hex` is the public issuance key for
+   backup passes and plan tokens at `https://api.songbird.chat`. Verify its ID
+   and fingerprint independently against deployment records before release.
    Leave `SONGBIRD_KT_LOG_KEY` and `SONGBIRD_KT_VRF_KEY` unset. If provided,
    both must match. Never put private key material in build settings.
 2. Before distributing, confirm the API supports the limited unsigned reads in
    §4.9. Run `python3 scripts/check-testflight-kt.py --live` to compare its public
-   response to the reviewed pair. HTTP 401 means the unsigned read was denied.
+   responses for both the transparency pair and the current token key. An
+   unknown ID or key stops the check. Follow [key rotation](billing.md#rotating-the-token-keys)
+   for planned changes. Never accept a replacement automatically.
+   HTTP 401 means the unsigned read was denied.
    Hold the rollout until the matching API is in place. A mismatch requires
    independent verification of the deployed log and publisher configuration
    over a trusted channel. Never copy a replacement pair from the HTTP response.

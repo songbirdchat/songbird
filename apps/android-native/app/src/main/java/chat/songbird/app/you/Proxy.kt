@@ -65,6 +65,8 @@ fun ProxyPage(prefill: String = "") {
      * that way, the proxy goes back to what it was.
      */
     fun apply(address: String?) {
+        // The keyboard can submit even while the Connect button is disabled.
+        if (dev || busy) return
         if (AppModel.call != null) {
             toast("Finish the call first: changing the proxy reconnects Songbird.")
             return

@@ -8,15 +8,15 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Away
 import chat.songbird.app.core.CrashReports
 import chat.songbird.app.core.Push
+import chat.songbird.app.media.MediaCache
 import chat.songbird.app.you.Shield
-import java.io.File
 
 /** Starts the one core of the process with the process, with or without a screen. */
 class SongbirdApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReports.install(this)
-        sweepCache()
+        MediaCache.sweep(this)
         CallCenter.start(this)
         Shield.start()
         AppModel.start(this)
@@ -24,15 +24,5 @@ class SongbirdApplication : Application() {
         Push.register(this)
         BackgroundBackup.start()
         Away.start()
-    }
-
-    /**
-     * What the app left in its cache last time: files opened to share or preview, videos picked to
-     * send, voice notes recorded, an exported recovery key or account report. They are copies,
-     * decrypted for the moment they were needed; nothing there is in use at launch.
-     */
-    private fun sweepCache() {
-        val dir = File(cacheDir, "shared")
-        Thread { dir.deleteRecursively() }.start()
     }
 }

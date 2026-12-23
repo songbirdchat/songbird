@@ -51,7 +51,7 @@ struct PrivacyPage: View {
             Footnote("Your profile is end\u{2011}to\u{2011}end encrypted. These choices decide who gets the key to read it.")
 
             SBGroup {
-                ToggleRow("Read receipts", subtitle: "When it's off, you don't send or see read receipts, except in groups.", isOn: model.setting(\.readReceipts, true))
+                ToggleRow("Read receipts", subtitle: "Share and see read and played receipts in chats and groups, and Story views.", isOn: model.setting(\.readReceipts, true))
                 ToggleRow("Typing indicators", subtitle: "When it's off, people don't see when you're typing, and you don't see when they are.", isOn: model.setting(\.typingIndicators, true))
             }
             .padding(.top, 16)
@@ -68,7 +68,7 @@ struct PrivacyPage: View {
             SectionTitle("On this device")
             SBGroup {
                 SBRow("App lock", icon: .lock, end: .value(s?.appLock == true ? "On" : "Off")) { SettingsIndex.push(.appLock) }
-                ToggleRow("Block screenshots", subtitle: "iOS can't block screenshots. Songbird hides while your screen is recorded or shared.", icon: .eyeOff, isOn: model.setting(\.blockScreenshots, false))
+                ToggleRow("Hide during screen sharing", subtitle: "Hides Songbird while you record or share your screen. iOS still allows screenshots.", icon: .eyeOff, isOn: model.setting(\.blockScreenshots, false))
                 ToggleRow("Hide content in app switcher", subtitle: "Shows a blank screen when you switch apps.", icon: .layers, isOn: model.setting(\.hideInSwitcher, true))
                 ToggleRow("Link previews", subtitle: "Previews are made on your device. Nobody else learns which links you share.", icon: .link, isOn: model.setting(\.linkPreviews, true))
             }

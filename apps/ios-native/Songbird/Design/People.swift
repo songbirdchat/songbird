@@ -105,13 +105,16 @@ struct QRCode: View {
         .accessibilityLabel("QR code")
     }
 
+    // Reuse the renderer across view updates without caching the link or the image.
+    private static let renderer = CIContext(options: [.cacheIntermediates: false])
+
     static func image(_ data: Data) -> UIImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = data
         filter.correctionLevel = "M"
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-        guard let cg = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cg = renderer.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 }

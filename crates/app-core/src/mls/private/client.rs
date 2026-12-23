@@ -15,6 +15,7 @@ use rusqlite::{OptionalExtension as _, params};
 use songbird_proto::private_group::rpc;
 use std::collections::BTreeSet;
 type Id = [u8; 16];
+type PendingInvite = (Option<Vec<u8>>, u64);
 
 fn welcome(g: Id) -> String {
     format!("pg1-welcome-{}", hex(&g))
@@ -36,6 +37,23 @@ impl<N: Net> Messenger<N> {
         proof.extend(songbird_keys::sealed::access_key(&key));
         Ok(proof)
     }
+    // A group created before a contact accepted can have a saved Welcome
+    // without contact access. Only attach newly granted access to that form.
+    // The target, sealed invitation and server deduplication key stay the same.
+    fn saved_welcome(&self, a: Id, d: Id, wire: Vec<u8>) -> Result<Vec<u8>> {
+        let frame = rpc::Frame::parse(&wire).ok_or(Error::Malformed)?;
+        if frame.kind != rpc::WELCOME || frame.target != d {
+            return Err(Error::Verify);
+        }
+        if let [0, 0, sealed @ ..] = frame.payload {
+            let access = self.welcome_access(a)?;
+            if access.first() == Some(&1) {
+                return Ok(rpc::encode(rpc::WELCOME, d, &[&access, sealed]));
+            }
+        }
+        Ok(wire)
+    }
+
     pub(crate) fn private_directory(&self, g: Id) -> Result<Directory> {
         enroll::load(&self.store, g, |a, d| {
             if *d == self.local.device {
@@ -122,10 +140,36 @@ impl<N: Net> Messenger<N> {
             db(tx.commit())?;
         }
         let result = self.resume_private_group(g).await;
-        if matches!(result, Err(Error::Network)) {
+        if matches!(result, Err(Error::Server(429)))
+            && self.store.secret(&bootstrap::name(g))?.is_some()
+        {
+            // The very first CREATE was explicitly refused. Do not leave a
+            // hidden job that could publish a duplicate after a manual retry.
+            // A later resume after an ambiguous failure must still reconcile.
+            self.finish_invites(g, true)?;
+        } else if matches!(result, Err(Error::Server(404 | 429) | Error::Network))
+            && self.has_private_group(g)?
+            && self.private_invitations_pending(g)?
+        {
+            // CREATE succeeded and activated the local checkpoint. Return this
+            // group to the caller, with the outstanding invitations visible,
+            // rather than inviting a second CREATE with a new group id.
+            self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
+            return Ok(());
+        } else if matches!(result, Err(Error::Network)) {
             self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
         }
         result
+    }
+
+    /// Initial invitations still awaiting an acknowledgement on this device.
+    /// The welcome marker is written with activation and removed on completion.
+    pub fn private_invitations_pending(&self, g: Id) -> Result<bool> {
+        db(self.store.db_ref().query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)",
+            [format!("s.{}", welcome(g))],
+            |r| r.get(0),
+        ))
     }
 
     fn ensure_private_outbox(&self) -> Result<()> {
@@ -212,6 +256,18 @@ impl<N: Net> Messenger<N> {
             .optional())
     }
 
+    fn pending_invite(&self, g: Id, d: Id) -> Result<Option<PendingInvite>> {
+        db(self
+            .store
+            .db_ref()
+            .query_row(
+                "SELECT wire,expires FROM pg1_invites WHERE g=?1 AND device=?2",
+                params![g, d],
+                |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, u64>(1)?)),
+            )
+            .optional())
+    }
+
     pub async fn resume_private_group(&mut self, g: Id) -> Result<()> {
         self.ensure_private_outbox()?;
         let Some(deadline) = self.creation_deadline(g)? else {
@@ -252,24 +308,18 @@ impl<N: Net> Messenger<N> {
             return Ok(());
         };
         let active = Checkpoint::load(g, &self.store)?;
+        let mut refused = false;
         for (a, d) in dir.addresses().filter(|(_, d)| *d != self.local.device) {
-            let pending = db(self
-                .store
-                .db_ref()
-                .query_row(
-                    "SELECT wire,expires FROM pg1_invites WHERE g=?1 AND device=?2",
-                    params![g, d],
-                    |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, u64>(1)?)),
-                )
-                .optional())?;
+            let pending = self.pending_invite(g, d)?;
             let Some((saved, expires)) = pending else {
                 continue;
             };
             if expires <= now_ms() / 1000 || self.store.is_blocked(&a)? {
                 return Err(Error::Verify);
             }
+            let first_send = saved.is_none();
             let wire = if let Some(bytes) = saved {
-                bytes
+                self.saved_welcome(a, d, bytes)?
             } else {
                 let packet =
                     enroll::packet(&active, &self.store, &self.local, &dir, d, &raw, &title)?;
@@ -292,13 +342,34 @@ impl<N: Net> Messenger<N> {
                 self.sessions = sessions;
                 wire
             };
-            if Log(&self.net).request(wire).await?.is_some() {
+            // The API follows the account registry asynchronously. A new
+            // contact may not yet be listed when we deliver their Welcome.
+            // Reuse the identical saved request once. The server checks its
+            // current policy on every attempt, including permanent refusals.
+            let log = Log(&self.net);
+            let result = match log.request(wire.clone()).await {
+                Err(Error::Server(404)) if first_send => {
+                    self.net.wait_for_directory().await;
+                    log.request(wire).await
+                }
+                other => other,
+            };
+            // Refusal is specific to one recipient. Keep their saved wire
+            // for the normal outbox and continue with the other devices.
+            if matches!(result, Err(Error::Server(404))) {
+                refused = true;
+                continue;
+            }
+            if result?.is_some() {
                 return Err(Error::Verify);
             }
             db(self.store.db_ref().execute(
                 "DELETE FROM pg1_invites WHERE g=?1 AND device=?2",
                 params![g, d],
             ))?;
+        }
+        if refused {
+            return Err(Error::Server(404));
         }
         self.finish_invites(g, false)
     }

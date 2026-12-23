@@ -96,25 +96,32 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
         .unwrap();
     assert_eq!(ben.receives(a.id).await, first);
     ben.core.accept_request(a.id).await.unwrap();
-    ana.core.set_timer(b.id, 86_400).await.unwrap();
-    ben.event(30, |e| match e {
-        CoreEvent::Received(Received::TimerChanged { chat, secs, .. }) if *chat == a.id => {
-            Some(*secs)
-        }
-        _ => None,
-    })
-    .await;
-    ben.chats_until(|l| {
-        l.iter()
-            .find(|x| x.id == a.id && x.timer_secs == 86_400)
-            .map(|_| ())
-    })
-    .await;
-    assert!(matches!(
-        ana.core.set_timer(b.id, 5).await,
-        Err(CoreError::Invalid(_))
-    ));
-    ana.core.set_timer(b.id, 0).await.unwrap();
+    // Both native menus offer only these exact presets. Verify the
+    // receiving side sees each interval and the switch back to Off.
+    for expected in [86_400, 604_800, 2_419_200, 0] {
+        ana.core.set_timer(b.id, expected).await.unwrap();
+        let actual = ben
+            .event(30, |e| match e {
+                CoreEvent::Received(Received::TimerChanged { chat, secs, .. }) if *chat == a.id => {
+                    Some(*secs)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(actual, expected);
+        ben.chats_until(|l| {
+            l.iter()
+                .find(|x| x.id == a.id && x.timer_secs == expected)
+                .map(|_| ())
+        })
+        .await;
+    }
+    for unsupported in [5, 3_600, 28_800, 7_776_000] {
+        assert!(matches!(
+            ana.core.set_timer(b.id, unsupported).await,
+            Err(CoreError::Invalid(_))
+        ));
+    }
 
     let mine = ana.core.safety(b.id).await.unwrap();
     let theirs = ben.core.safety(a.id).await.unwrap();
@@ -248,7 +255,18 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
 
     // The change log says it in words.
     let log = ana.core.change_log(gid).await.unwrap();
-    assert_ne!(log, Vec::new());
+    assert!(
+        log.iter()
+            .any(|l| l.text == "You changed the group's settings")
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.text == "You updated the group invite link")
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.text == "You revoked the group invite link")
+    );
     assert!(log.iter().any(|l| l.text.contains("added")), "{log:?}");
 
     // Ben, an admin, leaves; Ana's device commits it as it arrives, dropping his role (the
@@ -339,4 +357,38 @@ async fn groups_contacts_and_the_rest_work_with_no_ui() {
             .await
             .unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_creation_limit_is_distinct_from_being_offline() {
+    let Some(stack) = servers().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut phone = Phone::start("creator", dir.path().join("creator"), &stack.endpoint).await;
+    let suffix = u32::from_le_bytes(random_key()[..4].try_into().unwrap());
+    phone.register(&format!("creator{suffix:x}")).await;
+    // The test deployment has its own budget. Channels and Spaces use the
+    // same creation route as groups, including the shared burst of four.
+    for i in 1..=4 {
+        phone
+            .core
+            .create_channel(format!("News {i}"))
+            .await
+            .unwrap();
+    }
+    for result in [
+        phone.core.create_channel("Extra".into()).await,
+        phone
+            .core
+            .create_community("Extra".into(), Vec::new())
+            .await,
+    ] {
+        assert_eq!(
+            result,
+            Err(CoreError::Refused(
+                "Too many groups, channels or Spaces created. Wait a few minutes and try again."
+                    .into()
+            ))
+        );
+    }
+    phone.stop().await;
 }

@@ -1,5 +1,4 @@
-//! Backups, restore, account recovery and the transfer to a new phone (PROTOCOL §11, §4.11;
-//!), carried over from the NSH app's `backend/backup.rs`.
+//! Backups, restore, account recovery and the transfer to a new phone (PROTOCOL §11, §4.11).
 //!
 //! The format, the stores and the runs are `songbird-backup-format` and
 //! `songbird-backup-storage`; this module chooses the store for the user's destination, gathers
@@ -103,9 +102,11 @@ impl BackupDestination {
     pub const fn unavailable_reason(self) -> Option<&'static str> {
         match self {
             Self::GoogleDrive | Self::OneDrive | Self::Dropbox => {
-                Some("Coming soon: Songbird needs its own sign-in with this service first.")
+                Some("Songbird can’t sign in to this service yet. Choose another backup location.")
             }
-            Self::ICloudDrive => Some("Coming soon, with the iPhone and Mac apps."),
+            Self::ICloudDrive => Some(
+                "Direct iCloud Drive backups aren’t available yet. Choose another backup location.",
+            ),
             _ => None,
         }
     }
@@ -313,6 +314,12 @@ fn explain(e: &RunError) -> CoreError {
         RunError::Store(StoreError::Full) => {
             "Your backup space is full. Plus has more room, and nothing already backed up is removed."
         }
+        RunError::Store(StoreError::PassVerification) => {
+            "Songbird couldn’t verify the backup service. Check for an app update before trying again."
+        }
+        RunError::Store(StoreError::PassRefused) => {
+            "Songbird couldn’t authorize this backup. Try again on your main phone."
+        }
         RunError::Store(StoreError::Unauthorized) => {
             "The backup place refused this device. Check the account details and try again."
         }
@@ -447,7 +454,14 @@ fn pass_error(e: &CoreError) -> StoreError {
         CoreError::Messenger(songbird_app_core::Error::Network) => {
             StoreError::Io(std::io::Error::other("network"))
         }
-        _ => StoreError::Unauthorized,
+        CoreError::Messenger(songbird_app_core::Error::Server(401 | 403)) => {
+            StoreError::PassRefused
+        }
+        CoreError::Messenger(songbird_app_core::Error::Server(status)) => {
+            StoreError::Unavailable { status: *status }
+        }
+        CoreError::Refused(_) => StoreError::PassVerification,
+        _ => StoreError::Unavailable { status: 0 },
     }
 }
 
@@ -603,8 +617,22 @@ pub(crate) struct Snapshot {
 /// Gathers the account's records (PROTOCOL §11.5's order up to the chats).
 async fn snapshot(shared: &Shared, session: &Session, media: bool) -> Result<Snapshot, CoreError> {
     // Edits not yet synced go first, so the backup and the account's records agree.
-    if let Err(e) = session.records.sync().await {
-        log::info!("the records didn't sync before a backup: {e}");
+    // A snapshot can be the first reader of another device's changes while
+    // delivery is parked. Once merged, the next sync won't report those keys.
+    // Apply them before reading the profile or exporting the account state.
+    match session.records.sync().await {
+        Ok(keys) if !keys.is_empty() => {
+            crate::services::apply_synced(
+                &session.actor,
+                &session.records,
+                &session.net,
+                &shared.views,
+                &keys,
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(e) => log::info!("the records didn't sync before a backup: {e}"),
     }
     let vault = shared.vault().ok_or(CoreError::NotReady)?;
     let account = shared.account_now().ok_or(CoreError::NoAccount)?;
@@ -619,6 +647,7 @@ async fn snapshot(shared: &Shared, session: &Session, media: bool) -> Result<Sna
     acct.storage_key = session
         .records
         .storage_key()
+        .await
         .map(|k| k.to_vec())
         .unwrap_or_default();
     acct.username = me.username.clone().unwrap_or_default();
@@ -1488,6 +1517,35 @@ async fn run_backup(shared: &Arc<Shared>, session: &Arc<Session>) -> Result<Back
     result
 }
 
+/// Only credentials the user can change warrant a sign-in prompt. Secondary
+/// failures carry their own text because the main copy succeeded.
+fn backup_problem(
+    destination: BackupDestination,
+    second: bool,
+    error: &RunError,
+) -> (BackupProblemKind, CoreError) {
+    let kind = match error {
+        RunError::Store(StoreError::Full) if !second => BackupProblemKind::StorageFull,
+        RunError::Store(StoreError::Unauthorized) if destination == BackupDestination::Server => {
+            return (
+                BackupProblemKind::Other,
+                explain(&RunError::Store(StoreError::PassRefused)),
+            );
+        }
+        RunError::Store(StoreError::Unauthorized)
+            if !second
+                && matches!(
+                    destination,
+                    BackupDestination::Nextcloud | BackupDestination::S3
+                ) =>
+        {
+            BackupProblemKind::SignedOut
+        }
+        _ => BackupProblemKind::Other,
+    };
+    (kind, explain(error))
+}
+
 /// One backup: to the main destination, or (`second`) to the second copy's, when there is one.
 async fn back_up(
     shared: &Arc<Shared>,
@@ -1553,16 +1611,12 @@ async fn back_up(
         }
         Err(e) => {
             log::info!("a backup failed: {e}");
-            let kind = match &e {
-                RunError::Store(StoreError::Full) => BackupProblemKind::StorageFull,
-                RunError::Store(StoreError::Unauthorized) => BackupProblemKind::SignedOut,
-                _ => BackupProblemKind::Other,
-            };
+            let (kind, message) = backup_problem(config.destination, second, &e);
             shared.views.backup.update(|s| {
                 s.problem_kind = kind;
                 true
             });
-            Err(explain(&e))
+            Err(message)
         }
     }
 }
@@ -2079,6 +2133,62 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_pass_failure_does_not_imply_sign_out() {
+        for error in [
+            refused("untrusted key"),
+            songbird_app_core::Error::Server(503).into(),
+            songbird_app_core::Error::Server(403).into(),
+        ] {
+            assert!(!matches!(pass_error(&error), StoreError::Unauthorized));
+        }
+    }
+
+    #[test]
+    fn only_a_primary_external_store_can_request_a_sign_in() {
+        let denied = RunError::Store(StoreError::Unauthorized);
+        let (kind, message) = backup_problem(BackupDestination::Server, false, &denied);
+        assert_eq!(kind, BackupProblemKind::Other);
+        assert!(message.to_string().contains("main phone"));
+        for destination in [BackupDestination::Nextcloud, BackupDestination::S3] {
+            assert_eq!(
+                backup_problem(destination, false, &denied).0,
+                BackupProblemKind::SignedOut
+            );
+        }
+        assert_eq!(
+            backup_problem(
+                BackupDestination::Server,
+                true,
+                &RunError::Store(StoreError::Full)
+            )
+            .0,
+            BackupProblemKind::Other
+        );
+    }
+
+    #[test]
+    fn backup_picker_explains_every_unavailable_destination() {
+        use BackupDestination::{
+            Dropbox, Folder, GoogleDrive, ICloudDrive, Nextcloud, OneDrive, S3, Server,
+        };
+        for dest in [
+            Server,
+            Folder,
+            Nextcloud,
+            S3,
+            ICloudDrive,
+            GoogleDrive,
+            OneDrive,
+            Dropbox,
+        ] {
+            assert_eq!(dest.available(), dest.unavailable_reason().is_none());
+            if let Some(reason) = dest.unavailable_reason() {
+                assert!(reason.contains("Choose another backup location"));
+            }
+        }
+    }
 
     #[test]
     fn only_https_or_this_computer_is_reached_for_a_backup() {

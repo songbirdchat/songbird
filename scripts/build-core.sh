@@ -29,6 +29,16 @@ if [ -n "${SONGBIRD_DEV_BACKEND:-}" ]; then
   endpoint="$(cd "$root" && cd "$SONGBIRD_DEV_BACKEND" && pwd)/endpoint.json"
   [ -f "$endpoint" ] || { echo "no $endpoint: run scripts/dev-app-backend.sh --lan first" >&2; exit 1; }
   export SONGBIRD_DEV_ENDPOINT="$(cat "$endpoint")"
+  # dev-app-backend.sh records the public key alongside the endpoint. The
+  # session only uses it for the compiled private host and development CA.
+  pin="$(dirname "$endpoint")/token-public.hex"
+  if [ -f "$pin" ]; then
+    public=$(cat "$pin")
+    [[ "$public" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid development backup key" >&2; exit 1; }
+    export SONGBIRD_DEV_TOKEN_KEY="$public"
+  elif [ -z "${SONGBIRD_DEV_TOKEN_KEY:-}" ]; then
+    echo "No development backup key. Restart scripts/dev-app-backend.sh --lan before testing backups." >&2
+  fi
   features=(--features dev-tls)
   echo "development build for $(sed 's/.*"api":"\([^"]*\)".*/\1/' "$endpoint")" >&2
 fi

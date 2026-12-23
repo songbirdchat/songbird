@@ -144,9 +144,14 @@ impl Phone {
 
     /// Registers with `username`, then waits for its keys and its connection.
     pub async fn register(&mut self, username: &str) -> Account {
+        self.register_invited(username, None).await
+    }
+
+    /// The local development backend can require a single-use invite.
+    pub async fn register_invited(&mut self, username: &str, invite: Option<String>) -> Account {
         let account = self
             .core
-            .register_with_username(None, username.into())
+            .register_with_username(invite, username.into())
             .await
             .unwrap();
         self.event(30, |e| (*e == CoreEvent::Published).then_some(()))

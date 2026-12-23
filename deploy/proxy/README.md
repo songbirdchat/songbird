@@ -61,6 +61,25 @@ cosign verify ghcr.io/songbirdchat/songbird-proxy:$SONGBIRD_PROXY_VERSION \
 - The proxy has no metrics or admin port by design. Check it is up with
   `openssl s_client -connect proxy.example.org:443 -servername proxy.example.org </dev/null`.
 
+## More than one replica
+
+Each proxy node keeps its own connection limits and upstream rotation.
+Place multiple proxy instances behind a TCP load balancer that passes the
+outer TLS connection through unchanged. Drain a node before replacing it.
+An established tunnel cannot move between nodes. Clients must reconnect.
+
+If Songbird publishes multiple addresses for one service, repeat the existing
+`[[upstream]]` block with that service's exact `sni` and each distinct approved
+`address`. The relay accepts up to 64 entries in total. Single entries continue
+to work. All replicas must serve the certificate for the original service name.
+
+New connections rotate through matching addresses. A failed TCP connection
+can try another address for that name within one shared `connect_timeout_secs`
+budget. Once a connection succeeds the relay never resends its bytes to another
+node. A node accepting connections but failing TLS or application checks must
+be removed from the published pool. If all matches fail the tunnel closes.
+The separate content relay still rejects any upstream list.
+
 ## Songbird's content relay (link previews)
 
 The same binary in `content` mode is the relay the apps fetch link previews through (

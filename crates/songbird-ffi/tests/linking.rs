@@ -431,7 +431,11 @@ async fn the_phone_links_a_desktop_that_never_registers() {
     );
     ben.core.reconnect().unwrap();
     ben.core.set_app_focused(true);
-    timeout(Duration::from_secs(60), async {
+    // Distinguish a missing reconnect from a stalled membership change.
+    // Keep diagnostics free of account, group, device and key material.
+    let mut both_connected = false;
+    let mut polls = 0u32;
+    let rotation = timeout(Duration::from_secs(60), async {
         while ana
             .core
             .group_info(shared_group)
@@ -439,11 +443,28 @@ async fn the_phone_links_a_desktop_that_never_registers() {
             .unwrap()
             .removal_pending
         {
+            polls += 1;
+            both_connected |= ana.core.link().get() == Link::Connected
+                && ben.core.link().get() == Link::Connected;
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
     })
-    .await
-    .expect("the owner rotates the group for the lost laptop");
+    .await;
+    if rotation.is_err() {
+        // Only query the owner after the original deadline. The query
+        // itself must not hold up the failure if its actor is stalled.
+        let owner_pending = timeout(Duration::from_secs(2), ben.core.group_info(shared_group))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|info| info.removal_pending);
+        panic!(
+            "lost laptop rotation timed out: polls={polls} both_connected={both_connected} \
+             primary_connected={} owner_connected={} owner_pending={owner_pending:?}",
+            ana.core.link().get() == Link::Connected,
+            ben.core.link().get() == Link::Connected,
+        );
+    }
     let id = ana
         .core
         .send_text(shared_group, "remaining devices".into(), None)

@@ -727,6 +727,51 @@ mod tests {
         assert_eq!(GroupCall::decode(&bad), None);
     }
 
+    #[tokio::test]
+    async fn two_replicas_share_room_claims_and_webhook_marks() {
+        let Ok(url) = std::env::var("SONGBIRD_TEST_VALKEY") else {
+            assert!(std::env::var_os("SONGBIRD_REQUIRE_VALKEY").is_none());
+            return;
+        };
+        let open = || ValkeyConn::connect(redis::Client::open(url.as_str()).unwrap());
+        let (hot_a, hot_b) = tokio::join!(open(), open());
+        let (hot_a, hot_b) = (hot_a.unwrap(), hot_b.unwrap());
+        let keys_a = CallKeys::new(&[7; 32]);
+        let keys_b = CallKeys::new(&[7; 32]);
+        let a = Records::new(&keys_a, &hot_a, 60);
+        let b = Records::new(&keys_b, &hot_b, 60);
+
+        let group = RoomId::random().unwrap();
+        let group = group.as_bytes();
+        let candidate = || GroupCall {
+            room: RoomId::random().unwrap(),
+            media: Media::Audio,
+            created_ms: 10,
+        };
+        let (first, second) = (candidate(), candidate());
+        let (left, right) =
+            tokio::join!(a.claim_group(group, &first), b.claim_group(group, &second));
+        let winner = left.unwrap();
+        assert_eq!(winner, right.unwrap());
+        assert!(winner == first || winner == second);
+
+        let tag = keys_a.group_tag(group);
+        b.release_group_tag(&tag, &winner.room).await.unwrap();
+        let next = candidate();
+        assert_eq!(a.claim_group(group, &next).await.unwrap(), next);
+        // A delayed finish on another replica must not clear the new call.
+        b.release_group_tag(&tag, &winner.room).await.unwrap();
+        assert_eq!(b.group(group).await.unwrap(), Some(next));
+        a.release_group_tag(&tag, &next.room).await.unwrap();
+
+        let event = RoomId::random().unwrap().name();
+        let (left, right) = tokio::join!(a.first_sighting(&event), b.first_sighting(&event));
+        assert_ne!(left.unwrap(), right.unwrap());
+        a.unsee(&event).await.unwrap();
+        assert!(b.first_sighting(&event).await.unwrap());
+        b.unsee(&event).await.unwrap();
+    }
+
     #[test]
     fn debug_names_no_account() {
         let c = Call {

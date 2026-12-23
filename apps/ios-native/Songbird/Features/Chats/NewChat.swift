@@ -264,6 +264,7 @@ struct NewGroupDetails: View {
     @State private var approve = true
     @State private var creating = false
     @State private var made: (id: Data, link: String?)?
+    @State private var invitationsPending = false
     /// The group's photo, made small (640 px a side) as it's picked.
     @State private var photo: UIImage?
     @State private var photoItem: PhotosPickerItem?
@@ -277,7 +278,7 @@ struct NewGroupDetails: View {
     var body: some View {
         Group {
             if let made {
-                GroupLinkShare(title: name.trimmingCharacters(in: .whitespaces), link: made.link, approval: approve) {
+                GroupLinkShare(title: name.trimmingCharacters(in: .whitespaces), link: made.link, approval: approve, invitationsPending: invitationsPending) {
                     open(made.id)
                 }
             } else {
@@ -388,12 +389,15 @@ struct NewGroupDetails: View {
             if let jpeg, await model.run({ try await $0.setGroupPhoto(group: id, image: jpeg) }) {
                 GroupPhotos.shared.set(picked, for: id)
             }
-            _ = await model.run { core in
-                var rules = try await core.groupInfo(group: id).rules
-                guard rules.adminsAdd != !add || rules.approval != appr else { return }
-                rules.adminsAdd = !add
-                rules.approval = appr
-                try await core.setGroupRules(group: id, rules: rules)
+            if let details = await model.ask({ try await $0.groupInfo(group: id) }) {
+                invitationsPending = details.invitationsPending
+                _ = await model.run { core in
+                    var rules = details.rules
+                    guard rules.adminsAdd != !add || rules.approval != appr else { return }
+                    rules.adminsAdd = !add
+                    rules.approval = appr
+                    try await core.setGroupRules(group: id, rules: rules)
+                }
             }
             if secs > 0 { _ = await model.run { try await $0.setTimer(chat: id, secs: secs) } }
             if let space { _ = await model.run { try await $0.communityAddGroup(community: space, group: id) } }
@@ -416,6 +420,7 @@ struct GroupLinkShare: View {
     let title: String
     let link: String?
     let approval: Bool
+    let invitationsPending: Bool
     let open: () -> Void
     @Environment(\.sb) private var sb
 
@@ -425,6 +430,10 @@ struct GroupLinkShare: View {
     var body: some View {
         SBPage {
             VStack(spacing: 16) {
+                if invitationsPending {
+                    Text("Group created. Some invitations are pending. Check Group info for updates.")
+                        .sbFont(.body, .medium).foregroundStyle(sb.fg).multilineTextAlignment(.center)
+                }
                 if let link {
                     Text(approval
                         ? "Anyone with this link can ask to join “\(title)”. You approve who gets in. It works for 7 days."
@@ -550,7 +559,8 @@ struct GroupComposer: View {
             Nav.shared.sheet = nil
             dismiss()
             if kind == .community {
-                toast("\"\(t)\" is ready")
+                let pending = try? await AppModel.shared.core?.groupInfo(group: id).invitationsPending
+                toast(pending == true ? "Space created. Some invitations are pending." : "\"\(t)\" is ready")
                 Nav.shared.push(.community(id), on: .spaces)
             } else {
                 Nav.shared.open(chat: id)

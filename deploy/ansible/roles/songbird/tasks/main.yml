@@ -1,15 +1,43 @@
 ---
 # Runs the Songbird services this host's roles call for, at songbird_version, and waits until each
 # reports ready. Used by site.yml (first install) and rollout.yml (upgrades, rollback).
+- name: Validate service topology before changing this host
+  ansible.builtin.import_tasks: topology.yml
+
+- name: Validate call routing on limited rollouts too
+  ansible.builtin.import_role:
+    name: calls
+    tasks_from: routing
+  when: "'calls' in group_names"
+
 - name: Services on this host
   ansible.builtin.set_fact:
+    songbird_reload: []
     songbird_services: "{{ group_names | map('extract', songbird_services_by_role) | select('defined') | flatten | unique }}"
+
+- name: Persistent local partition key stores for the delivery replica
+  ansible.builtin.file:
+    path: /var/lib/songbird/mailbox-keys
+    state: directory
+    owner: "{{ tls_owner_uid.delivery }}"
+    group: "{{ tls_owner_uid.delivery }}"
+    mode: "0700"
+  when: "'delivery' in songbird_services"
+
+- name: Install per-service secrets
+  ansible.builtin.include_tasks: credentials.yml
+  loop: "{{ songbird_services | intersect(songbird_secret_files.keys() | list) }}"
+  loop_control:
+    loop_var: service
 
 - name: Service configuration (no secrets; those are referenced, see crates/types/src/secret.rs)
   ansible.builtin.template:
     src: service.toml.j2
     dest: "/etc/songbird/{{ item }}.toml"
     mode: "0644"
+  register: service_configs
+  vars:
+    songbird_calls_template: "{{ playbook_dir }}/roles/calls/templates/service.toml.j2"
   loop: "{{ songbird_services | reject('equalto', 'push') | list }}"
 
 # The push service: its own configuration and the only push credentials.
@@ -30,6 +58,11 @@
     name: "songbird-{{ item }}"
     image: "{{ songbird_registry }}/songbird-{{ item }}:{{ songbird_version }}"
     pull: missing
+    # A bind-mounted file retains its old inode after Ansible replaces it.
+    recreate: >-
+      {{ item in songbird_reload
+         or item in (service_configs.results | selectattr('changed') | map(attribute='item') | list)
+         or (item == 'push' and (push_config is changed or push_files_installed is changed)) }}
     network_mode: host
     restart_policy: unless-stopped
     command: [--config, /etc/songbird/config.toml]
@@ -44,7 +77,9 @@
     volumes: >-
       {{ ['/etc/songbird/' ~ item ~ '.toml:/etc/songbird/config.toml:ro',
           songbird_pki_dir ~ '/' ~ item ~ ':/etc/songbird/tls:ro']
-         + (['/etc/songbird/secrets/push:/run/songbird/secrets:ro'] if item == 'push' else []) }}
+         + (['/etc/songbird/secrets/push:/run/songbird/secrets:ro'] if item == 'push' else [])
+         + (['/etc/songbird/secrets/' ~ item ~ ':/run/songbird/secrets:ro'] if item != 'push' else [])
+         + (['/var/lib/songbird/mailbox-keys:/var/lib/songbird/mailbox-keys:rw'] if item == 'delivery' else []) }}
     labels:
       songbird.version: "{{ songbird_version }}"
   loop: "{{ songbird_services }}"

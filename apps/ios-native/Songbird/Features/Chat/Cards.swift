@@ -181,10 +181,12 @@ struct PollCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var confirmClose = false
 
+    private var leftGroup: Bool { AppModel.shared.chat(m.chat)?.leftGroup == true }
     private var quiz: Bool { correctOption != nil }
     private var reveal: Bool { closed || !mineVotes.isEmpty }
     private var status: String {
         if closed { return "Final results" }
+        if leftGroup { return "Read-only" }
         if let key = correctOption, reveal { return mineVotes.contains(key) ? "Correct!" : "Try again" }
         return multiple ? "Choose one or more" : "Choose one"
     }
@@ -207,7 +209,7 @@ struct PollCard: View {
                 Text(total == 0 ? "No votes yet" : "\(total) \(total == 1 ? "vote" : "votes")")
                     .sbFont(.caption).foregroundStyle(ink.opacity(0.75))
                 Spacer(minLength: 4)
-                if m.mine && !closed {
+                if m.mine && !closed && !leftGroup {
                     Button(quiz ? "Close quiz" : "Close poll") { confirmClose = true }
                         .sbFont(.small, .semibold).foregroundStyle(ink)
                         .confirmationDialog("End voting?", isPresented: $confirmClose, titleVisibility: .visible) {
@@ -268,7 +270,7 @@ struct PollCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(closed)
+        .disabled(closed || leftGroup)
         .accessibilityLabel(option.text + (reveal ? ", \(option.votes) votes" : "") + (mine ? ", your vote" : "") + (correct ? ", correct answer" : (wrong ? ", incorrect" : "")))
     }
 
@@ -314,10 +316,12 @@ struct EventCard: View {
             }
             if !description.isEmpty { Text(description).sbFont(.small).foregroundStyle(ink.opacity(0.8)) }
             Text("\(going) going · \(maybe) maybe · \(declined) not going").sbFont(.caption).foregroundStyle(ink.opacity(0.7))
-            HStack(spacing: 6) {
-                rsvp(.going, "Going")
-                rsvp(.maybe, "Maybe")
-                rsvp(.declined, "Not going")
+            if AppModel.shared.chat(m.chat)?.leftGroup != true {
+                HStack(spacing: 6) {
+                    rsvp(.going, "Going")
+                    rsvp(.maybe, "Maybe")
+                    rsvp(.declined, "Not going")
+                }
             }
         }
         .frame(minWidth: 230)
@@ -446,62 +450,106 @@ struct ViewOnceCard: View {
     let photo: Bool
     let opened: Bool
     let ink: Color
-    @State private var showing: UIImage?
-    @State private var playing: URL?
+    private var state: ViewOnceState { ViewOnceState(mine: m.mine, opened: opened) }
+    private var kind: String { photo ? "View once photo" : "View once video" }
+    private var title: String {
+        switch state {
+        case .available: kind
+        case .sent: "Sent"
+        case .opened: "Opened"
+        }
+    }
+
+    @State private var item: ViewOnceItem<UIImage>?
+    @State private var opening: Task<Void, Never>?
+    @Environment(\.scenePhase) private var phase
+
+    private var label: some View {
+        HStack(spacing: 8) {
+            ZStack {
+                Circle().strokeBorder(ink.opacity(0.7), lineWidth: 1.5)
+                Text("1").font(.caption2.weight(.bold)).foregroundStyle(ink)
+            }
+            .frame(width: 22, height: 22)
+            Text(title).sbFont(.small, .medium).foregroundStyle(ink)
+        }
+    }
 
     var body: some View {
-        Button { Task { await open() } } label: {
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle().strokeBorder(ink.opacity(0.7), lineWidth: 1.5)
-                    Text("1").font(.caption2.weight(.bold)).foregroundStyle(ink)
-                }
-                .frame(width: 22, height: 22)
-                Text(opened ? "Opened" : (m.mine ? "Sent" : (photo ? "View once photo" : "View once video")))
-                    .sbFont(.small, .medium).foregroundStyle(ink.opacity(opened ? 0.6 : 1))
+        // Keep the presentation host alive when consumption changes the label.
+        ZStack {
+            if state == .available {
+                Button {
+                    guard opening == nil, state == .available else { return }
+                    opening = Task {
+                        defer { opening = nil }
+                        await open()
+                    }
+                } label: { label }
+                .buttonStyle(.plain)
+                .disabled(opening != nil)
+                .accessibilityLabel("\(kind), tap to view")
+            } else {
+                label.accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(kind) \(title.lowercased())")
             }
         }
-        .buttonStyle(.plain)
-        .disabled(opened || m.mine)
-        .accessibilityLabel(opened ? (photo ? "View once photo opened" : "View once video opened") : (photo ? "View once photo, tap to view" : "View once video, tap to view"))
-        .fullScreenCover(item: Binding(get: { showing.map { IdentifiedImage(image: $0) } }, set: { showing = $0?.image })) { shown in
-            ViewOnceViewer(image: shown.image)
+        .onDisappear { opening?.cancel() }
+        .onChange(of: phase) { _, phase in
+            if phase != .active { opening?.cancel(); item = nil }
         }
-        .fullScreenCover(item: Binding(get: { playing.map { IdentifiedURL(url: $0) } }, set: { playing = $0?.url })) { item in
-            VideoPlayer(player: AVPlayer(url: item.url)).ignoresSafeArea()
-                .onDisappear { try? FileManager.default.removeItem(at: item.url) }
+        .fullScreenCover(item: $item) { media in
+            ViewOnceViewer(item: media)
         }
     }
 
     private func open() async {
+        guard let core = AppModel.shared.core else { toast("Songbird is still starting."); return }
         let ref = FileRef(m)
-        if photo {
-            guard let image = await MediaCache.shared.image(ref) else { return }
-            showing = image
+        let media: ViewOnceItem<UIImage>.Media
+        if photo, let data = await MediaCache.shared.bytes(ref),
+           let image = await Task.detached(operation: { UIImage(data: data)?.preparingForDisplay() }).value {
+            media = .photo(image)
+        } else if !photo, let file = await MediaCache.shared.temporaryFile(ref, name: "once-\(UUID().uuidString).mp4") {
+            media = .video(file)
         } else {
-            playing = await MediaCache.shared.temporaryFile(ref, name: "once.mp4")
+            if !Task.isCancelled { toast("Can't load this media. Try again.") }
+            return
         }
-        try? await AppModel.shared.core?.consumeViewOnce(author: m.author, id: m.id)
+        item = await ViewOnceItem.open(media, active: {
+            AppModel.shared.core === core && UIApplication.shared.applicationState == .active
+        }) {
+            try await core.consumeViewOnce(author: ref.author, id: ref.id)
+        }
+        if item == nil, !Task.isCancelled { toast("Can't open this view-once message.") }
     }
 }
 
 struct IdentifiedImage: Identifiable { let image: UIImage; var id: ObjectIdentifier { ObjectIdentifier(image) } }
 struct IdentifiedURL: Identifiable { let url: URL; var id: URL { url } }
 
-/// A view-once photo: shown once, screenshots discouraged by covering it while recording.
-struct ViewOnceViewer: View {
-    let image: UIImage
+private struct ViewOnceViewer: View {
+    let item: ViewOnceItem<UIImage>
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            Image(uiImage: image).resizable().scaledToFit()
+            if phase == .active {
+                switch item.media {
+                case .photo(let image):
+                    Image(uiImage: image).resizable().scaledToFit()
+                case .video(let file):
+                    VideoPlayer(player: AVPlayer(url: file)).ignoresSafeArea()
+                }
+            }
         }
         .overlay(alignment: .topLeading) {
             Button { dismiss() } label: { Glyph(.close, size: 22).foregroundStyle(.white).padding(16) }
                 .accessibilityLabel("Close")
         }
+        .privacySensitive()
     }
 }
 
@@ -525,6 +573,7 @@ struct MediaViewer: View {
     private let browse: Bool
     @State private var shareURL: URL?
     @State private var forwarding: MessageEntry?
+    @State private var revision: MediaRevision?
     @State private var deleting: ViewerItem?
     /// A photo being made into a sticker, with its chat.
     @State private var making: MakerSeed?
@@ -552,7 +601,7 @@ struct MediaViewer: View {
             TabView(selection: $index) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     Group {
-                        if item.video { VideoPage(ref: item.ref) } else { ZoomableImage(ref: item.ref) }
+                        if item.video { VideoPage(ref: item.ref) } else { ZoomableImage(ref: item.ref, active: index == i) }
                     }
                     .tag(i)
                 }
@@ -570,6 +619,11 @@ struct MediaViewer: View {
         }
         .sheet(item: Binding(get: { forwarding.map { IdentifiedMessage(m: $0) } }, set: { forwarding = $0?.m })) { item in
             ForwardPicker(messages: [item.m]) { forwarding = nil }
+        }
+        .sheet(item: $revision) { request in
+            MediaRevisionSheet(request: request) { updated in
+                if let i = items.firstIndex(where: { $0.ref == FileRef(updated) }) { items[i].m = updated }
+            }
         }
         .fullScreenCover(item: $making) { seed in
             StickerMaker(target: MakerTarget(chat: seed.chat, draft: nil), start: .picture(seed.data)) { _ in making = nil }
@@ -597,9 +651,15 @@ struct MediaViewer: View {
             .foregroundStyle(.white)
             .accessibilityElement(children: .combine)
             Spacer()
+            if let m = current?.m, m.mayRevise(.caption) || m.mayRevise(.copy) {
+                Menu {
+                    MediaEditActions(m: m) { revision = MediaRevision(message: m, mode: $0) }
+                } label: { Glyph(.edit, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
+                .accessibilityLabel("Edit media")
+            }
             if let item = current {
                 Button {
-                    Task { shareURL = await MediaCache.shared.temporaryFile(item.ref, name: item.video ? "video.mp4" : "photo.jpg") }
+                    Task { shareURL = await MediaCache.shared.temporaryFile(item.ref, name: item.video ? "video.mp4" : item.ref.gif ? "animation.gif" : "photo.jpg") }
                 } label: { Glyph(.share, size: 22).foregroundStyle(.white).frame(width: 44, height: 44) }
                     .accessibilityLabel("Share")
                     .disabled(Self.saveBlocked(item.m) != nil)
@@ -713,14 +773,25 @@ struct MakerSeed: Identifiable {
 
 private struct ZoomableImage: View {
     let ref: FileRef
+    let active: Bool
+    @State private var gifData: Data?
+    @State private var failed = false
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
 
     var body: some View {
         Group {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFit()
+            if failed {
+                Text("Couldn’t open this image").foregroundStyle(.white)
+            } else if image != nil || gifData != nil {
+                Group {
+                    if let gifData {
+                        GifPlayer(data: gifData, active: active, controls: true)
+                    } else if let image {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                }
                     .scaleEffect(scale * pinch)
                     .gesture(MagnifyGesture().updating($pinch) { v, s, _ in s = v.magnification }.onEnded { v in scale = min(4, max(1, scale * v.magnification)) })
                     .onTapGesture(count: 2) { withAnimation { scale = scale > 1 ? 1 : 2.5 } }
@@ -729,7 +800,12 @@ private struct ZoomableImage: View {
                 ProgressView().tint(.white)
             }
         }
-        .task { image = await MediaCache.shared.image(ref) }
+        .task(id: ref) {
+            guard !ref.removed else { failed = true; return }
+            if ref.gif { gifData = await MediaCache.shared.bytes(ref) }
+            else { image = await MediaCache.shared.image(ref) }
+            failed = image == nil && gifData == nil
+        }
     }
 }
 

@@ -1,0 +1,45 @@
+---
+- name: Require one shared data host and a complete service inventory
+  ansible.builtin.assert:
+    that:
+      - groups.get('data', []) | length == 1
+      - groups.get('worker', []) | length > 0
+      - groups.get('edge', []) | length > 0
+      - groups.get('calls', []) | length > 0
+    fail_msg: Require one shared data host and at least one edge, worker and calls host.
+    quiet: true
+
+- name: Resolve the single key transparency publisher
+  ansible.builtin.set_fact:
+    songbird_publisher: "{{ songbird_kt_publisher | default(groups['worker'] | first) }}"
+
+- name: Require an explicit, consistent publisher when scaling workers
+  ansible.builtin.assert:
+    that:
+      - songbird_publisher in groups['worker']
+      - groups['worker'] | length == 1 or hostvars[item].songbird_kt_publisher is defined
+      - hostvars[item].songbird_kt_publisher | default(item) == songbird_publisher
+    quiet: true
+    fail_msg: Set songbird_kt_publisher to the same worker on every host.
+  loop: "{{ groups['worker'] }}"
+
+- name: Ensure distinct inventory hosts have unique private addresses and certificate identities
+  ansible.builtin.assert:
+    that:
+      - songbird_nodes | map('extract', hostvars, 'private_ip') | unique | length == songbird_nodes | length
+      - songbird_nodes | map('extract', hostvars, 'fqdn') | unique | length == songbird_nodes | length
+    fail_msg: Duplicate private address or certificate identity in inventory.
+    quiet: true
+  vars:
+    songbird_nodes: "{{ groups['data'] | union(groups['edge']) | union(groups['worker']) | union(groups['calls']) }}"
+
+- name: Validate public recipients and required deployment secrets before changing any host
+  ansible.builtin.assert:
+    that:
+      - secrets[item] | default('', true) | trim not in ['', 'CHANGE_ME']
+    fail_msg: "Missing or placeholder credential {{ item }}. Complete the environment's SOPS file."
+    quiet: true
+  loop: >-
+    {{ (songbird_secret_files.values() | list | flatten
+        + ['push_public_key', 'moderation_public_key', 'support_public_key',
+           'livekit_api_key', 'iggy_user', 'backup_s3_bucket']) | unique }}

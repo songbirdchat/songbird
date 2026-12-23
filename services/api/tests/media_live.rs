@@ -814,6 +814,16 @@ async fn mock_giphy() -> MockGiphy {
                         let mut r = hyper::Response::new(http_body_util::Full::new(Bytes::new()));
                         if fail.load(std::sync::atomic::Ordering::Relaxed) {
                             *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+                        } else if uri.contains("&q=malformed") {
+                            *r.body_mut() = http_body_util::Full::new(Bytes::from_static(b"{"));
+                        } else if uri.contains("&q=fullpage&") {
+                            let gif = serde_json::json!({
+                                "id": "test",
+                                "images": {"fixed_width": {"url": format!("http://{addr}/media/a.gif")}}
+                            });
+                            let body = serde_json::json!({"data": vec![gif; 24]});
+                            *r.body_mut() =
+                                http_body_util::Full::new(Bytes::from(body.to_string()));
                         } else if path.starts_with("/v1/gifs/") {
                             let a = format!("http://{addr}/media/a.gif");
                             let body = format!(
@@ -849,6 +859,52 @@ async fn mock_giphy() -> MockGiphy {
         }
     });
     MockGiphy { addr, seen, fail }
+}
+
+#[tokio::test]
+async fn gif_paging_ends_before_an_invalid_offset_and_bad_json_opens_the_circuit() {
+    let giphy = mock_giphy().await;
+    let Some(s) = stack_full(
+        MediaBudgets::default(),
+        MediaDownloads::default(),
+        PART,
+        Some(GifSettings {
+            base_url: format!("http://{}", giphy.addr),
+            cdn_hosts: vec![giphy.addr.to_string()],
+            ..GifSettings::default()
+        }),
+    )
+    .await
+    else {
+        return;
+    };
+    let c = device(&s).await;
+    let mut pages = Vec::new();
+    for offset in [0, 4975, 4976, 4999] {
+        let body = format!(r#"{{"q":"fullpage","offset":{offset}}}"#);
+        let (st, b) = c
+            .send("POST", "/v1/gifs/search", Some(body.as_bytes()))
+            .await
+            .unwrap();
+        assert_eq!(st, 200);
+        let page: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        pages.push(page["next"].clone());
+    }
+    let before = giphy.seen.lock().unwrap().len();
+    for i in 0..8 {
+        let body = format!(r#"{{"q":"malformed{i}","offset":0}}"#);
+        let (st, _) = c
+            .send("POST", "/v1/gifs/search", Some(body.as_bytes()))
+            .await
+            .unwrap();
+        assert_eq!(st, 503);
+    }
+    let requests = giphy.seen.lock().unwrap().len() - before;
+    assert_eq!(
+        (serde_json::Value::Array(pages), requests),
+        (serde_json::json!([24, 4999, null, null]), 5)
+    );
+    let _ = s.stop.send(true);
 }
 
 /// The GIF proxy: the provider gets the query and nothing of the app;

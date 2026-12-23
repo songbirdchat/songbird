@@ -41,9 +41,9 @@ impl Validate for ApiConfig {
                 "is required in staging and production",
             );
             v.check(
-                api.s3.tls_ca.is_some(),
-                "api.s3.tls_ca",
-                "is required in staging and production",
+                api.s3.has_mtls(),
+                "api.s3.tls_cert",
+                "mutual TLS requires tls_ca, tls_domain, tls_cert and tls_key in staging and production",
             );
             v.check(
                 api.surrealdb.tls_ca.is_some(),
@@ -188,8 +188,7 @@ pub struct ApiSettings {
     /// 503.
     #[serde(default)]
     pub calls: Option<songbird_calls::CallSettings>,
-    /// `[api.plans]`: every level's limits and flags. Absent: the owner's
-    /// catalogue.
+    /// `[api.plans]`: every level's limits and flags. Defaults to the built-in catalogue.
     #[serde(default)]
     pub plans: songbird_entitlements::Catalog,
     /// How often the entitlements version is polled (the snapshot reloads on a change).
@@ -894,41 +893,7 @@ impl Validate for JobsSettings {
     }
 }
 
-/// `[api.s3]`: `api`'s own least-privilege `RustFS` credential.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct S3Settings {
-    /// `host:port` (the mutual-TLS tunnel in deployments).
-    pub addr: String,
-    /// TLS server name (with `tls_ca`).
-    #[serde(default)]
-    pub tls_domain: Option<String>,
-    /// PEM root of the internal CA; TLS is on when set.
-    #[serde(default)]
-    pub tls_ca: Option<PathBuf>,
-    /// Bucket of attachments.
-    pub bucket: String,
-    /// Access key ID.
-    pub access_key: SecretRef,
-    /// Secret access key.
-    pub secret_key: SecretRef,
-}
-
-impl Validate for S3Settings {
-    fn validate(&self, v: &mut Validator) {
-        v.check(self.addr.contains(':'), "addr", "must be host:port");
-        v.check(
-            self.tls_ca.is_none() || self.tls_domain.is_some(),
-            "tls_domain",
-            "is required with tls_ca",
-        );
-        v.check(
-            (3..=63).contains(&self.bucket.len()),
-            "bucket",
-            "must be 3 to 63 characters",
-        );
-    }
-}
+pub use songbird_types::config::S3Settings;
 
 /// `[api.attachments]`.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -948,8 +913,8 @@ pub struct AttachmentLimits {
 impl Default for AttachmentLimits {
     fn default() -> Self {
         Self {
-            // The deployment's ceiling; each account's limit is its plan's `file_bytes`
-            //: 2 GiB on Free, 4 GiB on Plus.
+            // The deployment's ceiling; each account's limit is its plan's `file_bytes`:
+            // 2 GiB on Free, 4 GiB on Plus.
             max_bytes: 4 << 30,
             max_fetches: 1024,
             grant_ttl_secs: 3600,

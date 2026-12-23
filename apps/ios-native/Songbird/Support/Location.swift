@@ -69,7 +69,11 @@ final class LocationFinder: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let l = locations.last else { return }
+        guard let l = locations.last, CLLocationCoordinate2DIsValid(l.coordinate),
+              l.horizontalAccuracy >= 0, abs(l.timestamp.timeIntervalSinceNow) <= 30 else {
+            MainActor.assumeIsolated { if state == .finding { settle(.failed) } }
+            return
+        }
         let found = State.found(lat: l.coordinate.latitude, lon: l.coordinate.longitude, accuracy: l.horizontalAccuracy)
         MainActor.assumeIsolated { settle(found) }
     }

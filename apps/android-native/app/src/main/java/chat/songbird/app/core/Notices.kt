@@ -110,6 +110,7 @@ object Tones {
  */
 object Notices {
     const val EXTRA_CHAT = "chat.songbird.chat"
+    private const val EXTRA_ACCOUNT = "chat.songbird.account"
     private const val EXTRA_TOKEN = "chat.songbird.token"
 
     /**
@@ -180,10 +181,7 @@ object Notices {
         val chatHex = notice.chat.hex()
         val open = PendingIntent.getActivity(
             c, chatHex.hashCode(),
-            Intent(c, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_CHAT, chatHex)
-                .putExtra(EXTRA_TOKEN, token),
+            openChatIntent(c, notice.chat),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = Notification.Builder(c, channel(notice.kind, notice.tone, notice.silent))
@@ -213,13 +211,22 @@ object Notices {
         Intent(c, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_CHAT, chat.hex())
+            .putExtra(EXTRA_ACCOUNT, AppModel.me)
             .putExtra(EXTRA_TOKEN, token)
 
     /** The chat a tapped notification of this app named, if any; another app's intent names none. */
-    fun chatOf(intent: Intent?): ByteArray? {
+    internal fun chatOf(intent: Intent?): ChatOpenRequest? {
         val given = intent?.getStringExtra(EXTRA_TOKEN) ?: return null
         if (!java.security.MessageDigest.isEqual(given.toByteArray(), token.toByteArray())) return null
-        return intent.getStringExtra(EXTRA_CHAT)?.let { runCatching { it.hexBytes() }.getOrNull() }
+        val hex = intent.getStringExtra(EXTRA_CHAT)?.takeIf { it.length == 32 } ?: return null
+        val chat = runCatching { hex.hexBytes() }.getOrNull()?.takeIf { it.size == 16 } ?: return null
+        // Existing notifications from before account binding can still be resolved against the current list.
+        val request = ChatOpenRequest(chat, intent.getByteArrayExtra(EXTRA_ACCOUNT) ?: AppModel.me)
+        // Do not reopen a consumed destination after an Activity recreation.
+        intent.removeExtra(EXTRA_CHAT)
+        intent.removeExtra(EXTRA_ACCOUNT)
+        intent.removeExtra(EXTRA_TOKEN)
+        return request
     }
 }
 

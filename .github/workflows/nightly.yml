@@ -61,7 +61,12 @@ jobs:
           retention-days: 14
 
   sanitizers:
-    name: sanitizers (ASan, TSan)
+    # Each instrumented build gets its own runner and time budget.
+    name: sanitizers (${{ matrix.sanitizer }})
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, thread]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -69,7 +74,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal --component rust-src
-      - run: cargo xtask sanitize
+      - run: cargo xtask sanitize ${{ matrix.sanitizer }}
 
   miri:
     runs-on: ubuntu-24.04

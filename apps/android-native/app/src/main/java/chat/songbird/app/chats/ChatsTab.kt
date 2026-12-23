@@ -153,7 +153,7 @@ internal fun fold(s: String): String =
 // MARK: - The tab
 
 /**
- * The Chats tab (..72): Material's top bar with More, Material's search, the Unread toggle
+ * The Chats tab: Material's top bar with More, Material's search, the Unread toggle
  * and the lists capsule, pinned people, the chats, and the quiet rows for locked and archived
  * chats. New chat is Material's floating button (on Material).
  */
@@ -302,11 +302,13 @@ private fun ChatList(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boolea
     val inbox = model.chats.filter { !it.archived && !it.request && !it.locked && !it.blocked }
     val shown = inbox.filter { filter.admits(it) && (!unreadOnly || it.hasUnread) }
     val plain = filter == ChatFilter.All && !unreadOnly
+    // Keep the draft and the viewer alive independently of LazyColumn disposal.
+    val stories = rememberStoryRail()
     val everyPin = if (plain) shown.filter { it.pinned } else emptyList()
     // Eight pinned people above the list; further pins stay in it, first.
     val pinned = everyPin.take(PINNED_MOST)
     val rest = if (plain) everyPin.drop(PINNED_MOST) + shown.filter { !it.pinned } else shown
-    val offline = model.account != null && model.link !is LinkState.Connected && model.link !is LinkState.Connecting
+    val delivery = if (model.account != null) model.link else null
     val standing = model.plan?.standing
     val pull = rememberPullToRefreshState()
 
@@ -328,8 +330,13 @@ private fun ChatList(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boolea
     ) {
         LazyColumn(Modifier.fillMaxSize()) {
             item { Spacer(Modifier.height(8.dp)) }
-            if (plain) item(key = "stories") { StoryRail() }
-            if (offline) notice { Banner(Tone.Warning, "You're offline. Messages you send will go out when you're back online.", icon = Icon.WifiOff) }
+            if (plain) item(key = "stories") { StoryRail(stories) }
+            when (delivery) {
+                is LinkState.Off -> notice { Banner(Tone.Warning, "Message delivery is paused.", icon = Icon.WifiOff) }
+                is LinkState.Retrying -> notice { Banner(Tone.Warning, "Reconnecting to message delivery…", icon = Icon.Refresh) }
+                is LinkState.Refused -> notice { Banner(Tone.Danger, "The server refused this device (code ${delivery.code}). Check Server connection in Settings.", icon = Icon.Alert) }
+                else -> Unit
+            }
             if (standing != null && standing != AccountStanding.GOOD) notice { StandingBanner(standing) }
             model.syncProblem?.let { problem -> notice { Banner(Tone.Warning, problem, icon = Icon.Alert) } }
             item(key = "capsule") { FilterRow(filter, unreadOnly, setUnread) }
@@ -358,7 +365,16 @@ private fun ChatList(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boolea
             }
             items(rest, key = { Id.of(it.id).hex }) { chat ->
                 val (leading, trailing) = chatSwipes(chat)
-                ChatListRow(chat, onDelete = { delete(chat) }, leading = leading, trailing = trailing)
+                Box {
+                    ChatListRow(chat, onDelete = { delete(chat) }, leading = leading, trailing = trailing)
+                    if (chat !== rest.last()) {
+                        HorizontalDivider(
+                            Modifier.align(Alignment.BottomCenter).padding(start = 80.dp, end = 16.dp),
+                            thickness = androidx.compose.ui.unit.Dp.Hairline,
+                            color = t.border,
+                        )
+                    }
+                }
             }
             if (plain) item(key = "footer") { Footer() }
             // Room for the floating button over the last row.
@@ -410,7 +426,7 @@ private fun FilterRow(filter: ChatFilter, unreadOnly: Boolean, setUnread: (Boole
 }
 
 /**
- * The Unread toggle (NSH's): the filter glyph in a circle, the search field's fill when off, the
+ * The Unread toggle: the filter glyph in a circle, the search field's fill when off, the
  * selection wash with the accent ink when on. It applies over whichever list is chosen.
  */
 @Composable
@@ -428,7 +444,7 @@ private fun UnreadToggle(on: Boolean, toggle: () -> Unit) {
 }
 
 /**
- * The lists capsule (NSH's): one segmented track whose raised selection slides to the chosen
+ * The lists capsule: one segmented track whose raised selection slides to the chosen
  * segment. Every label has one weight, so the selection never changes a width; ink says which
  * is chosen and the raised segment says it again in shape.
  */
@@ -527,7 +543,7 @@ private fun Footer() {
 }
 
 /**
- * A quiet row under the list (NSH's): the glyph in the avatars' column, the title, its count,
+ * A quiet row under the list: the glyph in the avatars' column, the title, its count,
  * and a dot when something in it is unread.
  */
 @Composable
@@ -732,7 +748,7 @@ private fun SearchResults(query: String, results: List<SearchResult>) {
     }
 }
 
-/** A results section's label: 12sp medium, in sentence case (NSH's), quieter than settings' titles. */
+/** A results section's label: 12sp medium, in sentence case, quieter than settings' titles. */
 @Composable
 private fun ResultsLabel(text: String) {
     Text(

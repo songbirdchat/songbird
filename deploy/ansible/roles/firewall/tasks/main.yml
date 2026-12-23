@@ -1,4 +1,10 @@
 ---
+- name: Validate calls routing before changing the firewall
+  ansible.builtin.import_role:
+    name: calls
+    tasks_from: routing
+  when: "'calls' in group_names"
+
 - name: Host firewall (second layer behind the provider firewall)
   ansible.builtin.template:
     src: nftables.conf.j2

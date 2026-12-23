@@ -45,6 +45,8 @@ use crate::session::{Local, Prekeys, Sessions};
 use crate::store::{MessageRow, SentAs, Status, Store};
 use crate::{Error, Result};
 
+mod edits;
+
 /// What a sealed send came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sealed {
@@ -76,6 +78,10 @@ pub type Progress = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
     reason = "used through generics, never as a trait object"
 )]
 pub trait Net {
+    /// Give a lagging delivery replica a chance to poll the registry before
+    /// retrying an interactive acceptance. In-process hosts need no timer.
+    async fn wait_for_directory(&self) {}
+
     /// A v1 request must use a separate anonymous connection. Never fall back to signed HTTP.
     async fn private_log(&self, _body: Vec<u8>) -> Result<(u16, Vec<u8>)> {
         Err(Error::Network)
@@ -526,6 +532,8 @@ pub struct Messenger<N> {
     /// "Only send sealed": nothing that would name this account to a recipient goes
     /// identified. Set by the host from the synced setting.
     pub sealed_only: bool,
+    /// The reciprocal read/play preference, applied on this actor before publishing it.
+    pub(crate) read_receipts: bool,
 }
 
 #[derive(Default)]
@@ -758,6 +766,7 @@ impl<N: Net> Messenger<N> {
             private_events: PrivateEvents::default(),
             access_refused: std::collections::HashMap::new(),
             sealed_only: false,
+            read_receipts: true,
         })
     }
 
@@ -877,6 +886,7 @@ impl<N: Net> Messenger<N> {
     /// as a request until this account writes, which shares the key too); this account's other
     /// devices are told, so the request is answered everywhere.
     pub async fn accept_request(&mut self, from: &[u8; 16]) -> Result<()> {
+        self.require_unblocked(from)?;
         self.store.set_accepted(from)?;
         self.sync_request_answer(from, schema::request_response::Action::Accept)
             .await;
@@ -1225,17 +1235,11 @@ impl<N: Net> Messenger<N> {
                 body: text.into(),
                 spans: Vec::new(),
             }),
-            quote: Some(schema::Quote {
-                target: Some(schema::MessageRef {
-                    author: quoted.0.to_vec(),
-                    message_id: quoted.1.to_vec(),
-                }),
-                text: (!quoted_text.is_empty()).then(|| Text {
-                    body: quoted_text.into(),
-                    spans: Vec::new(),
-                }),
-                ..Default::default()
-            }),
+            quote: Some(schema::Quote::from_preview(
+                quoted.0,
+                quoted.1,
+                quoted_text.into(),
+            )),
             ..Default::default()
         };
         self.send_message(chat, message, text).await
@@ -1375,6 +1379,9 @@ impl<N: Net> Messenger<N> {
         files: &[Vec<u8>],
         shown: &str,
     ) -> Result<[u8; 16]> {
+        if !is_group {
+            self.require_unblocked(chat)?;
+        }
         let me = self.local.account;
         let content = Content {
             version: songbird_content::VERSION,
@@ -1405,6 +1412,7 @@ impl<N: Net> Messenger<N> {
                 text: shown.to_owned(),
                 content: bytes.clone(),
                 status: Status::Sending,
+                edit_revision: 0,
             },
             false,
         )? {
@@ -1564,6 +1572,10 @@ impl<N: Net> Messenger<N> {
         let Some((chat, is_group, bytes, _)) = self.store.pending_media_get(id)? else {
             return Ok(None);
         };
+        if !is_group && self.store.is_blocked(&chat)? {
+            self.abandon_media(id)?;
+            return Ok(None);
+        }
         let me = self.local.account;
         let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
         let Some(Body::Data(DataMessage {
@@ -1695,8 +1707,8 @@ impl<N: Net> Messenger<N> {
     /// it, else the pointer to download it with, without this `Messenger`
     /// ([`crate::attachments::download`]), and keep with [`Self::keep_file`].
     pub fn file_here(&mut self, author: &[u8; 16], id: &[u8; 16], idx: u32) -> Result<FileAt> {
-        // A view-once file, once shown, is gone for good.
-        if self.store.viewed(author, id)? {
+        // Enforce expiry on access, including between scheduled cleanup runs.
+        if self.store.viewed(author, id)? || self.store.message_expired(author, id, now_ms())? {
             return Err(Error::Malformed);
         }
         if let Some(b) = self.store.file(author, id, idx)? {
@@ -1723,6 +1735,17 @@ impl<N: Net> Messenger<N> {
         idx: u32,
         bytes: &[u8],
     ) -> Result<()> {
+        // Downloads run off the actor. A pending fetch may complete after a
+        // deletion, expiry or another viewer committing the single open.
+        if self.store.viewed(author, id)?
+            || self.store.message_expired(author, id, now_ms())?
+            || self
+                .store
+                .message(author, id)?
+                .is_none_or(|row| row.content.is_empty())
+        {
+            return Err(Error::Malformed);
+        }
         self.store.put_file(author, id, idx, bytes)
     }
 
@@ -1737,6 +1760,7 @@ impl<N: Net> Messenger<N> {
             };
             return self.send_group_data(to, data, "").await.map(|_| ());
         }
+        self.require_unblocked(to)?;
         let id = *random::<16>()?;
         let sent_at = now_ms();
         let content = Content {
@@ -1753,7 +1777,15 @@ impl<N: Net> Messenger<N> {
         let idem = *random::<16>()?;
         self.store
             .outbox_put(&idem, to, &id, &content.encode_to_vec(), sent_at)?;
-        self.deliver(idem, to, &id, &content).await
+        match self.deliver(idem, to, &id, &content).await {
+            // A direct edit already in the durable outbox will be retried. Keep
+            // the local caption consistent with that queue while offline.
+            Err(Error::Network) if edits::in_content(&content).is_some() => {
+                self.left_waiting(NETWORK_RETRY_MS);
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     fn next_counter(&self, key: &str) -> Result<u64> {
@@ -1856,13 +1888,17 @@ impl<N: Net> Messenger<N> {
         self.send_event(chat, data_message::Kind::Reaction(r)).await
     }
 
-    /// Edits one of this account's messages.
+    /// Replaces text or the caption of one ordinary photo, GIF or video.
     pub async fn edit(&mut self, chat: &[u8; 16], id: &[u8; 16], text: &str) -> Result<()> {
         let me = self.local.account;
-        self.store.message(&me, id)?.ok_or(Error::Malformed)?;
-        let revision =
-            u32::try_from(self.next_counter("edit_revision")? % u64::from(u32::MAX)).unwrap_or(1);
-        self.store.set_text(&me, id, text)?;
+        let row = self.store.message(&me, id)?.ok_or(Error::Malformed)?;
+        let now = now_ms();
+        if !edits::allows_edit(&row, chat, text, now, true)
+            || self.store.message_expired(&me, id, now)?
+        {
+            return Err(Error::Malformed);
+        }
+        let revision = row.edit_revision.checked_add(1).ok_or(Error::Malformed)?;
         let e = schema::Edit {
             target_message_id: id.to_vec(),
             text: Some(Text {
@@ -1871,7 +1907,8 @@ impl<N: Net> Messenger<N> {
             }),
             revision,
         };
-        self.send_event(chat, data_message::Kind::Edit(e)).await
+        self.send_event(chat, data_message::Kind::Edit(e)).await?;
+        self.store.apply_edit(&row, text, revision)
     }
 
     /// This device's live locations still running: the ones it started (another device of the
@@ -2020,6 +2057,14 @@ impl<N: Net> Messenger<N> {
         self.send_event(gid, data_message::Kind::Delete(d)).await
     }
 
+    /// A locally blocked peer must not receive a new profile key or direct contact.
+    pub(crate) fn require_unblocked(&self, account: &[u8; 16]) -> Result<()> {
+        if self.store.is_blocked(account)? {
+            return Err(Error::Blocked);
+        }
+        Ok(())
+    }
+
     /// Blocks an account (PROTOCOL §5.11): the server drops its requests and sends to an open
     /// account; this device drops what it still sends; and the profile key is rotated, the new
     /// one shared with every remaining contact, so the old access key stops working. `new_key` is
@@ -2116,6 +2161,9 @@ impl<N: Net> Messenger<N> {
     /// Tells a 1:1 chat's devices this account started or stopped typing (ephemeral, §5.7).
     /// Only devices with a session hear it: typing never starts a session.
     pub async fn typing(&mut self, to: &[u8; 16], started: bool) -> Result<()> {
+        if self.store.is_blocked(to)? {
+            return Ok(());
+        }
         let content = Content {
             version: songbird_content::VERSION,
             required_version: 1,
@@ -2220,6 +2268,9 @@ impl<N: Net> Messenger<N> {
             }
         }
         for (account, devices) in contacts {
+            if self.store.is_blocked(&account)? {
+                continue;
+            }
             let Some(key) = self.store.profile_key(&account)? else {
                 continue;
             };
@@ -2281,6 +2332,7 @@ impl<N: Net> Messenger<N> {
         mut data: DataMessage,
         preview: &str,
     ) -> Result<[u8; 16]> {
+        self.require_unblocked(to)?;
         if matches!(data.kind, Some(data_message::Kind::Message(_))) {
             data.expire_timer_s = self.store.timer(to)?;
         }
@@ -2304,6 +2356,7 @@ impl<N: Net> Messenger<N> {
                 text: preview.into(),
                 content: bytes.clone(),
                 status: Status::Sending,
+                edit_revision: 0,
             },
             false,
         )?;
@@ -2364,6 +2417,17 @@ impl<N: Net> Messenger<N> {
     pub async fn flush_queued(&mut self) -> Result<()> {
         for (idem, chat, id, bytes) in self.store.outbox()? {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
+            // Recover an edit interrupted between queuing it and updating its
+            // local target. A replay or a superseded revision is a no-op.
+            if let Some(edit) = edits::in_content(&content) {
+                edits::receive(
+                    &self.store,
+                    &chat,
+                    &self.local.account,
+                    edit,
+                    content.sent_at_ms,
+                )?;
+            }
             self.deliver(idem, &chat, &id, &content).await?;
         }
         self.flush_private().await
@@ -2424,6 +2488,10 @@ impl<N: Net> Messenger<N> {
         id: &[u8; 16],
         content: &Content,
     ) -> Result<()> {
+        // An older installation can still have work queued for a blocked peer.
+        if self.store.is_blocked(to)? {
+            return self.fail_delivery(idem, id);
+        }
         let franking = *random::<32>()?;
         // Writing to someone shares this account's profile key with them (a request is an
         // invitation to talk; a reply accepts theirs): their messages are no longer a request.
@@ -2479,7 +2547,7 @@ impl<N: Net> Messenger<N> {
                     self.store.set_sent_as(&self.local.account, id, how)?;
                     self.store.advance(&self.local.account, id, Status::Sent)?;
                     self.store.outbox_done(&idem)?;
-                    if self.net.delay_transcripts() && !is_poll_event(content) {
+                    if self.net.delay_transcripts() && !mirrored_event(content) {
                         self.schedule_transcript(to, id, content, &franking);
                     } else {
                         self.mirror_accepted(to, content, &franking).await;
@@ -2525,6 +2593,10 @@ impl<N: Net> Messenger<N> {
                 }
             }
         }
+        self.fail_delivery(idem, id)
+    }
+
+    fn fail_delivery(&mut self, idem: [u8; 16], id: &[u8; 16]) -> Result<()> {
         self.access_refused.remove(&idem);
         self.store
             .advance(&self.local.account, id, Status::Failed)?;
@@ -2545,6 +2617,7 @@ impl<N: Net> Messenger<N> {
         hints: SendHints,
         recipients: Vec<(DeviceIdBytes, Vec<u8>)>,
     ) -> Result<(SendStatus, SentAs)> {
+        self.require_unblocked(to)?;
         let how = if *to == self.local.account {
             SentAs::Own
         } else if hints.request {
@@ -2651,12 +2724,12 @@ impl<N: Net> Messenger<N> {
     }
 
     async fn mirror_accepted(&mut self, to: &[u8; 16], content: &Content, franking: &[u8; 32]) {
-        // Poll events have no row for the deferred worker. Flush a poll
+        // Edits and poll events have no row for the deferred worker. Flush the message
         // created in this same burst before its events.
         if self.net.delay_transcripts() && Box::pin(self.flush_transcripts()).await.is_err() {
             log::warn!("could not flush prior linked-device messages");
         }
-        self.sync_sent(to, content, franking).await;
+        let _ = self.sync_sent(to, content, franking).await;
     }
 
     fn schedule_transcript(
@@ -2666,7 +2739,7 @@ impl<N: Net> Messenger<N> {
         content: &Content,
         franking: &[u8; 32],
     ) {
-        // This reference queue only accepts messages. Poll events travel
+        // This reference queue only accepts messages. Edits and poll events travel
         // directly, and other events are not mirrored here.
         if !matches!(
             &content.body,
@@ -2700,16 +2773,30 @@ impl<N: Net> Messenger<N> {
 
     /// Send this burst's best-effort transcripts in order. Never sync a deleted row.
     pub async fn flush_transcripts(&mut self) -> Result<()> {
-        while let Some((row, key)) = self.store.take_transcript(&self.local.account, now_ms())? {
-            let content = Content::decode(row.content.as_slice()).map_err(|_| Error::Malformed)?;
-            self.sync_sent(&row.chat, &content, &key).await;
+        while let Some((row, key)) = self.store.next_transcript(&self.local.account, now_ms())? {
+            if let Ok(content) = Content::decode(row.content.as_slice()) {
+                // A reconnect or the next burst will revalidate and retry. A permanent
+                // failure must not hold up the remaining copies.
+                if let Err(
+                    e @ (Error::Network | Error::KeysPending | Error::Server(429 | 500..=599)),
+                ) = self.sync_sent(&row.chat, &content, &key).await
+                {
+                    return Err(e);
+                }
+            }
+            self.store.finish_transcript(&row.id)?;
         }
         Ok(())
     }
 
     /// Tells this account's other devices what was sent (best effort: a failure here never
     /// fails the send; they also learn of it from the chat's later traffic).
-    async fn sync_sent(&mut self, to: &[u8; 16], content: &Content, franking: &[u8; 32]) {
+    async fn sync_sent(
+        &mut self,
+        to: &[u8; 16],
+        content: &Content,
+        franking: &[u8; 32],
+    ) -> Result<()> {
         let sync = SyncMessage {
             kind: Some(sync_message::Kind::Sent(SentTranscript {
                 chat: Some(ChatRef {
@@ -2722,7 +2809,7 @@ impl<N: Net> Messenger<N> {
                 stored_at_ms: now_ms(),
             })),
         };
-        let _ = self.send_own(Body::Sync(sync)).await;
+        self.send_own(Body::Sync(sync)).await
     }
 
     /// Sends `body` to this account's other devices. The list is fetched when none is kept (a
@@ -2830,7 +2917,13 @@ impl<N: Net> Messenger<N> {
     ///
     /// # Errors
     /// A closed audience, invalid frame, storage or delivery failure.
-    pub async fn send_story(&mut self, to: &[u8; 16], post: schema::Story) -> Result<()> {
+    pub async fn send_story(
+        &mut self,
+        to: &[u8; 16],
+        id: [u8; 16],
+        sent: u64,
+        post: schema::Story,
+    ) -> Result<()> {
         if !self.store.stories_enabled()?
             || self.local.account == *to
             || self.is_group(to)
@@ -2845,7 +2938,49 @@ impl<N: Net> Messenger<N> {
         if devices.is_empty() {
             return Err(Error::Malformed);
         }
-        self.send_silent(to, &devices, Body::Story(post)).await
+        let content = Content {
+            version: songbird_content::VERSION,
+            required_version: 1,
+            message_id: id.to_vec(),
+            sent_at_ms: sent,
+            body: Some(Body::Story(post)),
+        };
+        self.submit_silent(to, &devices, content, false).await
+    }
+
+    /// Report a real, visible frame to its author, at most once per device.
+    /// # Errors
+    /// Storage or delivery failure.
+    pub async fn view_story(&mut self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        if !self.read_receipts || !self.store.needs_story_view(author, id, now_ms())? {
+            return Ok(());
+        }
+        self.send_story_control(author, Body::StoryView(id.to_vec()))
+            .await?;
+        self.store.mark_story_seen(author, id)
+    }
+
+    /// Retract a post for one member of its original audience.
+    /// # Errors
+    /// Storage or delivery failure.
+    pub async fn delete_story_for(&mut self, peer: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        self.send_story_control(peer, Body::StoryDelete(id.to_vec()))
+            .await
+    }
+
+    async fn send_story_control(&mut self, peer: &[u8; 16], body: Body) -> Result<()> {
+        if *peer == self.local.account
+            || self.is_group(peer)
+            || self.store.is_blocked(peer)?
+            || !self.store.is_accepted(peer)?
+        {
+            return Err(Error::Malformed);
+        }
+        let devices = self.devices_of(peer, false).await?;
+        if devices.is_empty() {
+            return Err(Error::Malformed);
+        }
+        self.send_silent(peer, &devices, body).await
     }
 
     async fn send_silent(
@@ -2871,6 +3006,16 @@ impl<N: Net> Messenger<N> {
             sent_at_ms: now_ms(),
             body: Some(body),
         };
+        Box::pin(self.submit_silent(to, devices, content, share_profile_key)).await
+    }
+
+    async fn submit_silent(
+        &mut self,
+        to: &[u8; 16],
+        devices: &[([u8; 16], [u8; 32])],
+        content: Content,
+        share_profile_key: bool,
+    ) -> Result<()> {
         let pk = if share_profile_key {
             Some(*self.profile_key()?)
         } else {
@@ -2884,12 +3029,6 @@ impl<N: Net> Messenger<N> {
         };
         let (padded, commitment) = songbird_content::seal_with_profile_key(&content, frank, pk)
             .map_err(|_| Error::Malformed)?;
-        self.ensure_sessions(to, devices).await?;
-        let mut recipients = Vec::with_capacity(devices.len());
-        for (d, _) in devices {
-            recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
-        }
-        self.save_sessions_of(to, devices)?;
         let access = if *to == self.local.account {
             None
         } else {
@@ -2903,18 +3042,47 @@ impl<N: Net> Messenger<N> {
             silent: true,
             ..SendHints::default()
         };
-        match self
-            .submit(to, *random::<16>()?, hints, recipients)
-            .await?
-            .0
-        {
-            SendStatus::Accepted => Ok(()),
-            // The devices changed: stale sessions go; the caller may fetch the list and retry.
-            SendStatus::DeviceMismatch(m) => {
-                self.on_mismatch(to, &m)?;
-                Err(Error::Server(409))
+        let accepting = share_profile_key
+            && matches!(&content.body, Some(Body::RequestResponse(r)) if r.action == i32::from(schema::request_response::Action::Accept));
+        let idem = *random::<16>()?;
+        let mut refreshed = None;
+        loop {
+            let targets = refreshed.as_deref().unwrap_or(devices);
+            self.ensure_sessions(to, targets).await?;
+            let mut recipients = Vec::with_capacity(targets.len());
+            for (d, _) in targets {
+                recipients.push((*d, self.sessions.encrypt(&self.local, &(*to, *d), &padded)?));
             }
-            SendStatus::Rejected { .. } => Err(Error::Server(0)),
+            self.save_sessions_of(to, targets)?;
+            match self.submit(to, idem, hints, recipients).await?.0 {
+                SendStatus::Accepted => return Ok(()),
+                // A mismatch guarantees non-storage. Retry an acceptance once with
+                // the same content and idempotency key after verifying the list.
+                // Keep sessions if only the send replica lags the signed list.
+                SendStatus::DeviceMismatch(m) if accepting && refreshed.is_none() => {
+                    let mut fresh = devices.to_vec();
+                    if !self.refresh_recipients(to, &m, &mut fresh).await? {
+                        self.net.wait_for_directory().await;
+                        fresh = self.devices_of(to, true).await?;
+                    }
+                    refreshed = Some(fresh);
+                }
+                SendStatus::DeviceMismatch(m) => {
+                    if !accepting {
+                        self.on_mismatch(to, &m)?;
+                    }
+                    return Err(Error::Server(409));
+                }
+                // Story retractions have no ordinary chat outbox. Surface a
+                // temporary refusal so the session can retry the same deletion.
+                SendStatus::Rejected {
+                    reason: RejectReason::Unavailable,
+                    retry_after_ms: 0..=1_000,
+                } if matches!(&content.body, Some(Body::StoryDelete(_))) => {
+                    return Err(Error::Server(503));
+                }
+                SendStatus::Rejected { .. } => return Err(Error::Server(0)),
+            }
         }
     }
 
@@ -2950,6 +3118,7 @@ impl<N: Net> Messenger<N> {
         device: &[u8; 16],
         content: &Content,
     ) -> Result<Vec<u8>> {
+        self.require_unblocked(account)?;
         let (padded, _) = songbird_content::seal(content, None).map_err(|_| Error::Malformed)?;
         let devices: Vec<([u8; 16], [u8; 32])> = self
             .devices_of(account, false)
@@ -2982,6 +3151,7 @@ impl<N: Net> Messenger<N> {
     /// Nudges a contact: an attention event sealed for each of their devices (§10.5). The server
     /// drops it when over a budget, blocked or offline; nothing tells whether it arrived.
     pub async fn nudge(&mut self, account: &[u8; 16]) -> Result<usize> {
+        self.require_unblocked(account)?;
         // A nudge names its sender: the server keeps a budget per pair.
         if self.sealed_only {
             return Err(Error::NotSealed(SentAs::Nudge));
@@ -3050,13 +3220,34 @@ impl<N: Net> Messenger<N> {
         }
     }
 
-    /// Marks a received voice note played and, in a 1:1 chat, tells its author (§5.7).
+    /// Status safe to show for a message this account sent (PROTOCOL §5.6).
+    #[must_use]
+    pub fn visible_status(&self, status: Status) -> Status {
+        if self.read_receipts {
+            status
+        } else {
+            status.min(Status::Delivered)
+        }
+    }
+
+    /// Keep incoming playback local even when a receipt isn't allowed (§5.6, §5.10).
     pub async fn mark_played(&mut self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        if *author == self.local.account {
+            return Ok(());
+        }
+        let Some(row) = self.store.message(author, id)? else {
+            return Ok(());
+        };
         self.store.advance(author, id, Status::Played)?;
-        let chat = self.store.message(author, id)?.map(|m| m.chat);
-        if let Some(gid) = chat.filter(|c| self.is_group(c)) {
-            self.queue_group_receipt(&gid, author, id, receipt_message::Kind::Played)?;
+        if !self.read_receipts || self.store.is_blocked(author)? {
+            return Ok(());
+        }
+        if self.is_group(&row.chat) {
+            self.queue_group_receipt(&row.chat, author, id, receipt_message::Kind::Played)?;
             return self.flush_group_receipts().await;
+        }
+        if row.chat != *author || self.is_request(author)? {
+            return Ok(());
         }
         self.send_receipt(author, &[*id], receipt_message::Kind::Played)
             .await
@@ -3136,20 +3327,7 @@ impl<N: Net> Messenger<N> {
                 self.apply_reaction(&author, &id, account, r)
             }
             Some(data_message::Kind::Edit(e)) => {
-                // Only the author edits, and only an existing message.
-                let Ok(id) = <[u8; 16]>::try_from(e.target_message_id.as_slice()) else {
-                    return nothing;
-                };
-                let text = e.text.as_ref().map(|t| t.body.clone()).unwrap_or_default();
-                if self.store.message(account, &id)?.is_some() {
-                    self.store.set_text(account, &id, &text)?;
-                    return Ok(Some(Received::Edited {
-                        author: *account,
-                        id,
-                        text,
-                    }));
-                }
-                nothing
+                edits::receive(&self.store, chat, account, e, sent_ms).map(Some)
             }
             Some(data_message::Kind::Delete(d)) => self.apply_delete(chat, account, d),
             Some(data_message::Kind::LiveLocation(l)) => self.apply_live(chat, account, l),
@@ -3568,10 +3746,28 @@ impl<N: Net> Messenger<N> {
         self.store.viewed(author, id)
     }
 
-    /// A view-once message was shown: its file goes from this device for good.
+    /// Claim one opening after decoding, before presentation. Only a successful
+    /// caller may show the content. The marker and file deletion commit together.
     pub fn consume_view_once(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        let tx = self
+            .store
+            .db_ref()
+            .unchecked_transaction()
+            .map_err(|_| Error::Storage)?;
+        if *author == self.local.account
+            || self.store.viewed(author, id)?
+            || self.store.message_expired(author, id, now_ms())?
+            || self
+                .store
+                .message(author, id)?
+                .is_none_or(|row| !view_once_in(&row.content))
+            || self.store.files_kept(author, id)? == 0
+        {
+            return Err(Error::Malformed);
+        }
         self.store.drop_files(author, id)?;
-        self.store.mark_viewed(author, id)
+        self.store.mark_viewed(author, id)?;
+        tx.commit().map_err(|_| Error::Storage)
     }
 
     /// Sends a poll (2 to 12 options).
@@ -3930,7 +4126,12 @@ impl<N: Net> Messenger<N> {
         ids: &[[u8; 16]],
         kind: receipt_message::Kind,
     ) -> Result<()> {
-        if ids.is_empty() || *author == self.local.account {
+        if ids.is_empty()
+            || *author == self.local.account
+            || self.store.is_blocked(author)?
+            || (kind != receipt_message::Kind::Delivered
+                && (!self.read_receipts || self.is_request(author)?))
+        {
             return Ok(());
         }
         let devices = self.devices_of(author, false).await?;
@@ -3949,6 +4150,9 @@ impl<N: Net> Messenger<N> {
     /// §5.10).
     pub async fn mark_read(&mut self, chat: &[u8; 16]) -> Result<()> {
         let unread = self.store.mark_read(chat, &self.local.account)?;
+        if !self.read_receipts {
+            return Ok(());
+        }
         // A group's go into the group.
         if self.is_group(chat) {
             for (author, id) in &unread {
@@ -4142,6 +4346,22 @@ impl<N: Net> Messenger<N> {
                     _ => Ok(Received::Nothing),
                 }
             }
+            Some(Body::StoryView(id)) if account != self.local.account => {
+                self.store.receive_story_view(
+                    &account,
+                    id.as_slice().try_into().map_err(|_| Error::Malformed)?,
+                    now_ms(),
+                )?;
+                Ok(Received::Nothing)
+            }
+            Some(Body::StoryDelete(id)) if account != self.local.account => {
+                self.store.retract_story(
+                    &account,
+                    id.as_slice().try_into().map_err(|_| Error::Malformed)?,
+                    now_ms(),
+                )?;
+                Ok(Received::Nothing)
+            }
             Some(Body::Story(s)) if account != self.local.account => {
                 if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
                     dropped!("a story without a valid franking stamp");
@@ -4191,7 +4411,7 @@ impl<N: Net> Messenger<N> {
                     if let Some(m) = self.store.message(&self.local.account, &id)? {
                         last = Received::Status {
                             id,
-                            status: m.status,
+                            status: self.visible_status(m.status),
                         };
                     }
                 }
@@ -4213,7 +4433,7 @@ impl<N: Net> Messenger<N> {
                 else {
                     return Ok(Received::Nothing);
                 };
-                if is_poll_event(&c) {
+                if mirrored_event(&c) {
                     if dec.device == self.local.device
                         || !data.group_id.is_empty()
                         || t.chat.as_ref().is_none_or(|r| !r.group_id.is_empty())
@@ -4223,7 +4443,7 @@ impl<N: Net> Messenger<N> {
                         return Ok(Received::Nothing);
                     }
                     return Ok(self
-                        .apply_poll(&chat, &account, data)?
+                        .apply_event(&chat, &account, data, c.sent_at_ms)?
                         .unwrap_or(Received::Nothing));
                 }
                 if !matches!(data.kind, Some(data_message::Kind::Message(_))) {
@@ -4604,6 +4824,7 @@ pub(crate) fn data_row(
         text,
         content: content.encode_to_vec(),
         status,
+        edit_revision: 0,
     })
 }
 /// Whether `row` is an event.
@@ -4848,7 +5069,13 @@ impl<N: Net> Messenger<N> {
         // A newly linked device may not yet have cached its own account's
         // signed list. Only that account can be fetched without a key review.
         let group = if msg.plaintext.starts_with(b"PG1U") {
-            crate::mls::private::admin::receive_control(&self.store, &msg, persist)?;
+            crate::mls::private::admin::receive_control(
+                &self.store,
+                &msg,
+                &identity,
+                self.local.device,
+                persist,
+            )?;
             None
         } else {
             let me = self.local.account;
@@ -4879,11 +5106,15 @@ impl<N: Net> Messenger<N> {
     }
 }
 
-fn is_poll_event(content: &Content) -> bool {
+fn mirrored_event(content: &Content) -> bool {
     matches!(
         &content.body,
         Some(Body::Data(DataMessage {
-            kind: Some(data_message::Kind::PollVote(_) | data_message::Kind::PollClose(_)),
+            kind: Some(
+                data_message::Kind::PollVote(_)
+                    | data_message::Kind::PollClose(_)
+                    | data_message::Kind::Edit(_)
+            ),
             ..
         }))
     )

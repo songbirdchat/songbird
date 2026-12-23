@@ -1,12 +1,10 @@
-//! The settings service (..): every setting in one [`Settings`], kept where it
-//! belongs. Synced ones are records `s/<name>` that follow the account to its devices; the
-//! device's own stay in the store; the four only the server can enforce (being found by
-//! username, who may add the account to groups, message requests, the inactivity period) are
-//! written to the server first and kept here as a copy to show offline (PROTOCOL §10.3; the
-//! NSH app's `backend/account.rs`). A change to what the profile holds uploads it again, and
-//! narrowing a field to Nobody rotates the profile key first.
+//! Account settings, per-device preferences and offline copies of server policy.
+//! Synced settings use `s/<name>` records. Server-enforced settings are written
+//! remotely before updating the local copy (PROTOCOL §10.3). Narrowing a profile
+//! field to Nobody rotates the profile key before the next upload.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::json;
 
@@ -20,7 +18,7 @@ use crate::records::Records;
 use crate::settings::{Audience, Settings};
 
 /// Reads the settings: the defaults, the synced records, then this device's own.
-pub(crate) fn load(records: &Records, device: &HashMap<String, String>) -> Settings {
+fn load(records: &Records, device: &HashMap<String, String>) -> Settings {
     let mut s = Settings::default();
     let synced = records.under("s/");
     s.apply(synced.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -28,20 +26,29 @@ pub(crate) fn load(records: &Records, device: &HashMap<String, String>) -> Setti
     s
 }
 
-/// Applies records another device changed to `view`.
-pub(crate) fn reload(
-    records: &Records,
-    device: &HashMap<String, String>,
-    view: &Observable<Settings>,
-) {
-    let now = load(records, device);
-    records.actor().publish(view, |v| {
-        if *v == now {
-            return false;
-        }
-        *v = now;
-        true
-    });
+/// Load and publish on the actor. A delayed sync job must read the latest
+/// preference, not restore a snapshot taken before a local opt-out.
+pub(crate) async fn reload(records: &Arc<Records>, views: &Arc<crate::views::Views>) {
+    let actor = records.actor().clone();
+    let records = Arc::clone(records);
+    let views = Arc::clone(views);
+    let _ = actor
+        .with(move |m| {
+            let device = kv::get_or_default(&m.store, kv::key::DEVICE_SETTINGS);
+            let now = load(&records, &device);
+            if m.set_read_receipts(now.read_receipts).is_err() {
+                // The actor disables sends first. A failed cleanup is retried at flush.
+                log::warn!("could not clear pending read receipts");
+            }
+            records.actor().publish(&views.settings, |v| {
+                if *v == now {
+                    return false;
+                }
+                *v = now;
+                true
+            });
+        })
+        .await;
 }
 
 /// A server-enforced setting's write; a parent's rules may keep it as it is.
@@ -103,10 +110,19 @@ impl Core {
     pub async fn set_settings(&self, next: Settings) -> Result<(), CoreError> {
         next.validate().map_err(CoreError::Invalid)?;
         let s = self.session()?;
-        let views = std::sync::Arc::clone(&self.shared().views);
+        let views = Arc::clone(&self.shared().views);
         let before = views.settings.get();
         if next == before {
             return Ok(());
+        }
+        // A list can exceed the sync record limit even when each entry is
+        // valid. Check encoded sizes before changing any setting on the server.
+        let synced = next.synced();
+        if synced
+            .iter()
+            .any(|(_, v)| v.len() > songbird_sync::record::MAX_VALUE)
+        {
+            return Err(CoreError::Invalid("a setting is too large to sync"));
         }
         // The server's own, first.
         if next.discoverable != before.discoverable {
@@ -143,31 +159,35 @@ impl Core {
         }
         // The synced records.
         let old: HashMap<&str, String> = before.synced().into_iter().collect();
-        let edits: Vec<(String, Option<String>)> = next
-            .synced()
+        let edits: Vec<(String, Option<String>)> = synced
             .into_iter()
             .filter(|(k, v)| old.get(k) != Some(v))
             .map(|(k, v)| (k.to_owned(), Some(v)))
             .collect();
-        if !edits.is_empty() {
-            s.records.put_many(edits);
-        }
         // This device's.
         let device: HashMap<String, String> = next
             .device()
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
             .collect();
-        s.actor
-            .with(move |m| kv::put(&m.store, kv::key::DEVICE_SETTINGS, &device))
-            .await??;
         let republish = next.about != before.about
             || next.status != before.status
             || next.photo != before.photo
             || next.links != before.links;
         let rotate = profile::narrowed(&before, &next);
-        views.settings.set(next);
-        views.touch();
+        let records = Arc::clone(&s.records);
+        s.actor
+            .with(move |m| {
+                m.set_read_receipts(next.read_receipts)?;
+                kv::put(&m.store, kv::key::DEVICE_SETTINGS, &device)?;
+                if !edits.is_empty() {
+                    records.put_settings(&m.store, edits)?;
+                }
+                records.actor().replace(&views.settings, next);
+                views.touch();
+                Ok::<_, songbird_app_core::Error>(())
+            })
+            .await??;
         if republish {
             self.republish_profile(rotate).await?;
         }

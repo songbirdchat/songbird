@@ -36,6 +36,27 @@ const INFO: &[u8] = b"songbird.v1/group-receipt";
 const PER_MESSAGE: usize = 256;
 
 impl<N: Net> Messenger<N> {
+    /// Apply the synced preference before the next receipt job. A read or play
+    /// waiting for reconnect must not be sent after opting out, even on a later opt-in.
+    pub fn set_read_receipts(&mut self, enabled: bool) -> Result<()> {
+        self.read_receipts = enabled;
+        if !enabled {
+            self.drop_pending_reads()?;
+        }
+        Ok(())
+    }
+
+    fn drop_pending_reads(&self) -> Result<()> {
+        let mut pending = self.waiting_group_receipts()?;
+        let before = pending.len();
+        pending.retain(|entry| entry.kind == Kind::Delivered);
+        if pending.len() != before {
+            self.store
+                .put_secret(queue::KEY, &queue::encode(&pending))?;
+        }
+        Ok(())
+    }
+
     /// The receipt rule for this device in group `gid` (`None`: not a group of this device's).
     pub(crate) fn group_receipt_rule(&self, gid: &[u8; 16]) -> Option<tiers::Receipts> {
         let (roles, devices) = self.private_members(*gid).ok()?;
@@ -59,7 +80,7 @@ impl<N: Net> Messenger<N> {
         id: &[u8; 16],
         kind: Kind,
     ) -> Result<()> {
-        if *author == self.local.account {
+        if *author == self.local.account || self.store.is_blocked(author)? {
             return Ok(());
         }
         let Some(rule) = self.group_receipt_rule(gid) else {
@@ -67,7 +88,7 @@ impl<N: Net> Messenger<N> {
         };
         let sends = match kind {
             Kind::Delivered => rule.delivered,
-            Kind::Read | Kind::Played => rule.read,
+            Kind::Read | Kind::Played => self.read_receipts && rule.read,
             Kind::Unspecified => false,
         };
         if !sends {
@@ -104,6 +125,9 @@ impl<N: Net> Messenger<N> {
     /// [`PER_MESSAGE`]). Those for a group this device left, or the server refused, are dropped;
     /// a network failure keeps the rest for the next call.
     pub(crate) async fn flush_group_receipts(&mut self) -> Result<()> {
+        if !self.read_receipts {
+            self.drop_pending_reads()?;
+        }
         let mut pending = self.waiting_group_receipts()?;
         let mut result = Ok(());
         while let Some(gid) = pending.first().map(|e| e.group) {
@@ -139,6 +163,9 @@ impl<N: Net> Messenger<N> {
         let mut parts = Vec::new();
         let authors: BTreeSet<[u8; 16]> = entries.iter().map(|e| e.author).collect();
         for author in authors {
+            if self.store.is_blocked(&author)? {
+                continue;
+            }
             let plain = Zeroizing::new(batch_of(entries, &author).encode_to_vec());
             let keys = self.store.devices(&author)?;
             for (device, identity) in keys {
@@ -233,7 +260,7 @@ impl<N: Net> Messenger<N> {
                 if let Some(m) = self.store.message(&me, &id)? {
                     last = Received::Status {
                         id,
-                        status: m.status,
+                        status: self.visible_status(m.status),
                     };
                 }
             }

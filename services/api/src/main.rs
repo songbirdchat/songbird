@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use songbird_api::config::{ApiConfig, ApiSettings, S3Settings, SendSettings, TlsSettings};
+use songbird_api::config::{ApiConfig, ApiSettings, SendSettings, TlsSettings};
 use songbird_api::messages::{Messages, SendStack};
 use songbird_api::{ApiMetrics, App};
 use songbird_service::telemetry::Metrics;
@@ -45,33 +45,6 @@ fn tls_acceptor(t: &TlsSettings) -> Result<tokio_rustls::TlsAcceptor, BoxError> 
         .with_single_cert(chain, key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
-}
-
-fn s3_config(s: &S3Settings) -> Result<songbird_s3::Config, BoxError> {
-    let mut cfg = songbird_s3::Config::new(
-        s.addr.clone(),
-        s.bucket.clone(),
-        s.access_key.resolve()?,
-        s.secret_key.resolve()?,
-    );
-    if let (Some(ca), Some(domain)) = (&s.tls_ca, &s.tls_domain) {
-        let file = std::fs::File::open(ca)?;
-        let mut roots = rustls::RootCertStore::empty();
-        for c in CertificateDer::pem_reader_iter(BufReader::new(file)) {
-            roots.add(c?)?;
-        }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        cfg.tls = Some(songbird_s3::Tls {
-            config: Arc::new(config),
-            server_name: domain.clone(),
-        });
-        cfg.host.clone_from(domain);
-    }
-    Ok(cfg)
 }
 
 /// `PUT /v1/messages`: the send path over a send-only mailbox client (stores on the partition
@@ -280,7 +253,7 @@ fn vault(
     let Some(v) = &s.vault else {
         return Ok(None);
     };
-    let mut cfg = s3_config(&s.s3)?;
+    let mut cfg = songbird_s3::Config::from_settings(&s.s3)?;
     cfg.bucket.clone_from(&v.bucket);
     Ok(Some(songbird_api::vault::Vault::new(
         v.clone(),
@@ -410,7 +383,7 @@ async fn build(
         return Err("prelaunch groups remain, refusing to start on this registry".into());
     }
     let push_store = Arc::new(push_store(s, &registry).await?);
-    let s3 = songbird_s3::Client::new(s3_config(&s.s3)?)?;
+    let s3 = songbird_s3::Client::new(songbird_s3::Config::from_settings(&s.s3)?)?;
     s3.create_bucket().await?;
     let queue = songbird_jobs::Queue::connect(
         s.jobs.valkey.client()?,

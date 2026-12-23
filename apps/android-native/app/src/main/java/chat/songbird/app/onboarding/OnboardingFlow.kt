@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.edit
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -82,6 +83,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import chat.songbird.app.R
 import chat.songbird.app.backups.BackupSetupStep
 import chat.songbird.app.backups.TransferReceiveStep
+import chat.songbird.app.chats.GroupCandidate
+import chat.songbird.app.chats.NewGroupSheet
 import chat.songbird.app.chats.ScannerSheet
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.FieldNote
@@ -96,6 +99,7 @@ import chat.songbird.app.core.explain
 import chat.songbird.app.core.firstWord
 import chat.songbird.app.you.ServerChoiceStep
 import chat.songbird.core.CoreFailure
+import chat.songbird.core.SongbirdCore
 import chat.songbird.design.Banner
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
@@ -124,7 +128,7 @@ import chat.songbird.design.settle
 import chat.songbird.design.toast
 import kotlinx.coroutines.launch
 
-/** The steps of onboarding: a new account's, and a returning person's. */
+/** Onboarding for new and returning accounts. */
 enum class OnboardingStep(val label: String) {
     Welcome("Welcome"), Invite("Invite code"), Username("Username"), Creating("Creating your account"),
     ClaimUsername("Pick another username"), Profile("Your profile"), Recovery("Recovery key"),
@@ -166,7 +170,41 @@ class Onboarding {
 
     val step: OnboardingStep get() = path.lastOrNull() ?: OnboardingStep.Welcome
 
+    /** Once the server accepted the invite, Back must never resubmit it. */
+    private fun registered(next: OnboardingStep) {
+        invite = ""
+        path.clear()
+        path.add(next)
+    }
+
+    /** Resume only a new registration. A restore or linked device must never be shown a key. */
+    fun resumeRegistration(core: SongbirdCore) {
+        if (step != OnboardingStep.Welcome || !AppModel.prefs.getBoolean(REGISTERING, false)) return
+        if (core.account() == null || !core.isMainDevice()) {
+            AppModel.prefs.edit { remove(REGISTERING).remove(KEY_SAVED) }
+            return
+        }
+        val profile = core.profile()
+        username = profile.username.orEmpty()
+        name = profile.name
+        when {
+            username.isBlank() -> registered(OnboardingStep.ClaimUsername)
+            name.isBlank() -> registered(OnboardingStep.Profile)
+            AppModel.prefs.getBoolean(KEY_SAVED, false) -> registered(OnboardingStep.BackupOffer)
+            else -> {
+                recoveryKey = runCatching { core.recoveryKey() }.getOrNull().orEmpty()
+                registered(if (recoveryKey.isEmpty()) OnboardingStep.Profile else OnboardingStep.Recovery)
+            }
+        }
+    }
+
+    fun keySaved() {
+        AppModel.prefs.edit { putBoolean(KEY_SAVED, true) }
+        replace(OnboardingStep.BackupOffer)
+    }
+
     fun go(next: OnboardingStep) {
+        if (step == next) return
         forward = true
         path.add(next)
     }
@@ -185,20 +223,20 @@ class Onboarding {
 
     /** Creates the account and claims the username. */
     fun create() {
+        if (step != OnboardingStep.Username) return
+        val core = AppModel.core ?: return toast("Songbird is still starting.")
         val invite = OnboardingRules.normalizeInvite(invite)
         val username = username.trim()
         go(OnboardingStep.Creating)
         AppModel.scope.launch {
-            val core = AppModel.core ?: return@launch
             try {
+                // A restart must pick up the local account even if the process died while
+                // claiming its username. Save no invite, username, profile or recovery key.
+                AppModel.prefs.edit { putBoolean(REGISTERING, true).remove(KEY_SAVED) }
                 core.registerWithUsername(invite.ifEmpty { null }, username)
-                replace(OnboardingStep.Profile)
+                registered(OnboardingStep.Profile)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: CoreFailure.InvalidInvite) {
-                failToInvite()
-            } catch (e: CoreFailure.Refused) {
-                if (e.status.toInt() == 403 || e.status.toInt() == 410) failToInvite() else afterFailure(e, username)
             } catch (e: Exception) {
                 afterFailure(e, username)
             }
@@ -209,8 +247,11 @@ class Onboarding {
         if (AppModel.account != null || runCatching { AppModel.core?.account() }.getOrNull() != null) {
             // The account stands; only the username wasn't saved.
             takenName = username
-            replace(OnboardingStep.ClaimUsername)
+            registered(OnboardingStep.ClaimUsername)
+        } else if (e is CoreFailure.InvalidInvite || (e is CoreFailure.Refused && e.status.toInt() in listOf(403, 410))) {
+            failToInvite()
         } else {
+            AppModel.prefs.edit { remove(REGISTERING) }
             toast(explain(e))
             forward = false
             path.removeAt(path.lastIndex)
@@ -218,6 +259,7 @@ class Onboarding {
     }
 
     private fun failToInvite() {
+        AppModel.prefs.edit { remove(REGISTERING) }
         inviteRefused = true
         forward = false
         path.clear()
@@ -227,11 +269,15 @@ class Onboarding {
     /** Onboarding is over: the shell takes the window. */
     fun finish(welcome: String) {
         AppModel.onboarded = true
+        AppModel.prefs.edit { remove(REGISTERING).remove(KEY_SAVED) }
         toast(welcome)
         current = Onboarding()
     }
 
     companion object {
+        private const val REGISTERING = "registering"
+        private const val KEY_SAVED = "registrationKeySaved"
+
         /** The flow in progress, kept while the screen comes and goes (the core restarting). */
         var current = Onboarding()
             private set
@@ -254,7 +300,7 @@ fun OnboardingView() {
     val t = sb
     val reduce = LocalReduceMotion.current
     val shift = with(LocalDensity.current) { 24.dp.roundToPx() }
-    BackHandler(enabled = flow.path.size > 1) { flow.back() }
+    BackHandler(enabled = flow.step != OnboardingStep.Welcome) { flow.back() }
     Box(Modifier.fillMaxSize().background(t.bg), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxSize().statusBarsPadding()) {
             Header(flow)
@@ -598,8 +644,10 @@ private fun ProfileStep(flow: Onboarding) {
         saving = true
         scope.launch {
             if (AppModel.run { it.setProfile(name, "") }) {
-                flow.recoveryKey = runCatching { AppModel.core?.recoveryKey() }.getOrNull() ?: ""
-                flow.replace(OnboardingStep.Recovery)
+                AppModel.ask { it.recoveryKey() }?.let {
+                    flow.recoveryKey = it
+                    flow.replace(OnboardingStep.Recovery)
+                }
             }
             saving = false
         }
@@ -655,7 +703,7 @@ private fun RecoveryStep(flow: Onboarding) {
     StepPage(
         "Save your recovery key",
         "If you lose your phone, this key is the only way to get your messages back. Songbird can't recover it for you.",
-        actions = { SBButton("Continue", { flow.replace(OnboardingStep.BackupOffer) }, enabled = matches) },
+        actions = { SBButton("Continue", { flow.keySaved() }, enabled = matches) },
     ) {
         RecoveryKeyCard(flow.recoveryKey)
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -807,39 +855,26 @@ fun shareText(c: Context, text: String) {
     c.startActivity(Intent.createChooser(send, null))
 }
 
-/** How long a new group's link works: 7 days (as `GroupLinkShare`'s). */
-private const val GROUP_LINK_TTL: ULong = 604_800uL
-
 @Composable
-private fun ConnectStep(flow: Onboarding) {
+internal fun ConnectStep(flow: Onboarding) {
     val t = sb
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf<ConnectOption?>(null) }
     var link by remember { mutableStateOf<String?>(null) }
-    var groupName by remember { mutableStateOf("") }
-    var creating by remember { mutableStateOf(false) }
+    var choosingMembers by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
-    // The group just made and its invite link.
-    var made by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var loadingLink by remember { mutableStateOf(false) }
 
     fun makeLink() {
-        scope.launch { link = AppModel.ask { it.myInviteLink() } }
-    }
-
-    fun createGroup() {
-        val title = groupName.trim()
-        if (title.isEmpty() || creating) return
-        creating = true
+        if (loadingLink || link != null) return
+        loadingLink = true
         scope.launch {
-            val id = AppModel.ask { it.createGroup(title, emptyList()) }
-            if (id != null) {
-                groupName = ""
-                // Its link to share: joins wait for the creator's approval, for 7 days.
-                val l = AppModel.ask { it.createGroupLink(id, true, GROUP_LINK_TTL, 0u) }
-                if (l != null) made = title to l else toast("\"$title\" is ready. Share its invite link from the group's info.")
+            try {
+                link = AppModel.ask { it.myInviteLink() }
+            } finally {
+                loadingLink = false
             }
-            creating = false
         }
     }
 
@@ -853,28 +888,35 @@ private fun ConnectStep(flow: Onboarding) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Option(ConnectOption.Link, open, Icon.Share, "Share an invite link", "Send it any way you like", {
                 open = if (open == it) null else it
-                if (link == null) makeLink()
+                if (open == ConnectOption.Link) makeLink()
             }) {
                 Text("Anyone with this link can join Songbird and message you. It works for 7 days.", style = sbStyle(SBText.Small), color = t.mutedFg)
                 val l = link
-                if (l != null) LinkActions(l, context) else Spinner(20.dp)
+                when {
+                    l != null -> LinkActions(l, context)
+                    loadingLink -> Spinner(20.dp)
+                    else -> SBButton("Try again", ::makeLink, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
+                }
             }
             Option(ConnectOption.Scan, open, Icon.Scan, "Scan a friend's QR code", "When you're together", { open = if (open == it) null else it }) {
                 Text("They'll find their code in You → Your code.", style = sbStyle(SBText.Small), color = t.mutedFg)
                 SBButton("Open the camera", { scanning = true }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
             }
-            Option(ConnectOption.Group, open, Icon.Users, "Create a group and share its link", "Bring your group", { open = if (open == it) null else it }) {
-                made?.let { (title, l) ->
-                    Text("Anyone with this link can ask to join “$title”. You approve who gets in. It works for 7 days.", style = sbStyle(SBText.Small), color = t.mutedFg)
-                    LinkActions(l, context)
+            Option(ConnectOption.Group, open, Icon.Users, "Create a group", "Choose members and share a link", { open = if (open == it) null else it }) {
+                if (GroupCandidate.all().isEmpty()) {
+                    Text("Start a chat with a friend first. Then choose New group in Chats to add them and share a group link.", style = sbStyle(SBText.Small), color = t.mutedFg)
+                    SBButton("Invite a friend first", {
+                        open = ConnectOption.Link
+                        makeLink()
+                    }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
+                } else {
+                    SBButton("Choose members", { choosingMembers = true }, size = ButtonSize.Small, fill = false)
                 }
-                SBField(groupName, { groupName = it }, "e.g. Family, Book club", capitalization = KeyboardCapitalization.Words, limit = 60, onSubmit = ::createGroup, label = "Group name")
-                Text("You'll get a link to share with your group.", style = sbStyle(SBText.Small), color = t.mutedFg)
-                SBButton(if (creating) "Creating…" else "Create group", ::createGroup, size = ButtonSize.Small, fill = false, enabled = !creating && groupName.isNotBlank())
             }
         }
     }
 
+    if (choosingMembers) NewGroupSheet { choosingMembers = false }
     if (scanning) {
         ScannerSheet(onDismiss = { scanning = false }) { text ->
             scanning = false

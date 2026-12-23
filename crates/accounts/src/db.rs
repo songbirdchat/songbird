@@ -133,29 +133,12 @@ pub enum DbError {
     Statement(String),
 }
 
-/// Connects, retrying a few times when SurrealDB reports a transaction conflict: signing in
-/// and selecting a namespace and database that several clients create at the same moment
-/// conflict, and the server says to retry (found by the parallel CI run).
-async fn connect_retrying(cfg: &Config) -> Result<Client, RpcError> {
-    let mut delay = Duration::from_millis(20);
-    for _ in 0..5 {
-        match Client::connect(cfg).await {
-            Err(RpcError::Server { code, .. })
-                if code == songbird_surreal::CODE_TRANSACTION_CONFLICT =>
-            {
-                tokio::time::sleep(delay).await;
-                delay *= 2;
-            }
-            r => return r,
-        }
-    }
-    Client::connect(cfg).await
-}
-
 /// A reconnecting SurrealDB handle.
 pub struct Db {
     cfg: Config,
     current: tokio::sync::Mutex<Option<Client>>,
+    #[cfg(test)]
+    failures: Option<tokio::sync::Mutex<std::collections::VecDeque<DbError>>>,
 }
 
 impl std::fmt::Debug for Db {
@@ -172,10 +155,12 @@ impl Db {
     /// # Errors
     /// [`DbError`].
     pub async fn connect(cfg: Config) -> Result<Self, DbError> {
-        let c = connect_retrying(&cfg).await?;
+        let c = Client::connect(&cfg).await?;
         Ok(Self {
             cfg,
             current: tokio::sync::Mutex::new(Some(c)),
+            #[cfg(test)]
+            failures: None,
         })
     }
 
@@ -195,7 +180,7 @@ impl Db {
         {
             return Ok(c.clone());
         }
-        let c = connect_retrying(&self.cfg).await?;
+        let c = Client::connect(&self.cfg).await?;
         *cur = Some(c.clone());
         Ok(c)
     }
@@ -211,6 +196,14 @@ impl Db {
         sql: &str,
         vars: Vec<(String, Value)>,
     ) -> Result<Vec<Value>, DbError> {
+        #[cfg(test)]
+        if let Some(failures) = &self.failures {
+            return failures
+                .lock()
+                .await
+                .pop_front()
+                .map_or_else(|| Ok(Vec::new()), Err);
+        }
         let c = self.client().await?;
         let results = c.query(sql, vars).await?;
         let mut out = Vec::with_capacity(results.len());
@@ -255,6 +248,25 @@ impl Db {
         }
     }
 
+    /// Installs repeatable schema definitions shared by service replicas.
+    /// Only call this for idempotent migrations, as earlier statements may have committed.
+    ///
+    /// # Errors
+    /// Returns the original database failure for a non-conflict or exhausted retry budget.
+    pub async fn install_schema(&self, schema: &'static str) -> Result<(), DbError> {
+        let mut backoff = crate::Backoff::new();
+        loop {
+            match self.exec(schema, Vec::new()).await {
+                Err(error) if crate::is_conflict(&error) => {
+                    if backoff.conflicted().await.is_err() {
+                        return Err(error);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// Runs `SurrealQL` and returns the first statement's result.
     ///
     /// # Errors
@@ -274,5 +286,171 @@ impl Db {
     /// [`DbError`].
     pub async fn exec(&self, sql: &str, vars: Vec<(String, Value)>) -> Result<(), DbError> {
         self.query(sql, vars).await.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use crate::{KeysUpdate, Registry, RegistryError};
+    use songbird_types::{AccountId, DeviceId};
+
+    // Return the specified database errors in order, then succeed. Never connect.
+    fn registry(failures: impl IntoIterator<Item = DbError>) -> Registry {
+        let cfg = Config {
+            addr: String::new(),
+            host: String::new(),
+            tls: None,
+            user: String::new(),
+            pass: String::new(),
+            namespace: String::new(),
+            database: String::new(),
+            timeout: Duration::ZERO,
+            max_message_bytes: 0,
+        };
+        Registry {
+            db: Db {
+                cfg,
+                current: tokio::sync::Mutex::new(None),
+                failures: Some(tokio::sync::Mutex::new(failures.into_iter().collect())),
+            },
+        }
+    }
+
+    fn rpc_conflict() -> DbError {
+        DbError::Rpc(RpcError::Server {
+            code: songbird_surreal::CODE_TRANSACTION_CONFLICT,
+            message: String::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn blocking_retries_only_explicit_conflicts_and_preserves_policy() {
+        let owner = [1; 16];
+        let pair = [2; 16];
+        let account = AccountId::from_bytes(owner);
+        let conflict = || {
+            registry([
+                rpc_conflict(),
+                DbError::Statement(TRANSACTION_CONFLICT.into()),
+            ])
+        };
+        assert!(matches!(
+            conflict().add_block(&owner, &pair).await,
+            Ok(false)
+        ));
+        assert!(conflict().remove_block(&owner, &pair).await.is_ok());
+        assert!(conflict().set_requests_off(&account, true).await.is_ok());
+        let denied =
+            |tag: &str| registry([rpc_conflict(), DbError::Statement(format!("Thrown:{tag}"))]);
+        assert!(matches!(
+            denied("full").add_block(&owner, &pair).await,
+            Err(RegistryError::Full)
+        ));
+        assert!(matches!(
+            denied("supervised").set_requests_off(&account, false).await,
+            Err(RegistryError::Supervised)
+        ));
+        let lost = registry([DbError::Rpc(RpcError::Disconnected)]);
+        assert!(lost.add_block(&owner, &pair).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_schema_setup_retries_only_explicit_write_conflicts() {
+        let db = registry([
+            rpc_conflict(),
+            DbError::Statement(TRANSACTION_CONFLICT.into()),
+        ])
+        .db;
+        assert!(
+            db.install_schema("DEFINE TABLE IF NOT EXISTS t")
+                .await
+                .is_ok()
+        );
+        let denied = registry([
+            rpc_conflict(),
+            DbError::Statement("PermissionDenied".into()),
+        ])
+        .db;
+        assert!(
+            matches!(denied.install_schema("DEFINE TABLE IF NOT EXISTS t").await,
+            Err(DbError::Statement(kind)) if kind == "PermissionDenied")
+        );
+        let ambiguous = registry([DbError::Rpc(RpcError::Disconnected)]).db;
+        assert!(matches!(
+            ambiguous
+                .install_schema("DEFINE TABLE IF NOT EXISTS t")
+                .await,
+            Err(DbError::Rpc(RpcError::Disconnected))
+        ));
+        assert!(
+            registry([rpc_conflict()])
+                .db
+                .exec("CREATE t", Vec::new())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_contention_retries_but_policy_and_version_rejections_stand() {
+        let account = AccountId::from_bytes([1; 16]);
+        let put = async |r: Registry| {
+            r.put_profile_as(&account, 1, b"profile", &[2; 16], false, true)
+                .await
+        };
+        assert!(
+            put(registry([
+                DbError::Statement(TRANSACTION_CONFLICT.into()),
+                rpc_conflict()
+            ]))
+            .await
+            .is_ok()
+        );
+        let rejected =
+            |tag: &str| registry([rpc_conflict(), DbError::Statement(format!("Thrown:{tag}"))]);
+        assert!(matches!(
+            put(rejected("rollback")).await,
+            Err(RegistryError::Rollback)
+        ));
+        assert!(matches!(
+            put(rejected("primary")).await,
+            Err(RegistryError::NotPrimary)
+        ));
+        assert!(matches!(
+            put(rejected("supervised")).await,
+            Err(RegistryError::Supervised)
+        ));
+    }
+
+    #[tokio::test]
+    async fn prekey_uploads_retry_rpc_conflicts_but_preserve_identity_checks() {
+        let device = DeviceId::from_bytes([2; 16]);
+        let put = async |r: Registry| r.put_keys(&device, &KeysUpdate::default(), 10).await;
+        assert!(put(registry([rpc_conflict()])).await.is_ok());
+        assert!(matches!(
+            put(registry([DbError::Statement("Thrown:identity".into())])).await,
+            Err(RegistryError::IdentityMismatch)
+        ));
+    }
+
+    #[tokio::test]
+    async fn package_uploads_retry_rpc_conflicts_but_never_ambiguous_failures() {
+        let device = DeviceId::from_bytes([2; 16]);
+        let packages = async |r: Registry| r.put_key_packages(&device, &[], None, 10).await;
+        assert!(packages(registry([rpc_conflict()])).await.is_ok());
+        assert!(matches!(
+            packages(registry([DbError::Statement("AlreadyExists".into())])).await,
+            Err(RegistryError::Duplicate)
+        ));
+        assert!(matches!(
+            packages(registry([DbError::Statement("Thrown:full".into())])).await,
+            Err(RegistryError::Full)
+        ));
+        assert!(
+            packages(registry([DbError::Rpc(RpcError::Timeout)]))
+                .await
+                .is_err()
+        );
     }
 }

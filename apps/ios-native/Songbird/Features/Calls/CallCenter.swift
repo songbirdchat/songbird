@@ -5,6 +5,12 @@ import PushKit
 import SongbirdCore
 import UIKit
 
+extension ChatEntry {
+    var canStartCall: Bool {
+        (kind == .direct || kind == .group) && !request && !blocked && !leftGroup
+    }
+}
+
 /// Calls through the system (carried over): CallKit shows and answers them,
 /// on a locked phone too, and PushKit wakes the app for a ring.
 ///
@@ -90,16 +96,20 @@ final class CallCenter: NSObject {
 
     /// Starts a call in `chat`: a person's (1:1) or a group's.
     func call(_ chat: ChatEntry, video: Bool) {
+        guard chat.canStartCall else { return }
         Task { await place(chat: chat.id, group: chat.isGroup, name: chat.displayTitle, video: video) }
     }
 
     func place(chat: Data, group: Bool, name: String, video: Bool) async {
+        let model = AppModel.shared
+        guard !group || model.chat(chat)?.canStartCall == true else { return }
         guard await Self.microphoneAllowed() else {
             permission = MicPermission(call: nil) { await CallCenter.shared.place(chat: chat, group: group, name: name, video: video) }
             return
         }
+        // The group can change while the system permission sheet is open.
+        guard !group || model.chat(chat)?.canStartCall == true else { return }
         Self.manualAudio(true)
-        let model = AppModel.shared
         let started: Data? = group
             ? await model.ask { try await $0.startGroupCall(group: chat, video: video) }
             : await model.ask { try await $0.startCall(peer: chat, video: video) }

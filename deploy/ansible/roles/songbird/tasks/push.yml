@@ -4,6 +4,18 @@
 # readable by the push container's own uid only (`push_uid`, no other service's), and mounted into the push container only. The
 # credential-scope check (cargo xtask secret-scope) fails CI if any other file in deploy/
 # names them; verify-push-credentials.yml checks the running containers after every rollout.
+- name: Require credentials for enabled providers
+  ansible.builtin.assert:
+    that:
+      - secrets[item] | default('', true) | trim not in ['', 'CHANGE_ME']
+    fail_msg: "Missing push credential {{ item }}. Complete the environment's SOPS file."
+    quiet: true
+  loop: >-
+    {{ ['push_x25519_key', 'push_db_password_push']
+       + (['push_apns_key_p8', 'push_apns_team_id', 'push_apns_key_id'] if push_providers.apns else [])
+       + (['push_fcm_service_account_json'] if push_providers.fcm else [])
+       + (['push_vapid_key_pem'] if push_providers.webpush else []) }}
+
 - name: Push secrets directory (push's uid only)
   ansible.builtin.file:
     path: /etc/songbird/secrets/push
@@ -33,9 +45,11 @@
   loop_control:
     label: "{{ item.name }}"
   no_log: true
+  register: push_files_installed
 
 - name: Push configuration
   ansible.builtin.template:
     src: push.toml.j2
     dest: /etc/songbird/push.toml
     mode: "0644"
+  register: push_config

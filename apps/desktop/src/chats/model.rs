@@ -515,6 +515,7 @@ mod tests {
         ChatItem {
             id: [n; 16],
             kind: ChatKind::Direct,
+            left_group: false,
             title: title.into(),
             last_ms: u64::from(n) * 1000,
             preview: "Hello".into(),

@@ -38,7 +38,9 @@ final class AppModel {
     private(set) var restarting = false
     /// SwiftUI can coalesce a fast restart into one redraw while the app is away.
     private(set) var storeGeneration = 0
-    private(set) var account: AccountInfo?
+    private(set) var account: AccountInfo? {
+        didSet { if oldValue?.id != account?.id { gifShelf = GifShelf() } }
+    }
     private(set) var link: LinkState = .off
     private(set) var call: CallInfo?
     /// A call going on on another of this account's devices, which this phone may carry on
@@ -78,7 +80,7 @@ final class AppModel {
     /// The latest nudge: who, and when (the open chat with them shakes).
     private(set) var nudge: (account: Data, at: Date)?
     /// A chat a notification asked to open.
-    var openRequest: Data?
+    var openRequest: NoticeOpen?
     /// A Songbird link to follow (a scanned code, a tapped link): the shell opens what it names.
     var pendingLink: String?
     /// Photos opened, by account, with the object they came from.
@@ -93,6 +95,7 @@ final class AppModel {
     private var bump = 0
 
     @ObservationIgnored private(set) var core: SongbirdCore?
+    var gifShelf = GifShelf()
     @ObservationIgnored private var readers: [Task<Void, Never>] = []
     @ObservationIgnored private var asking: [Data: UUID] = [:]
     @ObservationIgnored private var fetchingPhoto: Set<Data> = []
@@ -227,6 +230,10 @@ final class AppModel {
                 // before unblocking the app lock check or the home screen icon task.
                 if state == .ready, let opened = m.core {
                     m.account = opened.account()
+                    // populates the chat list before Ready. Replace the parked
+                    // snapshot once, without flashing "Chat not found" in between.
+                    m.adoptChats(opened.chatList().chats)
+                    if m.account == nil { m.openRequest = nil }
                     m.link = opened.link()
                     m.adopt(opened.settings())
                     m.plan = opened.plan()
@@ -245,6 +252,10 @@ final class AppModel {
                 }
             }
             read(core.accounts()) { m, a in
+                // A just-created core initially publishes nil. Keep the current shell or
+                // onboarding flow mounted until the ready snapshot resolves the account.
+                if a.account == nil, m.restarting || m.core?.account() != nil { return }
+                if m.account != nil, a.account == nil { m.openRequest = nil }
                 m.account = a.account
                 if a.account != nil { Push.send() }
             }
@@ -265,7 +276,15 @@ final class AppModel {
             // What this account's other devices call this phone ("Moved to Radu's iPhone").
             try? core.setDeviceName(name: Self.deviceName())
             CallVideo.shared.start(core)
-            read(core.chatLists()) { m, l in m.chats = l.chats; m.updateBadge(); Notices.clearRead(l.chats) }
+            read(core.chatLists()) { m, list in
+                guard m.ready else { return }
+                // The initial blank stream event can arrive after the ready event.
+                if list.chats.isEmpty, !m.chats.isEmpty, let current = m.core {
+                    m.adoptChats(current.chatList().chats)
+                } else {
+                    m.adoptChats(list.chats)
+                }
+            }
             // Starting again, the conversation on screen stays until the screen opens it in the
             // new core, which starts with none open.
             keptConversation = restarting && conversation.chat != nil
@@ -494,6 +513,12 @@ final class AppModel {
             await closing.value
             UIApplication.shared.endBackgroundTask(task)
         }
+    }
+
+    private func adoptChats(_ entries: [ChatEntry]) {
+        chats = entries
+        updateBadge()
+        Notices.clearRead(entries)
     }
 
     func updateBadge() {

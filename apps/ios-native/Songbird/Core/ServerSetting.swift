@@ -42,13 +42,30 @@ enum ServerSetting {
             return Endpoints.at(d) == self ? d : nil
         }
 
+        // These are base addresses. Never persist embedded credentials or
+        // discard parts of a URL when constructing request paths.
+        private static func base(_ value: String) -> URL? {
+            guard let url = URL(string: value), let host = url.host(), !host.isEmpty,
+                  url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
+                  let separator = value.range(of: "://") else { return nil }
+            // Foundation gives nil for a missing port, an explicit empty one
+            // and an integer overflow. Only the first may use the default.
+            let authority = value[separator.upperBound...].prefix { $0 != "/" }
+            if let port = url.port {
+                guard (1...65535).contains(port) else { return nil }
+            } else if authority.contains(":") && !authority.hasSuffix("]") {
+                return nil
+            }
+            return url
+        }
+
         /// What's wrong with these addresses, in the words the screen shows; `nil` when they
         /// can be used. The core checks them again as it starts.
         var problem: String? {
-            guard let url = URL(string: api), let host = url.host(), !host.isEmpty, url.query == nil else {
+            guard let url = Self.base(api), let host = url.host() else {
                 return "The server address isn't a web address."
             }
-            if url.scheme != "https" && !(url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)) {
+            if url.scheme != "https" && !(url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host.lowercased())) {
                 return "The server address must start with https://."
             }
             guard Self.isHostName(apiName) else { return "The server name isn't a host name." }
@@ -58,8 +75,8 @@ enum ServerSetting {
                 return "The delivery address is a host and a port, like ws.example.org:443."
             }
             guard Self.isHostName(wsName) else { return "The delivery name isn't a host name." }
-            guard let b = URL(string: billing), b.scheme == "https", b.host() != nil else {
-                return "The payments address must start with https://."
+            guard let b = Self.base(billing), b.scheme == "https" else {
+                return "Enter a valid https:// address for payments."
             }
             if let relay = contentRelay, !Self.isHostName(relay) {
                 return "The link preview relay isn't a host name."

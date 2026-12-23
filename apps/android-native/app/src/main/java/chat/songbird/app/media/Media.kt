@@ -76,6 +76,7 @@ class FileRef(
     val removed: Boolean = false,
     /** On this device already. One that isn't waits for a tap unless auto-download fetches it. */
     val downloaded: Boolean = true,
+    val gif: Boolean = false,
 ) {
     val key: String get() = "${author.hex()}-${id.hex()}-$idx"
     override fun equals(other: Any?) = other is FileRef && other.key == key
@@ -85,7 +86,7 @@ class FileRef(
     val poster: FileRef get() = FileRef(author, id, idx + 10_000u)
 
     companion object {
-        fun of(m: MessageEntry, idx: UInt = 0u) = FileRef(m.author, m.id, idx, m.removed, m.downloaded)
+        fun of(m: MessageEntry, idx: UInt = 0u) = FileRef(m.author, m.id, idx, m.removed, m.downloaded, (m.body as? MessageBody.Image)?.gif == true)
     }
 }
 
@@ -156,10 +157,26 @@ object MediaCache {
         return image
     }
 
-    /** Clears what an earlier run left in the temporary place. */
+    /**
+     * Detach last run's plaintext files before any screen can create new ones. The slow
+     * recursive deletes run off the main thread. A killed sweep is retried next launch.
+     */
     fun sweep(c: Context) {
-        File(c.cacheDir, "open").deleteRecursively()
-        File(c.cacheDir, "outgoing").deleteRecursively()
+        val root = c.cacheDir
+        val trash = File(root, "retired-media")
+        for (dir in listOf("open", "outgoing", "shared", "scene", "story", "once")) {
+            val old = File(root, dir)
+            if (old.exists()) {
+                trash.mkdirs()
+                old.renameTo(File(trash, java.util.UUID.randomUUID().toString()))
+            }
+        }
+        Thread {
+            trash.deleteRecursively()
+            // Older versions created Story clips directly under cacheDir.
+            val legacy = Regex("""story-[0-9]+[.](mp4|m4a)""")
+            root.listFiles()?.forEach { if (legacy.matches(it.name)) it.delete() }
+        }.start()
     }
 
     /** Decodes a picture, scaled so its longest side is at most `maxSide`. */
@@ -168,7 +185,11 @@ object MediaCache {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(data))) { d, info, _ ->
                 val w = info.size.width; val h = info.size.height
                 val side = maxOf(w, h)
-                if (side > maxSide) d.setTargetSize(w * maxSide / side, h * maxSide / side)
+                if (side > maxSide) {
+                    // A long panorama can round its short side to zero or overflow the product.
+                    fun scaled(n: Int) = maxOf(1, (n.toLong() * maxSide / side).toInt())
+                    d.setTargetSize(scaled(w), scaled(h))
+                }
                 d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
         } else {
@@ -216,14 +237,23 @@ object Files {
  * a failed download offers Retry. A photo or video being sent shows its upload.
  */
 @Composable
-fun MessageImage(ref: FileRef, modifier: Modifier = Modifier, aspect: Float? = null, video: Boolean = false, blurhash: String = "") {
+fun MessageImage(ref: FileRef, modifier: Modifier = Modifier, aspect: Float? = null, video: Boolean = false, blurhash: String = "", inlineGif: Boolean = false) {
     val t = sb
     var image by remember(ref) { mutableStateOf(MediaCache.cachedImage(if (video) ref.poster else ref)) }
+    var gif by remember(ref) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
     var failed by remember(ref) { mutableStateOf(false) }
     var tries by remember(ref) { mutableIntStateOf(0) }
     val blur = remember(blurhash, aspect) { Blur.image(blurhash, aspect ?: 1f) }
     LaunchedEffect(ref, ref.downloaded, ref.removed, tries) {
-        if (ref.removed) { image = null; return@LaunchedEffect }
+        if (ref.removed) { image = null; gif = null; return@LaunchedEffect }
+        if (ref.gif && !video) {
+            if (gif == null && (ref.downloaded || tries > 0)) {
+                failed = false
+                gif = MediaCache.bytes(ref)?.let { decodeGif(it, 640) }
+                failed = gif == null
+            }
+            return@LaunchedEffect
+        }
         image = MediaCache.cachedImage(if (video) ref.poster else ref)
         if (image != null || !(ref.downloaded || tries > 0)) return@LaunchedEffect
         failed = false
@@ -244,6 +274,7 @@ fun MessageImage(ref: FileRef, modifier: Modifier = Modifier, aspect: Float? = n
                 standIn()
                 Pill(Icon.Trash, "Deleted to free space", null)
             }
+            gif != null -> GifPlayer(checkNotNull(gif), Modifier.fillMaxSize(), crop = true, inlineGif = inlineGif)
             shown != null -> Image(shown.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else -> {
                 standIn()
@@ -333,6 +364,7 @@ object Outgoing {
         if (gif) {
             val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(data, 0, data.size, b)
+            if (b.outWidth <= 0 || b.outHeight <= 0) return@withContext null
             val still = MediaCache.decode(data, 64)
             return@withContext FileToSend(data, "image/gif", "animation.gif", b.outWidth.toUInt(), b.outHeight.toUInt(), 0u, false, true, ByteArray(0), still?.let { Blur.hash(it) } ?: "")
         }
@@ -363,12 +395,12 @@ object Outgoing {
 
     /** A picked photo by its content uri. */
     suspend fun photo(c: Context, uri: Uri, hd: Boolean): FileToSend? {
-        val data = withContext(Dispatchers.IO) { runCatching { c.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() } ?: return null
+        val data = withContext(Dispatchers.IO) { runCatching { c.contentResolver.openInputStream(uri)?.use { it.readAttachment() } }.getOrNull() } ?: return null
         return photo(data, hd)
     }
 
     suspend fun video(c: Context, uri: Uri): FileToSend? = withContext(Dispatchers.IO) {
-        val data = runCatching { c.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: return@withContext null
+        val data = runCatching { c.contentResolver.openInputStream(uri)?.use { it.readAttachment() } }.getOrNull() ?: return@withContext null
         val mmr = MediaMetadataRetriever()
         var w = 0; var h = 0; var ms = 0L
         try {
@@ -388,7 +420,7 @@ object Outgoing {
     }
 
     suspend fun document(c: Context, uri: Uri): FileToSend? = withContext(Dispatchers.IO) {
-        val data = runCatching { c.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: return@withContext null
+        val data = runCatching { c.contentResolver.openInputStream(uri)?.use { it.readAttachment() } }.getOrNull() ?: return@withContext null
         val name = Files.name(c, uri) ?: "file"
         val mime = c.contentResolver.getType(uri) ?: Files.mime(name)
         FileToSend(data, mime, name, 0u, 0u, 0u, false, false, ByteArray(0), "")

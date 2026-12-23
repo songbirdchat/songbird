@@ -71,8 +71,8 @@ async fn a_backup_brings_the_account_back_on_a_new_phone() {
 
     // --- The recovery key: made once, the same every time it's shown.
     let key = ana.core.recovery_key().unwrap();
-    assert_eq!(ana.core.recovery_key().unwrap(), key);
-    assert_eq!(key.split('-').count(), 16, "{key:?} in groups of four");
+    assert!(ana.core.recovery_key().unwrap().eq(&key));
+    assert_eq!(key.split('-').count(), 16);
 
     // --- Settings are checked before they're kept.
     let bad = BackupConfig {
@@ -222,7 +222,7 @@ async fn a_backup_brings_the_account_back_on_a_new_phone() {
     })
     .await;
     // The key came with it, and backups go on where they were.
-    assert_eq!(ana2.core.recovery_key().unwrap(), key);
+    assert!(ana2.core.recovery_key().unwrap().eq(&key));
     assert!(ana2.core.backup_config().await.unwrap().on);
     until(&mut ana2.core.link().changes(), 30, |l| {
         (*l == songbird_session::Link::Connected).then_some(())
@@ -270,7 +270,7 @@ async fn a_backup_brings_the_account_back_on_a_new_phone() {
         _ => None,
     })
     .await;
-    assert_eq!(shown, digits);
+    assert!(shown.eq(&digits));
     assert!(ana3.core.account().get().is_none());
     ana3.core.transfer_confirm(true);
     ana2.core.transfer_send().await.unwrap();

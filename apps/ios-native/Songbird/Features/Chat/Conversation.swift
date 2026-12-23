@@ -1,3 +1,4 @@
+import Combine
 import SongbirdCore
 import SwiftUI
 
@@ -6,6 +7,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class ConversationState {
+    @ObservationIgnored let composerWillFocus = PassthroughSubject<Void, Never>()
+    @ObservationIgnored let controlsTop = CurrentValueSubject<CGFloat?, Never>(nil)
     @ObservationIgnored var composerFrame = CGRect.zero
     @ObservationIgnored var textSubmittedMs: UInt64 = 0
     let chatId: Data
@@ -108,6 +111,7 @@ struct ConversationScreen: View {
     let chatId: Data
     @State private var state: ConversationState
     @State private var deleting: [MessageEntry] = []
+    @State private var revision: MediaRevision?
     @State private var privateReply: MessageEntry?
     @State private var forwarding: [MessageEntry] = []
     @State private var info: MessageEntry?
@@ -126,7 +130,6 @@ struct ConversationScreen: View {
     @State private var expiredDeadline: UInt64 = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sb) private var sb
-    @Environment(\.scenePhase) private var phase
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(chatId: Data) {
@@ -170,6 +173,7 @@ struct ConversationScreen: View {
                 changes: state.changes,
                 calls: model.callHistory.filter { $0.chat == chatId },
                 group: chat?.isGroup ?? false,
+                leftGroup: chat?.leftGroup == true,
                 ink: ink,
                 onAction: act,
                 onCallBack: callable ? { call(video: $0) } : nil,
@@ -177,7 +181,13 @@ struct ConversationScreen: View {
                 onHold: { hold($0) }
             )
             .environment(\.openURL, OpenURLAction { open($0) })
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // The visible list ends above the entire control area, including
+                // reply/edit, a growing field or read-only actions.
+                bottom.onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                    state.controlsTop.send($0)
+                }
+            }
             } else {
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,7 +197,6 @@ struct ConversationScreen: View {
         .environment(\.messageActions, actions)
         .background(ChatWallpaper(ink: ink, themed: (chat?.theme ?? 0) != 0, scene: SceneRef(chat: chat)).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar { header }
         // A new core has no open chat. Reopen this screen's chat even if the whole
         // restart happened between two frames or the screen appeared during startup.
@@ -197,7 +206,6 @@ struct ConversationScreen: View {
             let resuming = model.keptConversation && model.conversation.chat == chatId
             try? await model.core?.openChat(chat: chatId, window: 80)
             guard !Task.isCancelled, !resuming else { return }
-            try? await model.core?.markRead(chat: chatId)
             await state.refreshDetails(group: chat?.isGroup ?? false)
             // The reaction bar's most-used emoji, including what was sent since.
             await EmojiStore.shared.refresh()
@@ -215,6 +223,21 @@ struct ConversationScreen: View {
         // may already be in the view, and closing would empty its screen.
         .onDisappear { model.closeChat(chatId) }
         .modifier(Shake(amount: shaking ? 1 : 0))
+        .onChange(of: chat?.leftGroup) { previous, left in
+            guard let left else { return }
+            if left {
+                present(nil)
+                reacting = nil
+                revision = nil
+                deleting = []
+                state.replyTo = nil
+            } else if previous == true {
+                // A rejoin must not restore a reply or edit from the previous membership.
+                state.replyTo = nil
+                state.editing = nil
+            }
+            Task { await state.refreshDetails(group: chat?.isGroup == true) }
+        }
         .onChange(of: model.nudge?.at) { _, _ in
             // Under Reduce Motion the buzz carries it, without the swing.
             guard model.nudge?.account == chatId, !reduceMotion else { return }
@@ -226,7 +249,6 @@ struct ConversationScreen: View {
             Task { await state.refreshDetails(group: true) }
         }
         .onChange(of: live.last?.id) { _, _ in
-            if phase == .active { Task { try? await model.core?.markRead(chat: chatId) } }
             Task { await state.refreshDetails(group: chat?.isGroup ?? false) }
         }
     }
@@ -234,12 +256,20 @@ struct ConversationScreen: View {
     private var messageActions: some View {
         conversationContent
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
-            if deleting.allSatisfy({ $0.mine && $0.body != .deleted && Times.nowMs - $0.sentMs < 2 * 86_400_000 }) {
+            let now = Times.nowMs
+            if chat?.leftGroup != true, deleting.allSatisfy({ $0.mine && $0.body != .deleted && $0.sentMs <= now && now - $0.sentMs < 2 * 86_400_000 }) {
                 Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
-            } else if chat?.isGroup == true, state.details?.mayModerate == true, deleting.count == 1 {
+            } else if chat?.isGroup == true, chat?.leftGroup != true, state.details?.mayModerate == true, deleting.count == 1 {
                 Button("Delete for everyone", role: .destructive) { delete(everyone: true) }
             }
             Button("Delete for me", role: .destructive) { delete(everyone: false) }
+        }
+        .sheet(item: $revision) { request in
+            MediaRevisionSheet(request: request) { updated in
+                if let i = state.older.firstIndex(where: { $0.id == updated.id && $0.author == updated.author }) {
+                    state.older[i] = updated
+                }
+            }
         }
         .sheet(isPresented: Binding(get: { privateReply != nil }, set: { if !$0 { privateReply = nil } })) {
             if let message = privateReply { PrivateReply(message: message) }
@@ -373,12 +403,13 @@ struct ConversationScreen: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Menu { headerMenu } label: { Glyph(.more, size: 22).accessibilityLabel("More options") }
+                Menu { headerMenu } label: { Glyph(.more, size: 22) }.accessibilityLabel("More options")
             }
         }
     }
 
     private var subtitle: String {
+        if chat?.leftGroup == true { return "Read-only" }
         if model.isTyping(chatId) { return chat?.isGroup == true ? model.typingLine(chatId) : "typing…" }
         guard let chat else { return "" }
         if chat.blocked { return "Blocked" }
@@ -390,12 +421,12 @@ struct ConversationScreen: View {
             }
             if let p = model.contactPresence[chatId] { return p.line }
             if chat.timerSecs > 0 { return "Disappearing messages: \(Times.timer(UInt64(chat.timerSecs)))" }
-            return "Tap here for contact info"
+            return "Contact info"
         case .channel:
             let n = state.details?.members.count ?? 0
             return n == 1 ? "Channel · 1 follower" : "Channel · \(n) followers"
         case .group, .announcement:
-            guard let members = state.details?.members, !members.isEmpty else { return "Tap here for group info" }
+            guard let members = state.details?.members, !members.isEmpty else { return "Group info" }
             let online = members.filter { !$0.me && model.contactPresence[$0.account]?.state == .online }.count
             let people = members.count == 1 ? "1 person" : "\(members.count) people"
             return online == 0 ? people : "\(people) · \(online) online"
@@ -417,15 +448,17 @@ struct ConversationScreen: View {
                 Button { ChatActions.setMuted(chat, for: 7 * 86400); toast("Muted for 1 week") } label: { Label("Mute for 1 week", image: Icon.bellOff.rawValue) }
                 Button { ChatActions.setMuted(chat, for: UInt64.max); toast("Muted until you unmute") } label: { Label("Mute always", image: Icon.bellOff.rawValue) }
             }
-            Menu {
-                ForEach(DisappearingTimer.choices, id: \.self) { secs in
-                    Button {
-                        Task { await model.run { try await $0.setTimer(chat: chat.id, secs: secs) } }
-                    } label: {
-                        if chat.timerSecs == secs { Label(Times.timer(UInt64(secs)), systemImage: "checkmark") } else { Text(Times.timer(UInt64(secs))) }
+            if !chat.leftGroup {
+                Menu {
+                    ForEach(DisappearingTimer.choices, id: \.self) { secs in
+                        Button {
+                            Task { await model.run { try await $0.setTimer(chat: chat.id, secs: secs) } }
+                        } label: {
+                            if chat.timerSecs == secs { Label(Times.timer(UInt64(secs)), systemImage: "checkmark") } else { Text(Times.timer(UInt64(secs))) }
+                        }
                     }
-                }
-            } label: { Label("Disappearing messages", image: Icon.timer.rawValue) }
+                } label: { Label("Disappearing messages", image: Icon.timer.rawValue) }
+            }
             if chat.kind == .direct && (model.settings?.nudges ?? true) {
                 Button {
                     if UserDefaults.standard.bool(forKey: "nudge.asked") { sendNudge() } else { askNudge = true }
@@ -450,11 +483,7 @@ struct ConversationScreen: View {
         }
     }
 
-    /// A person or a group, not a request or a blocked contact: it can be called.
-    private var callable: Bool {
-        guard let chat else { return false }
-        return (chat.kind == .direct || chat.kind == .group) && !chat.request && !chat.blocked
-    }
+    private var callable: Bool { chat?.canStartCall == true }
 
     private func call(video: Bool) {
         guard let chat else { return }
@@ -480,6 +509,12 @@ struct ConversationScreen: View {
             }
             .background(.bar)
             .accessibilityLabel("You blocked this contact. Tap to unblock.")
+        } else if let chat, chat.leftGroup {
+            Text(chat.kind == .channel ? "You’re no longer a member of this channel." : "You’re no longer a member of this group.")
+                .sbFont(.small).foregroundStyle(sb.mutedFg)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(16)
+                .background(.bar)
         } else if state.details?.removalPending == true {
             Text("Sending paused until an admin removes an unlinked device.")
                 .sbFont(.small).padding(16).frame(maxWidth: .infinity).background(.bar)
@@ -551,6 +586,12 @@ struct ConversationScreen: View {
 
     private func act(_ action: MessageAction, _ messages: [MessageEntry]) {
         guard let m = messages.first else { return }
+        if chat?.leftGroup == true {
+            switch action {
+            case .reply, .revise, .edit, .pin, .react, .reactEmoticon, .reactMore: return
+            default: break
+            }
+        }
         switch action {
         case .reply: state.replyTo = m; state.editing = nil
         case .privateReply: if m.canReplyPrivately { privateReply = m }
@@ -574,6 +615,8 @@ struct ConversationScreen: View {
                     await state.refreshDetails(group: chat?.isGroup ?? false)
                 }
             }
+        case .revise(let mode):
+            if messages.count == 1, m.mayRevise(mode) { revision = MediaRevision(message: m, mode: mode) }
         case .edit: state.editing = m; state.replyTo = nil
         case .info: info = m
         case .select: state.selecting = true; state.selected = Set(messages.map(\.id))
@@ -599,6 +642,7 @@ struct ConversationScreen: View {
     }
 
     private func delete(everyone: Bool) {
+        guard !everyone || chat?.leftGroup != true else { return }
         let gone = deleting
         deleting = []
         state.selecting = false
@@ -633,11 +677,6 @@ extension EnvironmentValues {
     @Entry var messageActions: MessageActions?
 }
 
-/// The timer choices.
-enum DisappearingTimer {
-    static let choices: [UInt32] = [0, 3600, 8 * 3600, 86400, 7 * 86400, 28 * 86400, 90 * 86400]
-}
-
 extension MessageEntry {
     /// The words a copy takes.
     var copyText: String {
@@ -669,6 +708,7 @@ extension MessageEntry {
 
 /// What a message's menu does.
 enum MessageAction {
+    case revise(RevisionMode)
     case reply, privateReply, senderProfile, saveMedia, copy, forward, star, pin(UInt32), edit, info, select, delete
     case react(String)
     /// An installed emoticon as the reaction.
@@ -691,6 +731,7 @@ struct MessageList: View {
     /// The chat's calls from the call history, placed by time the same way.
     var calls: [CallEntry] = []
     let group: Bool
+    let leftGroup: Bool
     let ink: BubbleInk
     let onAction: (MessageAction, [MessageEntry]) -> Void
     /// Starts a call with the given media (true: video); nil when the chat can't be called.
@@ -699,17 +740,50 @@ struct MessageList: View {
     var onSafety: (() -> Void)?
     /// A message held: lifted with its reaction bar and actions (MessageFocusView).
     var onHold: ((MessageFocus) -> Void)?
-    @State private var atBottom = true
+    private enum Position {
+        case bottom, near, history
+
+        init(gap: CGFloat) {
+            self = gap <= 1 ? .bottom : gap <= 32 ? .near : .history
+        }
+    }
+
+    // Keep pixel changes out of SwiftUI state. Only crossing an edge
+    // should redraw the list. Either edge can move on its own.
+    private struct ListEnd: Equatable {
+        let y: CGFloat
+        let latest: Data?
+    }
+
+    private final class Edges {
+        var end: ListEnd?
+        var viewport: CGFloat?
+    }
+
+    @Environment(\.scenePhase) private var phase
+    @State private var edges = Edges()
+    @State private var visibleLatest: Data?
+    @State private var position = Position.bottom
+    private var atBottom: Bool { position == .bottom }
+
+    private func updatePosition() {
+        guard let end = edges.end, let viewport = edges.viewport else { return }
+        let next = Position(gap: end.y - viewport)
+        let visible = next == .bottom ? end.latest : nil
+        if visibleLatest != visible { visibleLatest = visible }
+        if position != next { position = next }
+    }
     @State private var openedMs = Times.nowMs
     @State private var unseen = 0
     /// Set once the list stands at its end after opening: older pages load only from then.
     @State private var settled = false
     @Environment(\.sb) private var sb
 
-    private var typing: Bool { AppModel.shared.isTyping(state.chatId) }
+    private var typing: Bool { !leftGroup && AppModel.shared.isTyping(state.chatId) }
 
     var body: some View {
         let items = Self.items(messages)
+        let latest = messages.last?.id
         let latestMine = messages.last(where: \.mine)?.id
         // Calls older than the loaded messages wait until those are loaded, unless the chat's
         // start is shown.
@@ -765,28 +839,53 @@ struct MessageList: View {
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                     Color.clear.frame(height: 8).id("bottom")
-                        .onAppear {
-                            atBottom = true
-                            unseen = 0
-                            Task { try? await AppModel.shared.core?.markRead(chat: state.chatId) }
-                        }
-                        .onDisappear { atBottom = false }
+                }
+                // Lazy rows can remain mounted hundreds of points offscreen.
+                // Measure the actual end instead of inferring it from onAppear.
+                .onGeometryChange(for: ListEnd.self) {
+                    ListEnd(y: $0.frame(in: .global).maxY, latest: latest)
+                } action: { edge in
+                    edges.end = edge
+                    updatePosition()
                 }
             }
             .defaultScrollAnchor(.bottom)
+            .onReceive(state.controlsTop) { viewport in
+                edges.viewport = viewport
+                updatePosition()
+            }
+            .onChange(of: atBottom) { _, reached in
+                guard reached else { return }
+                unseen = 0
+            }
+            // Only acknowledge the newest message once its layout is at the
+            // visible end. A new row or reactivation can leave the end Y unchanged.
+            .task(id: phase == .active ? visibleLatest : nil) {
+                guard phase == .active, let latest, visibleLatest == latest else { return }
+                try? await AppModel.shared.core?.markRead(chat: state.chatId)
+            }
+            .onReceive(state.composerWillFocus) {
+                // A few points of drift disable the system's bottom anchoring.
+                // Restore it before UIKit starts resizing for the keyboard.
+                guard position == .near else { return }
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
             .scrollDismissesKeyboard(.interactively)
             .task {
-                // Opened at the end, laid out with every row: the anchor's estimate is made
-                // good once the rows exist, then older pages may load.
-                await Task.yield()
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
+                // A short conversation is already bottom-aligned. Forcing a second scroll
+                // during navigation can place every row below the composer. Only correct
+                // the lazy stack's estimate for a full page.
+                if !start {
+                    await Task.yield()
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
                 try? await Task.sleep(for: .milliseconds(300))
                 settled = true
             }
             .overlay(alignment: .bottomTrailing) {
-                if !atBottom {
+                if position == .history || unseen > 0 {
                     JumpToLatest(unseen: unseen) {
                         withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
@@ -857,7 +956,7 @@ struct MessageList: View {
                 .holdToFocus(enabled: !state.selecting && item.m.body != .deleted) { frame in
                     onHold?(MessageFocus(item: item, members: members, frame: frame, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }))
                 }
-                .swipeToReply(enabled: !state.selecting && item.m.body != .deleted) { onAction(.reply, [item.m]) }
+                .swipeToReply(enabled: !leftGroup && !state.selecting && item.m.body != .deleted) { onAction(.reply, [item.m]) }
         }
         .background(state.highlight == item.id ? sb.highlight.opacity(0.5) : (picked ? sb.accent.opacity(0.5) : .clear))
         .onTapGesture {
@@ -974,10 +1073,14 @@ struct MessageMenu: View {
 
     // Reacting is the bar above the held message (ReactionBar), not a row here.
     var body: some View {
-        Button { onAction(.reply) } label: { Label("Reply", image: Icon.reply.rawValue) }
+        let left = AppModel.shared.chat(m.chat)?.leftGroup == true
+        if !left {
+            Button { onAction(.reply) } label: { Label("Reply", image: Icon.reply.rawValue) }
+        }
         if group && m.canReplyPrivately {
             Button { onAction(.privateReply) } label: { Label("Reply privately", systemImage: "person.crop.circle.badge.plus") }
         }
+        if !album { MediaEditActions(m: m) { onAction(.revise($0)) } }
         if !album && m.isVisual && !m.removed && MediaViewer.saveBlocked(m) == nil {
             Button { onAction(.saveMedia) } label: { Label("Save to Photos", image: Icon.download.rawValue) }
         }
@@ -991,7 +1094,8 @@ struct MessageMenu: View {
         if m.sticker != nil, !album {
             StickerMenuItems(m: m, perform: perform)
         }
-        if m.mine && m.isText && !album && Times.nowMs - m.sentMs < 15 * 60_000 {
+        let now = Times.nowMs
+        if !left && m.mine && m.isText && !album && m.sentMs <= now && now - m.sentMs < 900_000 {
             Button { onAction(.edit) } label: { Label("Edit", image: Icon.edit.rawValue) }
         }
         if m.mine && !album {
@@ -1001,9 +1105,9 @@ struct MessageMenu: View {
             if group && !m.mine {
                 Button { onAction(.senderProfile) } label: { Label("View sender", systemImage: "person.crop.circle") }
             }
-            if m.pinned {
+            if !left && m.pinned {
                 Button { onAction(.pin(0)) } label: { Label("Unpin", image: Icon.pin.rawValue) }
-            } else {
+            } else if !left {
                 Menu {
                     Button("24 hours") { onAction(.pin(86400)) }
                     Button("7 days") { onAction(.pin(7 * 86400)) }
@@ -1228,12 +1332,7 @@ struct SecurityNotice: View {
     static func timer(secs: UInt32, by: String?) -> String {
         let who = by ?? "You"
         guard secs > 0 else { return "\(who) turned off disappearing messages" }
-        let span: String = switch secs {
-        case 86_400: "1 day"
-        case 604_800: "1 week"
-        case 2_419_200: "4 weeks"
-        default: secs % 86_400 == 0 ? "\(secs / 86_400) days" : secs % 3600 == 0 ? "\(secs / 3600) hours" : "\(secs / 60) minutes"
-        }
+        let span = Times.timer(UInt64(secs))
         return "\(who) set messages to disappear after \(span)"
     }
 }

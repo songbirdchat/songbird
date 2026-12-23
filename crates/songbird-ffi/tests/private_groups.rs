@@ -92,7 +92,14 @@ async fn fresh_group_over_http_and_delivery() {
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert!(b.core.message(alice.id, secret).await.unwrap().is_none());
-    assert!(b.core.send_text(g, "departed".into(), None).await.is_err());
+    assert!(matches!(
+        b.core.send_text(g, "departed".into(), None).await,
+        Err(CoreError::Invalid(
+            "you’re no longer a member of this group"
+        ))
+    ));
+    wait_for_departure(&b, g, true).await;
+    verify_departed_sends(&b, g).await;
     rejoin_and_leave(&a, &mut b, alice.id, bob.id, g).await;
     link_case(&mut a, &stack.endpoint, data.path(), g, alice.id, &b).await;
     let after = a
@@ -135,6 +142,51 @@ async fn wait_for_policy(phone: &Phone, g: [u8; 16]) {
     .unwrap();
 }
 
+async fn verify_departed_sends(b: &Phone, g: [u8; 16]) {
+    assert!(matches!(
+        b.core
+            .send_poll(
+                g,
+                "Day?".into(),
+                vec!["Sat".into(), "Sun".into()],
+                false,
+                None
+            )
+            .await,
+        Err(CoreError::Invalid(
+            "you’re no longer a member of this group"
+        ))
+    ));
+    let photo = || songbird_session::OutgoingFile {
+        bytes: vec![7; 1024],
+        mime: "image/jpeg".into(),
+        name: "test.jpg".into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        b.core.send_files(g, vec![photo()], String::new()).await,
+        Err(CoreError::Invalid(
+            "you’re no longer a member of this group"
+        ))
+    ));
+    assert!(matches!(
+        b.core.send_view_once(g, photo()).await,
+        Err(CoreError::Invalid(
+            "you’re no longer a member of this group"
+        ))
+    ));
+}
+
+async fn wait_for_departure(phone: &Phone, group: [u8; 16], expected: bool) {
+    phone
+        .chats_until(|rows| {
+            rows.iter()
+                .any(|r| r.id == group && r.left_group == expected)
+                .then_some(())
+        })
+        .await;
+}
+
 async fn rejoin_and_leave(a: &Phone, b: &mut Phone, alice: [u8; 16], bob: [u8; 16], g: [u8; 16]) {
     assert!(a.core.leave_group(g).await.is_err());
     a.core.add_members(g, vec![bob]).await.unwrap();
@@ -148,7 +200,9 @@ async fn rejoin_and_leave(a: &Phone, b: &mut Phone, alice: [u8; 16], bob: [u8; 1
         .await
         .unwrap();
     wait_for_message(b, alice, id).await;
+    wait_for_departure(b, g, false).await;
     b.core.leave_group(g).await.unwrap();
+    wait_for_departure(b, g, true).await;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while a.core.group_info(g).await.unwrap().members.len() != 1 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -172,7 +226,10 @@ async fn wait_count(phone: &Phone, g: [u8; 16], count: usize) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit time-limited synthetic device test on a private LAN"]
 async fn serve_device_trial() {
-    let host: std::net::Ipv4Addr = std::env::var("SONGBIRD_GROUP_TEST_ADDRESS").unwrap().parse().unwrap();
+    let host: std::net::Ipv4Addr = std::env::var("SONGBIRD_GROUP_TEST_ADDRESS")
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(host.is_private());
     let dir = std::path::PathBuf::from(std::env::var_os("SONGBIRD_GROUP_TEST_DIR").unwrap());
     assert!(dir.is_dir() && !dir.join("trial.pem").exists());
@@ -255,11 +312,27 @@ async fn later_add(
     a.core.accept_request(carol.id).await.unwrap();
     let bob = b.core.account().get().unwrap();
     a.core.add_members(g, vec![carol.id]).await.unwrap();
+    // Mobile group creation immediately configures the policy and link while
+    // other devices can still be waiting for explicit directory review.
+    let mut policy = a.core.group_info(g).await.unwrap().policy;
+    policy.admins_call = !policy.admins_call;
+    a.core.set_group_policy(g, policy).await.unwrap();
+    a.core.create_group_link(g, true, 86400, 0).await.unwrap();
+    // A post made after admission but before local directory review must
+    // stay hidden until verification, then reach both affected readers.
+    let pending = a
+        .core
+        .send_text(g, "awaiting review".into(), None)
+        .await
+        .unwrap();
+    assert!(c.core.message(alice.id, pending).await.unwrap().is_none());
     review_keys(&c, bob.id, ReviewKind::Invitation).await;
     review_keys(b, carol.id, ReviewKind::Addition).await;
     assert_eq!(c.core.group_info(g).await.unwrap().members.len(), 3);
     wait_count(b, g, 3).await;
     assert!(c.core.message(alice.id, id).await.unwrap().is_none());
+    wait_for_message(&c, alice.id, pending).await;
+    wait_for_message(b, alice.id, pending).await;
     let latest = a.core.send_text(g, "to three".into(), None).await.unwrap();
     wait_for_message(&c, alice.id, latest).await;
     wait_for_message(b, alice.id, latest).await;

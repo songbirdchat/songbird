@@ -141,3 +141,74 @@ async fn current_avatars_never_block_the_sweep() {
     stale.sort_unstable();
     assert_eq!(stale, vec![[0x10; 32], [0x12; 32]]);
 }
+
+#[tokio::test]
+async fn concurrent_profile_writes_for_distinct_accounts_are_not_rollbacks() {
+    let Some(left) = registry().await else { return };
+    let right = Registry::connect(
+        Db::connect(left.db().config_clone().unwrap())
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let a = account(&left).await;
+    let b = account(&right).await;
+    // The accounts share only the directory version. Each profile version
+    // is strictly increasing, even if the directory writes race at commit.
+    for version in 1..=12 {
+        let (one, two) = tokio::join!(
+            left.put_profile(&a.account, version, b"one", &[1; 16], false),
+            right.put_profile(&b.account, version, b"two", &[2; 16], false),
+        );
+        one.unwrap();
+        two.unwrap();
+    }
+    assert_eq!(
+        left.profile(&a.account).await.unwrap(),
+        Some((b"one".to_vec().into(), 12))
+    );
+    assert_eq!(
+        left.profile(&b.account).await.unwrap(),
+        Some((b"two".to_vec().into(), 12))
+    );
+    assert!(matches!(
+        left.put_profile(&a.account, 12, b"old", &[3; 16], false)
+            .await,
+        Err(RegistryError::Rollback)
+    ));
+}
+
+#[tokio::test]
+async fn concurrent_avatar_changes_commit_one_current_image() {
+    let Some(left) = registry().await else { return };
+    let right = Registry::connect(
+        Db::connect(left.db().config_clone().unwrap())
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let owner = account(&left).await.account;
+    let other = account(&right).await.account;
+    let mut previous = [0; 32];
+    left.add_avatar(&owner, &previous).await.unwrap();
+    for i in 1..=12 {
+        let a = [i; 32];
+        let b = [i + 12; 32];
+        left.reserve_avatar(&owner, &a).await.unwrap();
+        right.reserve_avatar(&owner, &b).await.unwrap();
+        let (one, two) = tokio::join!(
+            left.make_avatar_current(&owner, &a),
+            right.make_avatar_current(&owner, &b),
+        );
+        one.unwrap();
+        two.unwrap();
+        assert!(!left.avatar_current(&previous).await.unwrap());
+        let current_a = left.avatar_current(&a).await.unwrap();
+        assert_ne!(current_a, right.avatar_current(&b).await.unwrap());
+        previous = if current_a { a } else { b };
+        assert!(right.make_avatar_current(&other, &previous).await.is_err());
+        assert!(left.avatar_current(&previous).await.unwrap());
+    }
+}

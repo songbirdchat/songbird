@@ -272,6 +272,8 @@ pub struct ChatItem {
     pub id: [u8; 16],
     /// What it is.
     pub kind: ChatKind,
+    /// This device has confirmed departure, even though chat history remains.
+    pub left_group: bool,
     /// Its title: the contact's name, or the group's.
     pub title: String,
     /// When its last message came (ms).
@@ -399,13 +401,16 @@ pub(crate) fn build(
         out.push(ChatItem {
             id: row.id,
             kind,
+            left_group: row.group && m.private_left(row.id)?,
             title,
             last_ms: row.last_ms,
             preview: last_body
                 .as_ref()
                 .map_or_else(|| row.preview.clone(), crate::conversation::preview),
             last_mine,
-            last_status: last.filter(|_| last_mine).map(|l| l.status),
+            last_status: last
+                .filter(|_| last_mine)
+                .map(|l| m.visible_status(l.status)),
             unread: row.unread,
             request: !row.group && m.is_request(&row.id).unwrap_or(false),
             blocked: !row.group && m.store.is_blocked(&row.id).unwrap_or(false),
@@ -712,18 +717,8 @@ impl Core {
     /// [`CoreError`].
     pub async fn mark_read(&self, chat: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
-        let receipts = self.shared().views.settings.get().read_receipts;
         s.actor
-            .run(move |m| {
-                Box::pin(async move {
-                    if receipts {
-                        m.mark_read(&chat).await
-                    } else {
-                        let me = m.local().account;
-                        m.store.mark_read(&chat, &me).map(|_| ())
-                    }
-                })
-            })
+            .run(move |m| Box::pin(async move { m.mark_read(&chat).await }))
             .await??;
         self.set_marked_unread(chat, false)?;
         self.shared().views.touch();

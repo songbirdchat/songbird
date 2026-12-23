@@ -8,9 +8,7 @@ struct ProfilePage: View {
     @State private var name = ""
     @State private var about = ""
     @State private var username = ""
-    @State private var link: String?
     @State private var settingStatus = false
-    @State private var confirmReset = false
     @State private var loaded = false
     @State private var claiming = false
     @Environment(\.sb) private var sb
@@ -66,30 +64,8 @@ struct ProfilePage: View {
             .padding(.horizontal, 16)
             .padding(.top, 24)
 
-            if let link {
-                SBCard {
-                    HStack(alignment: .center, spacing: 16) {
-                        QRCode(link, size: 96)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Your username link").sbFont(.body, .semibold).foregroundStyle(sb.fg)
-                            Text(link.replacingOccurrences(of: "https://", with: ""))
-                                .sbFont(.small).foregroundStyle(sb.mutedFg).lineLimit(2).truncationMode(.middle)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    HStack(spacing: 8) {
-                        Button { copyText(link, done: "Link copied") } label: {
-                            Label { Text("Copy link") } icon: { Glyph(.copy, size: 16) }
-                        }
-                        .buttonStyle(.sb(.secondary, .small))
-                        Button { confirmReset = true } label: {
-                            Label { Text("Reset") } icon: { Glyph(.refresh, size: 16) }
-                        }
-                        .buttonStyle(.sb(.secondary, .small))
-                    }
-                }
-                .padding(.top, 16)
-                Footnote("Anyone with your link or QR code can start a chat with you. Reset it if it gets around.")
+            if model.profile.username != nil && !claiming {
+                UsernameLinkCard(large: false)
             }
 
             ProfileLinks()
@@ -97,11 +73,6 @@ struct ProfilePage: View {
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $settingStatus) { StatusSheet() }
-        .confirmationDialog("Reset your username link?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Reset", role: .destructive, action: resetLink)
-        } message: {
-            Text("Your old link and QR code will stop working.")
-        }
         .onAppear {
             guard !loaded else { return }
             loaded = true
@@ -109,7 +80,6 @@ struct ProfilePage: View {
             about = model.profile.about
             username = model.profile.username ?? ""
         }
-        .task { await loadLink() }
         // Name and about save once typing pauses (each save uploads the encrypted profile).
         .task(id: "\(name)\u{1}\(about)") {
             guard loaded else { return }
@@ -149,15 +119,6 @@ struct ProfilePage: View {
         _ = await model.run { try await $0.setProfile(name: n, about: a) }
     }
 
-    private func loadLink() async {
-        guard model.profile.username != nil else { return }
-        if let kept = await model.ask({ try await $0.usernameLink() }), let kept {
-            link = kept
-        } else if let made = await model.ask({ try await $0.makeUsernameLink() }) {
-            link = made
-        }
-    }
-
     private func claim() {
         let u = candidate
         claiming = true
@@ -165,16 +126,117 @@ struct ProfilePage: View {
             defer { claiming = false }
             guard await model.run({ try await $0.claimUsername(name: u) }) else { return }
             toast("Your username is now @\(u)")
-            link = await model.ask { try await $0.usernameLink() } ?? nil
         }
     }
+}
 
-    private func resetLink() {
-        Task {
-            guard let made = await model.ask({ try await $0.makeUsernameLink() }) else { return }
-            link = made
-            toast("New link made. The old one no longer works.")
+/// The toolbar opens the code directly without entering the profile editor.
+struct MyQRCodePage: View {
+    var body: some View {
+        SBPage {
+            if AppModel.shared.profile.username == nil {
+                Footnote("Set a username to share your QR code.")
+                SBGroup {
+                    SBRow("Set username", icon: .atSign, end: .chevron) { SettingsIndex.push(.profile) }
+                }
+            } else {
+                UsernameLinkCard(large: true)
+            }
         }
+        .navigationTitle("My QR code")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct UsernameLinkCard: View {
+    let large: Bool
+    @State private var model = AppModel.shared
+
+    var body: some View {
+        UsernameLinkContent(large: large)
+            .id(Owner(account: model.me, username: model.profile.username))
+    }
+
+    private struct Owner: Hashable {
+        let account: Data?
+        let username: String?
+    }
+}
+
+/// Reading a link must never rotate it. Another device may already have made one.
+private struct UsernameLinkContent: View {
+    let large: Bool
+    @State private var model = AppModel.shared
+    @Environment(\.sb) private var sb
+    @State private var link: String?
+    @State private var busy = true
+    @State private var retry = 0
+    @State private var failed = false
+    @State private var confirm = false
+
+    var body: some View {
+        SBCard {
+            if busy {
+                ProgressView().frame(maxWidth: .infinity).accessibilityLabel("Loading username link")
+            } else if failed {
+                Text("Couldn't load your link.").sbFont(.body)
+                Button("Try again") { retry += 1 }.buttonStyle(.sb(.secondary, .medium))
+            } else if let link {
+                if large {
+                    QRCode(link).frame(maxWidth: .infinity)
+                        .accessibilityLabel("Your username QR code")
+                } else {
+                    Button { SettingsIndex.push(.myQRCode) } label: {
+                        HStack(spacing: 12) {
+                            QRCode(link, size: 96)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Your username link").sbFont(.body, .semibold).foregroundStyle(sb.fg)
+                                Text("Tap to enlarge").sbFont(.small).foregroundStyle(sb.mutedFg)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Enlarge your QR code")
+                }
+                Text(link.replacingOccurrences(of: "https://", with: ""))
+                    .sbFont(.small).foregroundStyle(sb.mutedFg).lineLimit(2).truncationMode(.middle)
+                Button("Copy link") { copyText(link, done: "Link copied") }.buttonStyle(.sb(.secondary, .medium))
+                Button("Reset link") { confirm = true }.buttonStyle(.sb(.ghost, .medium))
+            } else {
+                Text("No link saved on this device.").sbFont(.body)
+                Button("Make a link") { confirm = true }.buttonStyle(.sb(.secondary, .medium))
+            }
+        }
+        .privacySensitive()
+        .padding(.top, 16)
+        .confirmationDialog(link == nil ? "Make a username link?" : "Reset your username link?", isPresented: $confirm, titleVisibility: .visible) {
+            Button(link == nil ? "Make a link" : "Reset", role: .destructive) {
+                guard !busy, let core = model.core else { return }
+                busy = true
+                Task {
+                    defer { busy = false }
+                    guard core === model.core,
+                          let made = await model.ask({ try await $0.makeUsernameLink() }),
+                          core === model.core else { return }
+                    link = made
+                    toast("Your new link is ready.")
+                }
+            }
+        } message: {
+            Text("Any previous username link and QR code will stop working, including on other devices.")
+        }
+        .task(id: retry) { await load() }
+        Footnote("Anyone with your link or QR code can start a chat with you.")
+    }
+
+    private func load() async {
+        busy = true
+        defer { busy = false }
+        let result = await model.ask { try await $0.usernameLink() }
+        guard !Task.isCancelled else { return }
+        failed = result == nil
+        link = result ?? nil
     }
 }
 

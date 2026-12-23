@@ -1,5 +1,5 @@
-//! Linking a device to the account, both sides (PROTOCOL §4.6), as the NSH app's
-//! `backend/link.rs` does it. A desktop never registers: the phone links it, as WhatsApp does.
+//! Device provisioning for both ends of a link (PROTOCOL §4.6).
+//! The primary phone authorizes the new desktop device.
 //!
 //! **The new device** (desktop) opens a provisioning channel, draws an X25519 key and shows both
 //! as a code, `SONGBIRD:LINK:<channel hex>:<key hex>` (upper case, so a QR code holds it in
@@ -15,7 +15,7 @@
 //! it can't slip in keys of its own) and signs a device list naming it.
 //!
 //! **Removing a device** signs a list without it. The storage key is rotated when the main phone
-//! is left alone; with other devices still linked the key stays (the NSH app's).
+//! is left alone; with other devices still linked the key stays.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -537,7 +537,7 @@ impl Core {
                     device: DeviceId::from_bytes(device),
                     confirm_key: *confirm_key,
                     server_name: server.clone(),
-                    storage_key: s.records.storage_key(),
+                    storage_key: Some(s.records.storage_key().await.ok_or_else(incomplete)?),
                 };
                 let plain = Zeroizing::new(
                     message

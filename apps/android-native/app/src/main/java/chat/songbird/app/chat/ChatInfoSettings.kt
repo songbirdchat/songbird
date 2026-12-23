@@ -96,10 +96,7 @@ import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 
-/** The disappearing-messages choices. */
-private val timerChoices: List<UInt> = listOf(0u, 3600u, 8u * 3600u, 86400u, 7u * 86400u, 28u * 86400u, 90u * 86400u)
-
-/** A chat's own settings: mute, disappearing messages, theme, scene, lock, nudges (..65). */
+/** A chat's own settings: mute, disappearing messages, theme, scene, lock, nudges. */
 @Composable
 fun ChatSettingsGroup(chat: ChatEntry) {
     val t = sb
@@ -148,7 +145,7 @@ fun ChatSettingsGroup(chat: ChatEntry) {
             Box {
                 SBRow("Disappearing messages", icon = Icon.Timer, end = RowEnd.Value(Times.timer(chat.timerSecs.toULong())), onClick = { timerMenu = true })
                 DropdownMenu(expanded = timerMenu, onDismissRequest = { timerMenu = false }, containerColor = t.raised) {
-                    timerChoices.forEach { secs ->
+                    Times.timerChoices.forEach { secs ->
                         MenuItem(Times.timer(secs.toULong()), chosen = chat.timerSecs == secs) {
                             timerMenu = false
                             AppModel.launch { it.setTimer(chat.id, secs) }
@@ -372,6 +369,9 @@ fun ChatScenePage(chatId: ByteArray, onBack: () -> Unit) {
     }
 
     val e = edit
+    androidx.compose.runtime.DisposableEffect(e) {
+        onDispose { ((e as? SceneEdit.Photo)?.art as? SceneArt.Live)?.file?.delete() }
+    }
     if (e != null && chat != null) {
         // Full screen over the tab bar too, as the chat will show the scene.
         Dialog({ close() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {

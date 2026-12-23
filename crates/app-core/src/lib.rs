@@ -53,6 +53,9 @@ pub mod username_link;
 /// never told to a peer, and the UI shows one plain message.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
+    /// Direct contact is disabled until explicitly unblocked.
+    #[error("unblock this person before contacting them")]
+    Blocked,
     /// A message or key did not parse.
     #[error("malformed input")]
     Malformed,

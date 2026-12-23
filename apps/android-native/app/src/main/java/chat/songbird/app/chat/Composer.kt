@@ -109,6 +109,7 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.hex
+import chat.songbird.app.media.readAttachment
 import chat.songbird.app.media.Outgoing
 import chat.songbird.core.ChatEntry
 import chat.songbird.core.GroupMember
@@ -159,10 +160,11 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     val scope = rememberCoroutineScope()
 
     // The draft as it was left, the cursor at its start.
-    val field = remember(Id.of(chatId)) { TextFieldState(chat?.draft ?: "", TextRange.Zero) }
-    var attaching by remember { mutableStateOf(false) }
+    val owner = AppModel.account?.id?.let { Id.of(it) }
+    val field = remember(owner, Id.of(chatId)) { TextFieldState(chat?.draft ?: "", TextRange.Zero) }
+    var attaching by remember(owner, Id.of(chatId)) { mutableStateOf(false) }
     /** Images pasted into the field, shown before they're sent. */
-    var pasted by remember { mutableStateOf<List<chat.songbird.core.FileToSend>?>(null) }
+    var pasted by remember(owner, Id.of(chatId)) { mutableStateOf<List<chat.songbird.core.FileToSend>?>(null) }
     var choosingEmoji by remember { mutableStateOf(false) }
     /** Emoticons a typed `:name` brings up, and those put in this message. */
     var emoticonsFound by remember { mutableStateOf<List<chat.songbird.core.Emoticon>>(emptyList()) }
@@ -175,14 +177,13 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     /** Messages sent from here still sending: "Sent" is said once each leaves that state. */
     var awaiting by remember { mutableStateOf<Set<String>>(emptySet()) }
     val recorder = remember { VoiceRecorder(context) }
-    val typing = remember { TypingState() }
+    val typing = remember(field) { TypingState() }
 
     val text = field.text.toString()
     val editing = state.editing
     var departing by remember(Id.of(chatId)) { mutableStateOf<String?>(null) }
     val animations = convPlayful()
-    // Keep the text visible while the local send is being committed. Never keep
-    // the field itself occupied or block the next keystroke.
+    // Let the departing text bridge the delay before the accepted message appears.
     LaunchedEffect(departing) {
         if (departing != null) {
             delay(550)
@@ -219,33 +220,59 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         awaiting = awaiting + pending
     }
 
-    fun send() {
+    fun sameAccount() = owner != null && AppModel.account?.id?.let { Id.of(it) } == owner
+
+    // Never clear a rejected send. The field stays editable during a local submission.
+    // A changed reply, newer draft, navigation or account switch owns its own state.
+    fun submit(files: List<chat.songbird.core.FileToSend>? = null): kotlinx.coroutines.Job? {
         val body = text.trim()
-        if (body.isEmpty()) return
-        if (animations && editing == null) {
-            state.sendMotion.textSubmittedMs = Times.nowMs
-            departing = body.take(150)
-        }
-        field.clearText()
-        preview = null
-        stopTyping()
-        if (editing != null) {
-            state.editing = null
-            AppModel.launch { it.edit(editing.chat, editing.id, body) }
-            return
-        }
-        val to = state.replyTo
-        state.replyTo = null
-        emoticonsFound = emptyList()
+        if (typing.submitting || !sameAccount() || (files == null && body.isEmpty())) return null
+        val core = AppModel.core
+        if (core == null) { toast("Songbird is still starting."); return null }
+        val selection = pasted
         val known = HashMap(chosenEmoticons)
-        chosenEmoticons.clear()
-        AppModel.scope.launch {
-            // Each emoticon's name becomes its picture inside the text.
-            val pictures = AppModel.core?.let { withEmoticons(it, body, known) }
-            val id = if (pictures != null) AppModel.ask { it.sendTextWithPictures(chatId, pictures.first, pictures.second, to?.author, to?.id) }
-            else AppModel.ask { it.sendText(chatId, body, to?.author, to?.id) }
-            id?.let { watch(listOf(it)) }
-            runCatching { AppModel.core?.setDraft(chatId, "") }
+        val revision = typing.revision
+        typing.submitting = true
+        return AppModel.scope.launch {
+            try {
+                val ids = AppModel.ask {
+                    if (it !== core || !sameAccount()) return@ask null
+                    when {
+                        files != null -> it.sendFiles(chatId, files, body)
+                        editing != null -> {
+                            it.edit(editing.chat, editing.id, body)
+                            emptyList()
+                        }
+                        else -> {
+                            val pictures = withEmoticons(it, body, known)
+                            if (AppModel.core !== core || !sameAccount()) return@ask null
+                            val id = if (pictures != null) it.sendTextWithPictures(chatId, pictures.first, pictures.second, reply?.author, reply?.id)
+                            else it.sendText(chatId, body, reply?.author, reply?.id)
+                            listOf(id)
+                        }
+                    }
+                } ?: return@launch
+                if (typing.disposed || AppModel.core !== core || !sameAccount()) return@launch
+                if (files != null && pasted === selection) pasted = null
+                if (ids.isNotEmpty()) watch(ids)
+                if (typing.revision != revision || field.text.toString() != text ||
+                    state.replyTo !== reply || state.editing !== editing) return@launch
+                typing.draft?.cancel()
+                if (animations && editing == null && files == null) {
+                    state.sendMotion.textSubmittedMs = Times.nowMs
+                    departing = body.take(150)
+                }
+                field.clearText()
+                preview = null
+                stopTyping()
+                state.editing = null
+                state.replyTo = null
+                emoticonsFound = emptyList()
+                chosenEmoticons.clear()
+                runCatching { core.setDraft(chatId, "") }
+            } finally {
+                typing.submitting = false
+            }
         }
     }
 
@@ -268,7 +295,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         scope.launch {
             for (uri in uris) {
                 val data = withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readAttachment() } }.getOrNull()
                 }
                 if (data == null) { toast("That image couldn't be read."); continue }
                 val gif = data.size > 3 && data[0] == 0x47.toByte() && data[1] == 0x49.toByte() && data[2] == 0x46.toByte()
@@ -281,19 +308,6 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                     AppModel.ask { it.sendOwnSticker(chatId, sticker, label) }?.let { watch(listOf(it)) }
                 }
             }
-        }
-    }
-
-    /** Sends pasted images with what's typed as their caption, which then leaves the field. */
-    fun sendPasted(files: List<chat.songbird.core.FileToSend>) {
-        val caption = text.trim()
-        field.clearText()
-        preview = null
-        stopTyping()
-        state.replyTo = null
-        AppModel.scope.launch {
-            AppModel.ask { it.sendFiles(chatId, files, caption) }?.let { watch(it) }
-            runCatching { AppModel.core?.setDraft(chatId, "") }
         }
     }
 
@@ -313,8 +327,9 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     LaunchedEffect(reply?.id?.hex()) { if (state.replyTo != null) runCatching { focus.requestFocus() } }
 
     // Typing (/43), the draft and the link preview, as the text changes.
-    LaunchedEffect(Id.of(chatId)) {
+    LaunchedEffect(field) {
         snapshotFlow { field.text.toString() }.drop(1).collect { new ->
+            typing.revision++
             if (AppModel.settings?.typingIndicators ?: true) {
                 if (new.isNotEmpty() && !typing.sent) {
                     typing.sent = true
@@ -331,7 +346,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             if (state.editing == null) {
                 typing.draft = AppModel.scope.launch {
                     delay(1_500)
-                    runCatching { AppModel.core?.setDraft(chatId, new) }
+                    if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, new) }
                 }
             }
             // A link's preview, through the content relay, when previews are on.
@@ -347,13 +362,14 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         }
     }
 
-    DisposableEffect(Id.of(chatId)) {
+    DisposableEffect(field) {
         onDispose {
+            typing.disposed = true
             stopTyping()
             typing.draft?.cancel()
             if (recorder.recording) recorder.stop(send = false, quiet = true)
             val draft = if (state.editing == null) field.text.toString() else ""
-            AppModel.scope.launch { runCatching { AppModel.core?.setDraft(chatId, draft) } }
+            AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
         }
     }
 
@@ -535,14 +551,14 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                         returnSends = AppModel.settings?.enterSends == true,
                         focus = focus,
                         onFocus = { focused = it },
-                        onSend = { send() },
+                        onSend = { submit() },
                         // While a message is being edited, as Attach is off then.
                         onImages = if (editing == null) ({ pastedImages(it) }) else null,
                         onKeyboardImages = if (editing == null) ({ uris, label -> keyboardImages(uris, label) }) else null,
                         modifier = Modifier.weight(1f).onGloballyPositioned { state.sendMotion.field = it.boundsInRoot() },
                     )
                     CapsuleButton(Icon.Smile, "Emoji") { choosingEmoji = true }
-                    SendOrMic(sendable, editing != null, reduce, onSend = { send() }) {
+                    SendOrMic(sendable, editing != null, reduce, onSend = { submit() }) {
                         // TalkBack's double tap: record hands-free, or send what's being recorded.
                         if (recorder.recording) recorder.stop(send = true)?.let { (f, ms) -> sendVoice(f, ms) }
                         else startRecording(locked = true)
@@ -563,9 +579,8 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     }
     if (attaching) ComposerAttachSheet(chatId) { attaching = false }
     pasted?.let { files ->
-        PastedPhotosSheet(files, text.trim(), onCancel = { pasted = null }) {
-            pasted = null
-            sendPasted(files)
+        PhotoReview(files, cancel = { pasted = null }, caption = text.trim()) { edited, _ ->
+            submit(edited)?.join()
         }
     }
 }
@@ -575,6 +590,9 @@ private fun sinceUptime(at: Long): Long = android.os.SystemClock.uptimeMillis() 
 
 /** The typing signal's and the draft's pending work. */
 private class TypingState {
+    var submitting = false
+    var disposed = false
+    var revision = 0L
     var sent = false
     var stop: Job? = null
     var draft: Job? = null

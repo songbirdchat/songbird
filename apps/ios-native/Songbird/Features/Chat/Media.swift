@@ -15,6 +15,7 @@ struct FileRef: Hashable, Sendable {
     /// On this device already (downloaded, or sent from here). One that isn't waits for a tap
     /// unless the auto-download settings fetch it.
     var downloaded = true
+    var gif = false
 
     init(_ m: MessageEntry, _ idx: UInt32 = 0) {
         author = m.author
@@ -22,6 +23,7 @@ struct FileRef: Hashable, Sendable {
         self.idx = idx
         removed = m.removed
         downloaded = m.downloaded
+        if case .image(_, _, _, _, let animated, _) = m.body { gif = animated }
     }
 
     static func == (a: FileRef, b: FileRef) -> Bool { a.author == b.author && a.id == b.id && a.idx == b.idx }
@@ -125,7 +127,9 @@ struct MessageImage: View {
     var video = false
     /// The sender's blurred stand-in, shown while the picture comes.
     var blurhash = ""
+    var inlineGIF = false
     @State private var image: UIImage?
+    @State private var gifData: Data?
     @State private var failed = false
     /// Download or Retry pressed: each press asks again.
     @State private var tries = 0
@@ -148,7 +152,18 @@ struct MessageImage: View {
             // Taps stop at the crop too: a tall picture's fill reaches past it.
             .contentShape(Rectangle())
             .task(id: Attempt(ref: ref, downloaded: ref.downloaded, removed: ref.removed, tries: tries)) {
+                gifData = nil
                 guard !ref.removed else { image = nil; return }
+                if ref.gif && !video {
+                    image = nil
+                    guard ref.downloaded || tries > 0 else { return }
+                    failed = false
+                    let data = await MediaCache.shared.bytes(ref)
+                    guard !Task.isCancelled else { return }
+                    gifData = data
+                    failed = data == nil
+                    return
+                }
                 image = MediaCache.shared.cachedImage(video ? FileRef(author: ref.author, id: ref.id, idx: ref.idx + 10_000) : ref)
                 guard image == nil, ref.downloaded || tries > 0 else { return }
                 failed = false
@@ -166,6 +181,8 @@ struct MessageImage: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.black.opacity(0.5), in: Capsule())
+            } else if let gifData {
+                GifPlayer(data: gifData, fill: true, maxSide: 640, inline: inlineGIF).id(ref)
             } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {

@@ -92,6 +92,7 @@ sealed interface MessageAction {
     data object Star : MessageAction
     data class Pin(val secs: UInt) : MessageAction
     data object Edit : MessageAction
+    data class ReviseMedia(val copyImage: Boolean) : MessageAction
     data object Info : MessageAction
     data object Select : MessageAction
     data object Delete : MessageAction
@@ -187,7 +188,7 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
                 HorizontalPager(pager, Modifier.fillMaxSize(), key = { items.getOrNull(it)?.ref?.key ?: "$it" }, userScrollEnabled = !zoomed) { i ->
                     val item = items.getOrNull(i) ?: return@HorizontalPager
                     if (item.video) ViewerVideo(item.ref, active = pager.currentPage == i)
-                    else ViewerImage(item.ref) { z -> if (pager.currentPage == i) zoomed = z }
+                    else ViewerImage(item.ref, pager.currentPage == i) { z -> if (pager.currentPage == i) zoomed = z }
                 }
                 // The header: close, who and when, "N of M", Share.
                 Row(
@@ -211,11 +212,32 @@ private fun ViewerHost(initial: List<ViewerItem>, start: Int, browse: Boolean, o
                             Text(position, style = sbStyle(SBText.Body, FontWeight.SemiBold), color = Color.White)
                         }
                     }
+                    val editable = current?.m
+                    if (editable != null && actions != null && (editable.mayRevise(false) || editable.mayRevise(true))) {
+                        var show by remember(current.ref.key) { mutableStateOf(false) }
+                        fun choose(copy: Boolean) {
+                            show = false
+                            onDismiss()
+                            actions(MessageAction.ReviseMedia(copy), listOf(editable))
+                        }
+                        Box {
+                            IconButton(Icon.Edit, "Edit media", { show = true }, tint = Color.White)
+                            androidx.compose.material3.DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
+                                if (editable.mayRevise(false)) androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(if (editable.copyWords.isEmpty()) "Add caption" else "Edit caption") },
+                                    onClick = { choose(false) },
+                                )
+                                if (editable.mayRevise(true)) androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("Edit a copy") }, onClick = { choose(true) },
+                                )
+                            }
+                        }
+                    }
                     if (current != null) {
                         IconButton(
                             Icon.Share, "Share", {
                                 scope.launch {
-                                    val f = MediaCache.temporaryFile(current.ref, if (current.video) "video.mp4" else "photo.jpg") ?: run {
+                                    val f = MediaCache.temporaryFile(current.ref, if (current.video) "video.mp4" else if (current.ref.gif) "animation.gif" else "photo.jpg") ?: run {
                                         toast("Couldn't download it. Try again."); return@launch
                                     }
                                     Files.share(context, f)
@@ -303,11 +325,18 @@ private fun androidx.compose.foundation.layout.RowScope.BarAction(icon: Icon, ti
 
 /** A photo that zooms 1–4× by pinch, and to 2.5× and back by a double tap. */
 @Composable
-private fun ViewerImage(ref: FileRef, onZoom: (Boolean) -> Unit) {
+private fun ViewerImage(ref: FileRef, active: Boolean, onZoom: (Boolean) -> Unit) {
+    var gif by remember(ref) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
+    var failed by remember(ref) { mutableStateOf(false) }
     var image by remember(ref) { mutableStateOf(MediaCache.cachedImage(ref)) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(ref) { if (image == null) image = MediaCache.image(ref) }
+    LaunchedEffect(ref, ref.removed) {
+        if (ref.removed) { failed = true; return@LaunchedEffect }
+        if (ref.gif) gif = MediaCache.bytes(ref)?.let { chat.songbird.app.media.decodeGif(it, 1024) }
+        else if (image == null) image = MediaCache.image(ref)
+        failed = gif == null && image == null
+    }
     // The pinch's centre isn't needed: the photo zooms about its own centre, as before.
     val state = rememberTransformableState { _, zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 4f)
@@ -316,12 +345,13 @@ private fun ViewerImage(ref: FileRef, onZoom: (Boolean) -> Unit) {
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val shown = image
-        if (shown == null) {
+        val animated = gif
+        if (failed) {
+            Text("Couldn’t open this image", color = Color.White)
+        } else if (shown == null && animated == null) {
             Spinner(color = Color.White)
         } else {
-            Image(
-                shown.asImageBitmap(), "Photo",
-                Modifier.fillMaxSize()
+            val zoom = Modifier.fillMaxSize()
                     .pointerInput(Unit) {
                         detectTapGestures(onDoubleTap = {
                             scale = if (scale > 1f) 1f else 2.5f
@@ -330,9 +360,9 @@ private fun ViewerImage(ref: FileRef, onZoom: (Boolean) -> Unit) {
                         })
                     }
                     .transformable(state, canPan = { scale > 1f })
-                    .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
-                contentScale = ContentScale.Fit,
-            )
+                    .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
+            if (animated != null) chat.songbird.app.media.GifPlayer(animated, zoom, active = active, controls = true)
+            else if (shown != null) Image(shown.asImageBitmap(), "Photo", zoom, contentScale = ContentScale.Fit)
         }
     }
 }

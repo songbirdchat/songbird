@@ -248,7 +248,9 @@ pub async fn download<N: Net>(net: &N, pointer: &AttachmentPointer) -> Result<Ze
     Ok(plain)
 }
 
-pub(crate) async fn download_unconfirmed<N: Net>(
+/// Download and verify without releasing the server copy. The native
+/// client first commits these bytes, then calls [`confirm_download`].
+pub async fn download_unconfirmed<N: Net>(
     net: &N,
     pointer: &AttachmentPointer,
 ) -> Result<Zeroizing<Vec<u8>>> {
@@ -271,7 +273,8 @@ pub(crate) async fn download_unconfirmed<N: Net>(
     decrypt(pointer, &ciphertext)
 }
 
-pub(crate) async fn confirm_download<N: Net>(net: &N, pointer: &AttachmentPointer) {
+/// Confirm an attachment after its verified bytes are safely stored.
+pub async fn confirm_download<N: Net>(net: &N, pointer: &AttachmentPointer) {
     let id = hex(&pointer.object_id);
     let _ = net
         .fetch_post(&format!("/v1/attachments/{id}/fetched"))

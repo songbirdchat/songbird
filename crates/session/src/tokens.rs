@@ -1,5 +1,4 @@
-//! Anonymous tokens on the device (PROTOCOL §14.4), carried over from the NSH
-//! app's `backend/plans.rs` and `backend/backup.rs`.
+//! Anonymous token management on the device (PROTOCOL §14.4).
 //!
 //! - **The token key** is checked before any token is asked for under it: a release build trusts
 //!   only the keys it ships ([`SHIPPED_TOKEN_KEYS`], filled at release from the deployment's
@@ -22,9 +21,33 @@ use crate::kv;
 use crate::net::{Api, CoreNet};
 use crate::wire;
 
-/// The token keys this build trusts: `(key ID, public key hex)`. Empty in development builds,
-/// which pin the first key they see instead.
-pub(crate) const SHIPPED_TOKEN_KEYS: &[(u8, &str)] = &[];
+/// Public issuance keys for the Songbird deployment, checked before signing.
+const SHIPPED_TOKEN_KEYS: &[(u8, &str)] =
+    &[(1, include_str!("../../../config/testflight/token-1.hex"))];
+
+fn shipped_for(api: &str) -> &'static [(u8, &'static str)] {
+    if api.trim_end_matches('/') == "https://api.songbird.chat" {
+        SHIPPED_TOKEN_KEYS
+    } else {
+        &[]
+    }
+}
+
+// A development server has its own public issuance key. A local build
+// may embed it only alongside its specific private endpoint and CA.
+#[cfg(feature = "dev-tls")]
+fn development_key(endpoint: &crate::Endpoint) -> Option<&'static str> {
+    let built = crate::Endpoint::from_json(option_env!("SONGBIRD_DEV_ENDPOINT")?.as_bytes())?;
+    if built.dev_ca.is_none()
+        || built.validate().is_err()
+        || built.api != endpoint.api
+        || built.dev_ca != endpoint.dev_ca
+        || built.api_name != endpoint.api_name
+    {
+        return None;
+    }
+    option_env!("SONGBIRD_DEV_TOKEN_KEY")
+}
 
 /// Day passes kept ahead (issuance allows today and six more).
 const PASS_DAYS: u32 = 7;
@@ -64,7 +87,7 @@ fn trust(
     if !shipped.is_empty() {
         return shipped
             .iter()
-            .any(|(i, h)| *i == id && wire::unhex(h).as_deref() == Some(pk.as_slice()))
+            .any(|(i, h)| *i == id && wire::unhex(h.trim_end()).as_deref() == Some(pk.as_slice()))
             .then_some(None)
             .ok_or_else(refusal);
     }
@@ -101,7 +124,15 @@ pub(crate) async fn pinned_key(api: &Api, actor: &Actor) -> Result<(u8, [u8; 32]
     let pin = actor
         .with(|m| kv::get::<(u8, String)>(&m.store, kv::key::TOKEN_PIN))
         .await?;
-    if let Some(new) = trust(SHIPPED_TOKEN_KEYS, cfg!(debug_assertions), pin, id, &pk)? {
+    let shipped = shipped_for(&api.endpoint().api);
+    #[cfg(feature = "dev-tls")]
+    let local = development_key(api.endpoint()).map(|key| [(1, key)]);
+    #[cfg(feature = "dev-tls")]
+    let shipped = match local.as_ref() {
+        Some(keys) if shipped.is_empty() => keys.as_slice(),
+        _ => shipped,
+    };
+    if let Some(new) = trust(shipped, cfg!(debug_assertions), pin, id, &pk)? {
         actor
             .with(move |m| kv::put(&m.store, kv::key::TOKEN_PIN, &new))
             .await??;
@@ -227,6 +258,23 @@ pub(crate) async fn creation_token(net: &CoreNet, actor: &Actor) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_accepts_the_deployment_backup_pass_key() {
+        let key = include_str!("../../../config/testflight/token-1.hex").trim();
+        let pk = wire::unhex_array::<32>(key).unwrap();
+        let keys = shipped_for("https://api.songbird.chat");
+        assert_eq!(trust(keys, false, None, 1, &pk).unwrap(), None);
+        for other in [
+            "http://api.songbird.chat",
+            "https://api.songbird.chat.example",
+            "https://localhost",
+        ] {
+            assert!(trust(shipped_for(other), false, None, 1, &pk).is_err());
+        }
+        assert!(trust(SHIPPED_TOKEN_KEYS, false, None, 2, &pk).is_err());
+        assert!(trust(SHIPPED_TOKEN_KEYS, false, None, 1, &[0; 32]).is_err());
+    }
 
     #[test]
     fn a_development_build_pins_the_first_key_and_refuses_another() {

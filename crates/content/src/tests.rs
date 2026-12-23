@@ -593,3 +593,14 @@ fn stories_have_bounded_styles_redacted_debug_and_a_stable_encoding() {
     post.text.push('a');
     assert!(validate::story(&post).is_err());
 }
+
+#[test]
+fn story_controls_only_carry_one_id() {
+    for make in [Body::StoryView, Body::StoryDelete] {
+        let mut c = text_content("unused");
+        c.body = Some(make(vec![3; 16]));
+        assert_eq!(open(&seal(&c, None).unwrap().0).unwrap().content, c);
+        c.body = Some(make(vec![3; 17]));
+        assert!(seal(&c, None).is_err());
+    }
+}

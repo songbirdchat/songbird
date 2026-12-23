@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -39,7 +39,7 @@ cargo xtask <command>
   server-fields         every field the schemas define is in docs/server-fields.toml, tied to
                           a THREAT_MODEL.md §1 row, with its time precision
   smoke                start every service, check /readyz and /metrics, SIGTERM, expect exit 0
-  sanitize              workspace tests under ASan and TSan (nightly, -Zbuild-std)
+  sanitize [address|thread]  workspace tests under one or both sanitizers (nightly, -Zbuild-std)
   miri                  Miri on the pure crates (nightly)
   bench [ARGS...]       cargo bench --workspace (extra args go to the bench harness)
   fuzz [--secs N] [T..] run fuzz targets (nightly + cargo-fuzz), default 60 s each, all targets
@@ -53,14 +53,7 @@ cargo xtask <command>
                           WebSocket layer (docker or podman); fails on any unexpected result
 ";
 
-const SERVICES: &[(&str, u16)] = &[
-    ("delivery", 9101),
-    ("api", 9102),
-    ("push", 9103),
-    ("worker", 9104),
-    ("calls", 9105),
-    ("billing", 9106),
-];
+const SERVICES: &[&str] = &["delivery", "api", "push", "worker", "calls", "billing"];
 const RELEASE_BINS: &[&str] = &[
     "songbird-delivery",
     "songbird-api",
@@ -89,7 +82,7 @@ fn main() -> ExitCode {
         "secret-scope" => secret_scope::check(Path::new(".")),
         "server-fields" => server_fields::check(Path::new(".")),
         "smoke" => smoke(),
-        "sanitize" => sanitizers(),
+        "sanitize" => sanitizers(rest),
         "miri" => miri(),
         "bench" => bench(rest),
         "fuzz" => fuzz(rest),
@@ -252,7 +245,7 @@ fn ci(level: &str) -> Result {
         step("fuzz (10 minutes per target)");
         fuzz(&["--secs".into(), "600".into()])?;
         step("sanitizers");
-        sanitizers()?;
+        sanitizers(&[])?;
         step("miri");
         miri()?;
         step("benchmarks");
@@ -270,7 +263,28 @@ fn host_triple() -> Result<String> {
         .ok_or_else(|| "cannot determine host triple".into())
 }
 
-fn sanitizers() -> Result {
+fn sanitizer_kinds(args: &[String]) -> Result<&'static [&'static str]> {
+    match args {
+        [] => Ok(&["address", "thread"]),
+        [kind] if kind == "address" => Ok(&["address"]),
+        [kind] if kind == "thread" => Ok(&["thread"]),
+        _ => Err("usage: cargo xtask sanitize [address|thread]".into()),
+    }
+}
+
+#[test]
+fn sanitizers_default_to_both_and_reject_bad_selections() -> Result {
+    assert_eq!(sanitizer_kinds(&[])?, ["address", "thread"]);
+    for kind in ["address", "thread"] {
+        assert_eq!(sanitizer_kinds(&[kind.into()])?, [kind]);
+    }
+    assert!(sanitizer_kinds(&["unknown".into()]).is_err());
+    assert!(sanitizer_kinds(&["thread".into(), "address".into()]).is_err());
+    Ok(())
+}
+
+fn sanitizers(args: &[String]) -> Result {
+    let kinds = sanitizer_kinds(args)?;
     let target = host_triple()?;
     // Narrow, reviewed suppressions only (see the file); an absolute path because each test
     // binary runs in its own crate's directory.
@@ -282,14 +296,21 @@ fn sanitizers() -> Result {
     }
     let tsan_options = format!("halt_on_error=1 suppressions=\"{}\"", supp.display());
     let mut failed = Vec::new();
-    for san in ["address", "thread"] {
+    for &san in kinds {
         eprintln!("--- -Zsanitizer={san}");
         // `songbird_sanitizer` swaps mimalloc for the system allocator: the sanitizer runtimes see
         // only allocations they intercept, and mimalloc's uninstrumented free lists read as races.
         let flags = format!("-Zsanitizer={san} --cfg songbird_sanitizer");
         let dir = format!("target/san-{san}");
         // Every sanitizer runs even when the one before it failed.
-        if let Err(e) = run(cargo_nightly()
+        let mut tests = cargo_nightly();
+        // Nightly 51016058511 stalled for 22s with unrelated tests sharing a
+        // TSan process. Keep each test's threads, deadlines and race checks,
+        // but run one libtest case at a time under this instrumentation.
+        if san == "thread" {
+            tests.env("RUST_TEST_THREADS", "1");
+        }
+        if let Err(e) = run(tests
             .args([
                 "test",
                 "--workspace",
@@ -363,20 +384,53 @@ fn http_get(port: u16, path: &str) -> Result<(u16, String)> {
     Ok((status, body))
 }
 
+// Do not accept readiness from an already running developer backend. Keep the
+// admin port reserved until the config is written, then let only the spawned
+// service try to bind it. Delivery's idle data listener needs no known port.
+fn smoke_config(name: &str, path: &Path) -> Result<u16> {
+    let source =
+        std::fs::read_to_string(format!("config/dev/{name}.toml")).map_err(|e| e.to_string())?;
+    let mut config = source.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    let socket = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    let addr = socket.local_addr().map_err(|e| e.to_string())?;
+    let mut set_listener = |section: &str, key: &str, address: String| -> Result {
+        let field = config
+            .get_mut(section)
+            .and_then(|table| table.get_mut(key))
+            .ok_or_else(|| format!("{name}: missing {section}.{key}"))?;
+        *field = toml::Value::String(address);
+        Ok(())
+    };
+    set_listener("common", "admin_listen", addr.to_string())?;
+    if name == "delivery" {
+        set_listener("delivery", "listen", "127.0.0.1:0".to_owned())?;
+    }
+    let text = toml::to_string(&config).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    Ok(addr.port())
+}
+
 fn smoke() -> Result {
     run(cargo().args(["build", "--workspace", "--bins", "--locked"]))?;
     let mut failures = Vec::new();
-    for (name, port) in SERVICES {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    for name in SERVICES {
+        let path = dir.path().join(format!("{name}.toml"));
+        let port = smoke_config(name, &path)?;
         let bin = PathBuf::from(format!("target/debug/songbird-{name}"));
         let mut child = Command::new(&bin)
-            .args(["--config", &format!("config/dev/{name}.toml")])
+            .arg("--config")
+            .arg(&path)
             .stdout(Stdio::null())
             .spawn()
             .map_err(|e| format!("{}: {e}", bin.display()))?;
         let check = (|| -> Result {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
-                if let Ok((200, _)) = http_get(*port, "/readyz") {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    return Err(format!("exited before readiness: {status}"));
+                }
+                if let Ok((200, _)) = http_get(port, "/readyz") {
                     break;
                 }
                 if Instant::now() > deadline {
@@ -384,7 +438,7 @@ fn smoke() -> Result {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            let (status, body) = http_get(*port, "/metrics")?;
+            let (status, body) = http_get(port, "/metrics")?;
             if status != 200 {
                 return Err(format!("/metrics returned {status}"));
             }
@@ -403,9 +457,11 @@ fn smoke() -> Result {
             Ok(())
         })();
         // Graceful stop: SIGTERM, then expect exit status 0.
-        let _ = Command::new("kill")
-            .args(["-TERM", &child.id().to_string()])
-            .status();
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status();
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         let exit = loop {
             if let Ok(Some(st)) = child.try_wait() {

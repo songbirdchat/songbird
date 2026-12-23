@@ -1,0 +1,25 @@
+# Optional hosted tests on a fresh, unsigned-in simulator.
+include:
+  - project.yml
+name: Songbird
+targets:
+  PhotoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [tests/PhotoEditorTests.swift, tests/MediaRevisionTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.phototests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Songbird.app/Songbird"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Songbird
+schemes:
+  PhotoTests:
+    build:
+      targets:
+        Songbird: all
+        PhotoTests: [test]
+    test:
+      targets: [PhotoTests]

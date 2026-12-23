@@ -62,5 +62,6 @@ start_agent() {
 }
 
 ansible_prepare() {
-  ( cd "$ANSIBLE_DIR" && ansible-galaxy collection install -r collections/requirements.yml -p .collections >/dev/null )
+  # A partial Galaxy response cache can break resolution of even exact pins.
+  ( cd "$ANSIBLE_DIR" && ansible-galaxy collection install --no-cache -r collections/requirements.yml -p .collections >/dev/null )
 }

@@ -323,17 +323,7 @@ impl Handler {
     /// Deletes an unregistered registration, unless the device registered anew meanwhile (the
     /// row no longer holds what was sent to).
     async fn forget(&self, index: &[u8; 32], sealed: &[u8]) -> Outcome {
-        let current = match self.store.get(index).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(error = %e, "push database unavailable; unregistered token kept for now");
-                return Outcome::Retry(None);
-            }
-        };
-        if current.as_deref() != Some(sealed) {
-            return Outcome::Done;
-        }
-        match self.store.delete(&[*index]).await {
+        match self.store.delete_if_current(index, sealed).await {
             Ok(()) => Outcome::Done,
             Err(e) => {
                 tracing::warn!(error = %e, "push database unavailable; unregistered token kept for now");

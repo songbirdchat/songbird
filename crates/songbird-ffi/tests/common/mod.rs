@@ -15,7 +15,7 @@
 
 pub mod phone;
 
-use std::net::TcpListener;
+use std::net::{SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -64,10 +64,22 @@ fn binary(var: &str, name: &str) -> Option<PathBuf> {
     None
 }
 
+// Port 0 only reserves an address while its listener is alive. Never let a
+// sibling fixture allocate ports in the handoff window before the services
+// bind. The actual calls and all other test traffic still run concurrently.
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Service {
+    name: &'static str,
+    command: Command,
+    address: SocketAddrV4,
+    admin_port: u16,
+}
+
 /// The api and delivery, started for one test and stopped with it.
 pub struct Servers {
-    children: Vec<Child>,
-    launch: Vec<(Command, std::net::SocketAddrV4)>,
+    children: Vec<(&'static str, Child)>,
+    launch: Vec<Service>,
     database: String,
     pub endpoint: Endpoint,
     /// The api's admin port (`/metrics`).
@@ -107,7 +119,7 @@ impl Servers {
 
 impl Drop for Servers {
     fn drop(&mut self) {
-        for c in &mut self.children {
+        for (_, c) in &mut self.children {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -262,6 +274,7 @@ pub async fn bound_servers(
     let dir = tempfile::tempdir().unwrap();
     let dir_path = dir.path().to_path_buf();
     let d = dir_path.as_path();
+    let _starting = STARTING.lock().await;
     // Keep every port reserved until the config files are ready. Dropping
     // each listener separately lets the OS hand two services the same port.
     let reservations: [TcpListener; 7] =
@@ -580,51 +593,95 @@ secret = {{ file = "{tokens}" }}
         config_dir: dir,
     };
     // One after the other: each defines the new database's schema, which conflicts at once.
-    for (bin, config, port) in [
-        (&api_bin, "api.toml", api_port),
-        (&delivery_bin, "delivery.toml", delivery_port),
-        (&billing_bin, "billing.toml", billing_port),
+    for (bin, config, port, admin_port) in [
+        (&api_bin, "api.toml", api_port, api_admin),
+        (
+            &delivery_bin,
+            "delivery.toml",
+            delivery_port,
+            delivery_admin,
+        ),
+        (&billing_bin, "billing.toml", billing_port, billing_admin),
     ] {
         let ip = if port == billing_port {
             std::net::Ipv4Addr::LOCALHOST
         } else {
             bind_ip
         };
-        servers
-            .launch
-            .push((start(bin, config), std::net::SocketAddrV4::new(ip, port)));
+        servers.launch.push(Service {
+            name: config,
+            command: start(bin, config),
+            address: SocketAddrV4::new(ip, port),
+            admin_port,
+        });
     }
     drop(reservations);
-    servers.launch_all().await;
+    servers.launch_locked().await;
     Some(servers)
+}
+
+/// A port can accept TCP before the intended process is ready, including
+/// while it belongs to a reservation. The admin endpoint is always local,
+/// even for a dev-TLS lab listening on the LAN.
+pub async fn service_ready(address: SocketAddrV4, admin_port: u16) -> bool {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpStream;
+
+    let probe = async {
+        let mut tcp = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, admin_port)).await?;
+        tcp.write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut reply = String::new();
+        tcp.take(4096).read_to_string(&mut reply).await?;
+        let ready = reply.len() < 4096
+            && reply.starts_with("HTTP/1.1 200 ")
+            && matches!(reply.split_once("\r\n\r\n"), Some((_, "ready\n")));
+        Ok::<_, std::io::Error>(ready && TcpStream::connect(address).await.is_ok())
+    };
+    matches!(timeout(Duration::from_secs(1), probe).await, Ok(Ok(true)))
 }
 
 impl Servers {
     pub async fn launch_all(&mut self) {
-        assert!(self.children.is_empty());
-        for (command, address) in &mut self.launch {
-            let mut child = command.spawn().unwrap();
-            let ready = timeout(Duration::from_secs(60), async {
-                while tokio::net::TcpStream::connect(*address).await.is_err() {
-                    if let Some(status) = child.try_wait().unwrap() {
-                        return Err(status);
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                Ok(())
-            })
-            .await;
-            self.children.push(child); // killed with the others whatever happens next
-            let ready = ready
-                .unwrap_or_else(|_| panic!("test service didn't start listening within a minute"));
-            if let Err(status) = ready {
-                panic!("test service exited before listening: {status}");
+        let _starting = STARTING.lock().await;
+        self.launch_locked().await;
+    }
+
+    fn assert_running(children: &mut [(&'static str, Child)]) {
+        for (name, child) in children {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("{name} exited during test startup: {status}");
             }
         }
     }
 
+    async fn launch_locked(&mut self) {
+        assert!(self.children.is_empty());
+        for service in &mut self.launch {
+            // Put each child under the fixture's Drop guard before awaiting.
+            self.children
+                .push((service.name, service.command.spawn().unwrap()));
+            timeout(Duration::from_secs(60), async {
+                loop {
+                    Self::assert_running(&mut self.children);
+                    if service_ready(service.address, service.admin_port).await {
+                        Self::assert_running(&mut self.children);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{} did not become ready within a minute", service.name));
+        }
+    }
+
     pub fn stop_lab(&mut self) {
-        assert!(self.launch.iter().all(|(_, addr)| addr.ip().is_loopback()));
+        assert!(
+            self.launch
+                .iter()
+                .all(|service| service.address.ip().is_loopback())
+        );
         self.stop_children();
     }
 
@@ -636,13 +693,13 @@ impl Servers {
         assert!(
             self.launch
                 .iter()
-                .all(|(_, addr)| addr.ip().is_loopback() || *addr.ip() == host)
+                .all(|s| s.address.ip().is_loopback() || *s.address.ip() == host)
         );
         self.stop_children();
     }
 
     fn stop_children(&mut self) {
-        for mut c in self.children.drain(..) {
+        for (_, mut c) in self.children.drain(..) {
             c.kill().unwrap();
             c.wait().unwrap();
         }
@@ -653,7 +710,8 @@ impl Servers {
     pub async fn restore_lab(&mut self) {
         self.stop_lab();
         let restored = format!("restore_{}", random_hex(8));
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/group-recovery/restore-lab.py");
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/group-recovery/restore-lab.py");
         assert!(
             Command::new("python3")
                 .arg(script)

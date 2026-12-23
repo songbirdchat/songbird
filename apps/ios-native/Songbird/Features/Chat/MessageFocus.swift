@@ -1,6 +1,10 @@
 import SongbirdCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var isFocusPreview = false
+}
+
 /// A message held (long press), as WhatsApp lifts it: the bubble over a blurred chat, our
 /// reaction bar on its one side and its actions on the other. The system's context menu can't
 /// hold a bar of our own, so this draws all three (it matches Android's).
@@ -72,10 +76,11 @@ struct MessageFocusView: View {
             let origin = g.frame(in: .global).origin
             let m = focus.item.m
             let inset = Self.margin + (group && !m.mine ? 36 : 0)
+            let left = AppModel.shared.chat(m.chat)?.leftGroup == true
             let cells = ReactionBar.cells(for: m, width: g.size.width - 2 * Self.margin)
             let barWidth = ReactionBar.width(cells.count)
             let source = focus.frame.offsetBy(dx: -origin.x, dy: -origin.y)
-            let layout = FocusLayout.make(bubble: source, bar: ReactionBar.height, menu: menuHeight, top: 8, bottom: g.size.height - 8)
+            let layout = FocusLayout.make(bubble: source, bar: left ? 0 : ReactionBar.height, menu: menuHeight, top: 8, bottom: g.size.height - 8)
             let barAbove = layout.barY < layout.bubbleY
             let menuBelow = layout.menuY > layout.bubbleY
             ZStack(alignment: .topLeading) {
@@ -93,14 +98,18 @@ struct MessageFocusView: View {
                     .frame(width: source.width, height: source.height, alignment: .top)
                     .scaleEffect(shown ? layout.scale : 1, anchor: m.mine ? .topTrailing : .topLeading)
                     .offset(x: source.minX, y: shown || reduce ? layout.bubbleY : source.minY)
+                    .environment(\.isFocusPreview, true)
+                    .accessibilityHidden(true)
                     .allowsHitTesting(false)
                     .accessibilitySortPriority(2)
 
-                ReactionBar(m: m, cells: cells, shown: shown) { action in finish(action) }
-                    .scaleEffect(shown || reduce ? 1 : 0.6, anchor: UnitPoint(x: m.mine ? 1 : 0, y: barAbove ? 1 : 0))
-                    .opacity(shown ? 1 : 0)
-                    .offset(x: m.mine ? g.size.width - Self.margin - barWidth : min(inset, g.size.width - Self.margin - barWidth), y: layout.barY)
-                    .accessibilitySortPriority(3)
+                if !left {
+                    ReactionBar(m: m, cells: cells, shown: shown) { action in finish(action) }
+                        .scaleEffect(shown || reduce ? 1 : 0.6, anchor: UnitPoint(x: m.mine ? 1 : 0, y: barAbove ? 1 : 0))
+                        .opacity(shown ? 1 : 0)
+                        .offset(x: m.mine ? g.size.width - Self.margin - barWidth : min(inset, g.size.width - Self.margin - barWidth), y: layout.barY)
+                        .accessibilitySortPriority(3)
+                }
 
                 FocusMenu(m: m, album: focus.members.count > 1, group: group, mayModerate: mayModerate, act: { a in finish(a) }, perform: { f in finish(nil, then: f) })
                     .frame(width: Self.menuWidth)

@@ -13,6 +13,8 @@ pub struct Frame {
     pub id: [u8; 16],
     /// The local display deadline.
     pub expires_ms: u64,
+    /// Displayed on this device. Independent of sharing read receipts.
+    pub seen: bool,
     /// The validated frame.
     pub post: Story,
 }
@@ -46,7 +48,9 @@ impl Store {
             "INSERT OR REPLACE INTO story_pref VALUES(1,?1)",
             [if enabled { sql_ms(now) } else { -1 }],
         ))?;
-        db(tx.execute("DELETE FROM stories", []))?;
+        db(tx.execute_batch(
+            "DELETE FROM stories;DELETE FROM my_stories;DELETE FROM story_removed;",
+        ))?;
         db(tx.commit())
     }
 
@@ -71,12 +75,182 @@ impl Store {
         }
         let tx = db(self.db.transaction())?;
         db(tx.execute(
-            "INSERT OR IGNORE INTO stories VALUES(?1,?2,?3,?4)",
+            "INSERT OR IGNORE INTO stories(author,id,expires,post) SELECT ?1,?2,?3,?4
+             WHERE NOT EXISTS (SELECT 1 FROM story_removed WHERE author=?1 AND id=?2)",
             params![author, id, sql_ms(expires), post.encode_to_vec()],
         ))?;
         db(tx.execute("DELETE FROM stories WHERE rowid IN (SELECT rowid FROM stories WHERE author=?1 ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 24)",[author]))?;
         db(tx.execute("DELETE FROM stories WHERE rowid IN (SELECT rowid FROM stories ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 512)",[]))?;
         db(tx.commit())
+    }
+
+    /// Save a single copy after the first successful submission. Later submissions only
+    /// extend its audience. Never resurrect a post deleted while sending.
+    /// # Errors
+    /// Storage failure or an unavailable post.
+    pub fn record_story_send(
+        &mut self,
+        id: &[u8; 16],
+        peer: &[u8; 16],
+        first: Option<(&Story, &[u8])>,
+        sent: u64,
+    ) -> Result<()> {
+        let tx = db(self.db.transaction())?;
+        if let Some((post, media)) = first {
+            db(tx.execute(
+                "INSERT INTO my_stories VALUES(?1,?2,?3,?4)",
+                params![
+                    id,
+                    sql_ms(sent.saturating_add(86_400_000)),
+                    post.encode_to_vec(),
+                    media
+                ],
+            ))?;
+            db(tx.execute("DELETE FROM my_stories WHERE rowid IN (SELECT rowid FROM my_stories ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 24)",[]))?;
+        }
+        let added = db(tx.execute(
+            "INSERT INTO story_audience(id,peer) SELECT id,?2 FROM my_stories WHERE id=?1",
+            params![id, peer],
+        ))?;
+        if added == 0 {
+            return Err(crate::Error::Malformed);
+        }
+        db(tx.commit())
+    }
+
+    /// Owner metadata, without eagerly reading media.
+    /// # Errors
+    /// Storage or malformed data.
+    pub fn my_stories(&self, author: [u8; 16], now: u64) -> Result<Vec<Frame>> {
+        let mut st = db(self.db.prepare(
+            "SELECT id,expires,post FROM my_stories WHERE expires>?1 ORDER BY expires,rowid",
+        ))?;
+        let rows = db(st.query_map([sql_ms(now)], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        }))?;
+        rows.map(|row| {
+            let (id, expires, bytes) = db(row)?;
+            Ok(Frame {
+                author,
+                id: arr16(&id)?,
+                expires_ms: ms(expires),
+                seen: false,
+                post: Story::decode(bytes.as_slice()).map_err(|_| crate::Error::Storage)?,
+            })
+        })
+        .collect()
+    }
+
+    /// Read only this device's own unexpired attachment.
+    /// # Errors
+    /// Missing, deleted or expired frame.
+    pub fn my_story_media(&self, id: &[u8; 16], now: u64) -> Result<Vec<u8>> {
+        db(self.db.query_row(
+            "SELECT media FROM my_stories WHERE id=?1 AND expires>?2",
+            params![id, sql_ms(now)],
+            |r| r.get(0),
+        ))
+    }
+
+    fn story_people(&self, id: &[u8; 16], now: u64, seen_only: bool) -> Result<Vec<[u8; 16]>> {
+        let mut st=db(self.db.prepare("SELECT a.peer FROM story_audience a JOIN my_stories m ON a.id=m.id
+            WHERE m.id=?1 AND m.expires>?2 AND (NOT ?3 OR a.seen IS NOT NULL) ORDER BY a.seen DESC,a.rowid"))?;
+        let rows = db(st.query_map(params![id, sql_ms(now), seen_only], |r| {
+            r.get::<_, Vec<u8>>(0)
+        }))?;
+        rows.map(|v| arr16(&db(v)?)).collect()
+    }
+
+    /// Viewers are authenticated accounts, once per frame across all devices.
+    /// # Errors
+    /// Storage.
+    pub fn story_viewers(&self, id: &[u8; 16], now: u64) -> Result<Vec<[u8; 16]>> {
+        self.story_people(id, now, true)
+    }
+
+    /// Remove locally first. Return only peers who received this exact post.
+    /// # Errors
+    /// Unknown or expired post, storage.
+    pub fn remove_my_story(&mut self, id: &[u8; 16], now: u64) -> Result<Vec<[u8; 16]>> {
+        let peers = self.story_people(id, now, false)?;
+        if db(self.db.execute(
+            "DELETE FROM my_stories WHERE id=?1 AND expires>?2",
+            params![id, sql_ms(now)],
+        ))? == 0
+        {
+            return Err(crate::Error::Malformed);
+        }
+        Ok(peers)
+    }
+
+    pub(crate) fn receive_story_view(
+        &self,
+        peer: &[u8; 16],
+        id: &[u8; 16],
+        now: u64,
+    ) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE story_audience SET seen=?3 WHERE peer=?1 AND id=?2 AND seen IS NULL
+            AND EXISTS (SELECT 1 FROM my_stories WHERE id=?2 AND expires>?3)",
+            params![peer, id, sql_ms(now)],
+        ))?;
+        Ok(())
+    }
+
+    pub(crate) fn retract_story(
+        &mut self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        now: u64,
+    ) -> Result<()> {
+        if !self.stories_enabled()? || !self.is_accepted(author)? || self.is_blocked(author)? {
+            return Ok(());
+        }
+        let tx = db(self.db.transaction())?;
+        db(tx.execute(
+            "DELETE FROM stories WHERE author=?1 AND id=?2",
+            params![author, id],
+        ))?;
+        // A deletion can precede its frame on another delivery stream.
+        db(tx.execute(
+            "INSERT OR IGNORE INTO story_removed VALUES(?1,?2,?3)",
+            params![author, id, sql_ms(now.saturating_add(86_460_000))],
+        ))?;
+        db(tx.execute("DELETE FROM story_removed WHERE rowid IN (SELECT rowid FROM story_removed WHERE author=?1 ORDER BY rowid DESC LIMIT -1 OFFSET 48)",[author]))?;
+        db(tx.execute("DELETE FROM story_removed WHERE rowid IN (SELECT rowid FROM story_removed ORDER BY rowid DESC LIMIT -1 OFFSET 1024)",[]))?;
+        db(tx.commit())
+    }
+
+    /// Remember local playback only for an unexpired incoming frame.
+    /// # Errors
+    /// Device storage failure.
+    pub fn mark_story_opened(&self, author: &[u8; 16], id: &[u8; 16], now: u64) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE stories SET opened=1 WHERE author=?1 AND id=?2 AND expires>?3 AND opened=0",
+            params![author, id, sql_ms(now)],
+        ))?;
+        Ok(())
+    }
+
+    pub(crate) fn needs_story_view(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        now: u64,
+    ) -> Result<bool> {
+        db(self.db.query_row("SELECT EXISTS(SELECT 1 FROM stories WHERE author=?1 AND id=?2 AND expires>?3 AND seen=0)",params![author,id,sql_ms(now)],|r|r.get(0)))
+    }
+
+    pub(crate) fn mark_story_seen(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE stories SET seen=1 WHERE author=?1 AND id=?2",
+            params![author, id],
+        ))?;
+        Ok(())
     }
 
     /// Live frames only. Expiry is enforced here too, before scheduled cleanup.
@@ -87,22 +261,24 @@ impl Store {
         if !self.stories_enabled()? {
             return Ok(vec![]);
         }
-        let mut st=db(self.db.prepare("SELECT s.author,s.id,s.expires,s.post FROM stories s JOIN accounts a ON s.author=a.account WHERE s.expires>?1 AND a.accepted=1 AND a.blocked=0 ORDER BY s.expires,s.rowid"))?;
+        let mut st=db(self.db.prepare("SELECT s.author,s.id,s.expires,s.post,(s.opened OR s.seen) FROM stories s JOIN accounts a ON s.author=a.account WHERE s.expires>?1 AND a.accepted=1 AND a.blocked=0 ORDER BY s.expires,s.rowid"))?;
         let rows = db(st.query_map([sql_ms(now)], |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
                 r.get::<_, Vec<u8>>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, bool>(4)?,
             ))
         }))?;
         rows.map(|row| {
-            let (author, id, at, bytes) = db(row)?;
+            let (author, id, at, bytes, seen) = db(row)?;
             let post = Story::decode(bytes.as_slice()).map_err(|_| crate::Error::Storage)?;
             Ok(Frame {
                 author: arr16(&author)?,
                 id: arr16(&id)?,
                 expires_ms: ms(at),
+                seen,
                 post,
             })
         })
@@ -119,6 +295,85 @@ impl std::fmt::Debug for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_is_local_per_frame_and_survives_an_upgrade() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| crate::Error::Storage)?;
+        let file = dir.path().join("feed");
+        let key = [9; 32];
+        let (one, two, first, next) = ([1; 16], [2; 16], [3; 16], [4; 16]);
+        let post = Story {
+            text: "sky".into(),
+            ..Story::default()
+        };
+        {
+            let mut s = Store::open(&file, &key)?;
+            s.set_accepted(&one)?;
+            s.set_accepted(&two)?;
+            s.receive_story(&one, &first, 1, 1, &post)?;
+            s.receive_story(&one, &next, 2, 2, &post)?;
+            s.receive_story(&two, &next, 3, 3, &post)?;
+            // An older device has a receipt marker only.
+            s.mark_story_seen(&one, &first)?;
+            db(s.db.execute_batch("ALTER TABLE stories DROP COLUMN opened"))?;
+        }
+        let flags = |s: &Store| -> Result<Vec<bool>> {
+            Ok(s.stories(5)?.into_iter().map(|f| f.seen).collect())
+        };
+        {
+            let s = Store::open(&file, &key)?;
+            assert_eq!(flags(&s)?, [true, false, false]);
+            s.mark_story_opened(&one, &next, 4)?;
+            s.mark_story_opened(&one, &next, 5)?;
+            assert!(s.needs_story_view(&one, &next, 5)?);
+            assert_eq!(flags(&s)?, [true, true, false]);
+        }
+        let mut s = Store::open(&file, &key)?;
+        assert_eq!(flags(&s)?, [true, true, false]);
+        s.retract_story(&one, &next, 6)?;
+        assert_eq!(flags(&s)?, [true, false]);
+        s.set_stories_enabled(false, 7)?;
+        s.set_stories_enabled(true, 8)?;
+        s.receive_story(&one, &first, 9, 9, &post)?;
+        assert!(!s.stories(10)?.into_iter().any(|f| f.seen));
+        Ok(())
+    }
+
+    #[test]
+    fn only_audience_can_view_and_only_author_can_remove() -> Result<()> {
+        let mut s = Store::memory(&[9; 32])?;
+        let (me, peer, other, id) = ([1; 16], [2; 16], [3; 16], [4; 16]);
+        s.set_accepted(&peer)?;
+        s.set_accepted(&other)?;
+        let post = Story {
+            text: "sky".into(),
+            ..Story::default()
+        };
+        s.record_story_send(&id, &peer, Some((&post, b"bytes".as_slice())), 100)?;
+        assert_eq!(s.my_stories(me, 101)?.len(), 1);
+        assert_eq!(s.my_story_media(&id, 101)?, b"bytes");
+        s.receive_story_view(&other, &id, 101)?;
+        assert_eq!(s.story_viewers(&id, 102)?, Vec::<[u8; 16]>::new());
+        for _ in 0..2 {
+            s.receive_story_view(&peer, &id, 102)?;
+        }
+        assert_eq!(s.story_viewers(&id, 103)?, vec![peer]);
+        s.receive_story(&peer, &id, 100, 103, &post)?;
+        s.retract_story(&other, &id, 103)?;
+        assert_eq!(s.stories(103)?.len(), 1);
+        s.retract_story(&peer, &id, 103)?;
+        s.receive_story(&peer, &id, 100, 104, &post)?;
+        assert!(s.stories(104)?.is_empty());
+        assert_eq!(s.remove_my_story(&id, 105)?, vec![peer]);
+        assert!(s.my_story_media(&id, 106).is_err());
+        assert_eq!(s.story_viewers(&id, 106)?, Vec::<[u8; 16]>::new());
+        s.record_story_send(&id, &peer, Some((&post, &[])), 200)?;
+        assert!(s.my_stories(me, 86_400_200)?.is_empty());
+        s.set_stories_enabled(false, 201)?;
+        s.set_stories_enabled(true, 202)?;
+        assert!(s.my_stories(me, 203)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn stories_require_consent_and_expire_even_offline() -> Result<()> {
         let mut store = Store::memory(&[9; 32])?;

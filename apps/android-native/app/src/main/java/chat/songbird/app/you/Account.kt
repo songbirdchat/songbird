@@ -33,14 +33,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Tab
-import chat.songbird.app.core.copyText
 import chat.songbird.app.core.explain
 import chat.songbird.app.media.Files
 import chat.songbird.core.Factors
@@ -148,10 +146,8 @@ fun AccountSecurityPage() {
     val scope = rememberCoroutineScope()
     var factors by remember { mutableStateOf<Factors?>(null) }
     var main by remember { mutableStateOf(true) }
-    var link by remember { mutableStateOf<String?>(null) }
     var settingPin by remember { mutableStateOf(false) }
     var confirmOff by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
@@ -164,18 +160,8 @@ fun AccountSecurityPage() {
         main = isMain()
         factors = AppModel.ask { it.factors() }
         if (main) passkeys = AppModel.ask { it.passkeys() }
-        if (username != null) AppModel.ask { it.usernameLink() }?.let { link = it }
     }
     LaunchedEffect(Unit) { load() }
-
-    fun resetLink() {
-        val had = link != null
-        scope.launch {
-            val made = AppModel.ask { it.makeUsernameLink() } ?: return@launch
-            link = made
-            toast(if (had) "New username link made" else "Username link made")
-        }
-    }
 
     fun addPasskey() {
         val core = AppModel.core ?: return
@@ -209,38 +195,8 @@ fun AccountSecurityPage() {
         SectionTitle("How people find you")
         SBGroup {
             item { SBRow("Username", icon = Icon.User, end = RowEnd.Value(username?.let { "@$it" } ?: "Not set")) }
-            if (username != null) {
-                item {
-                    // The username link with Copy and Reset; made only when asked for.
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconTile(Icon.Link)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Username link", style = sbStyle(SBText.Body), color = t.fg)
-                                SelectionContainer {
-                                    Text(
-                                        link?.removePrefix("https://") ?: "No link yet",
-                                        fontSize = 13.sp,
-                                        fontFamily = if (link == null) FontFamily.Default else FontFamily.Monospace,
-                                        color = t.mutedFg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-                                    )
-                                }
-                            }
-                        }
-                        Row(Modifier.padding(start = 46.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val l = link
-                            if (l != null) {
-                                SBButton("Copy", { copyText(l, "Username link copied") }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false, icon = Icon.Copy)
-                                SBButton("Reset link", { confirmReset = true }, kind = ButtonKind.Ghost, size = ButtonSize.Small, fill = false, icon = Icon.Refresh)
-                            } else {
-                                SBButton("Make a link", { resetLink() }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false, icon = Icon.Link)
-                            }
-                        }
-                    }
-                }
-            }
         }
-        Footnote("People can find you only with your exact username or link.")
+        if (username != null) UsernameLinkCard(large = false)
 
         SectionTitle("Security")
         SBGroup {
@@ -347,13 +303,6 @@ fun AccountSecurityPage() {
             "Turn off your PIN?", "Anyone who gets your recovery key or a linked device could then link a new device without it.", "Turn off",
             onConfirm = { scope.launch { if (AppModel.run { it.clearPin() }) load() } },
             onDismiss = { confirmOff = false },
-        )
-    }
-    if (confirmReset) {
-        ConfirmDialog(
-            "Reset your username link?", "Your old link and QR code stop working. People who already have you as a contact aren't affected.", "Reset",
-            onConfirm = { resetLink() },
-            onDismiss = { confirmReset = false },
         )
     }
 }

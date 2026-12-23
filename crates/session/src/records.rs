@@ -43,6 +43,35 @@ impl Engine {
         self.replica.as_ref().or(self.held.as_ref())
     }
 
+    /// Reapply edits on top of a sync result or a local checkpoint. Only
+    /// completing the sync consumes the queue.
+    fn overlay(&self, mut replica: Replica) -> Replica {
+        if let Some(key) = &self.next_key {
+            replica = fresh(key.clone());
+        }
+        for (k, v) in &self.queued {
+            let done = match v {
+                Some(v) => replica.set(k, v.clone().into_bytes(), now_ms()),
+                None => replica.delete(k, now_ms()),
+            };
+            if let Err(err) = done {
+                log::warn!("a queued record wasn't kept: {err}");
+            }
+        }
+        replica
+    }
+
+    /// A sync may outlive the app. Persist local edits against its starting
+    /// point until we have the merged result.
+    fn snapshot(&self) -> songbird_app_core::Result<Vec<u8>> {
+        let replica = self.readable().ok_or(songbird_app_core::Error::Malformed)?;
+        if self.queued.is_empty() && self.next_key.is_none() {
+            Ok(replica.save())
+        } else {
+            Ok(self.overlay(replica.clone()).save())
+        }
+    }
+
     /// Hands the replica to a sync, keeping a copy for reads until it comes back.
     fn hold(&mut self) -> Option<Replica> {
         let replica = self.replica.take()?;
@@ -53,7 +82,7 @@ impl Engine {
 
 /// The record store as this device holds it.
 pub(crate) struct Records {
-    engine: Mutex<Engine>,
+    engine: Arc<Mutex<Engine>>,
     handle: tokio::runtime::Handle,
     actor: Actor,
     net: CoreNet,
@@ -95,12 +124,12 @@ impl Records {
             .and_then(|b| Replica::load(&b).ok())
             .unwrap_or_else(|| fresh(StorageKey::from_bytes(w::random())));
         let this = Arc::new(Self {
-            engine: Mutex::new(Engine {
+            engine: Arc::new(Mutex::new(Engine {
                 replica: Some(replica),
                 held: None,
                 queued: Vec::new(),
                 next_key: None,
-            }),
+            })),
             handle,
             actor,
             net,
@@ -119,16 +148,31 @@ impl Records {
         self.engine.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self) -> Replica {
+        self.engine().hold().unwrap()
+    }
+
     /// Saves the replica in the store (in the actor's order, after earlier saves).
     fn save(&self) {
-        let bytes = self.engine().replica.as_ref().map(Replica::save);
-        if let Some(bytes) = bytes {
-            let actor = self.actor.clone();
-            self.handle.spawn(async move {
-                let _ = actor
-                    .with(move |m| kv::put_bytes(&m.store, kv::key::RECORDS, &bytes))
-                    .await;
-            });
+        self.handle.spawn(self.save_job());
+    }
+
+    pub(crate) fn save_job(&self) -> impl Future<Output = ()> + Send + 'static {
+        // A scheduled job may arrive after a newer write. Take the snapshot
+        // inside the store actor, in the same order as the writes themselves.
+        let engine = Arc::clone(&self.engine);
+        let actor = self.actor.clone();
+        async move {
+            let _ = actor
+                .with(move |m| {
+                    let bytes = engine
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .snapshot()?;
+                    kv::put_bytes(&m.store, kv::key::RECORDS, &bytes)
+                })
+                .await;
         }
     }
 
@@ -169,21 +213,41 @@ impl Records {
     /// Sets (`Some`) or deletes (`None`) records; saved at once, synced soon after. A record that
     /// already holds the value is left alone (no new stamp, nothing to sync).
     pub(crate) fn put_many(&self, edits: Vec<(String, Option<String>)>) {
+        if self.edit_many(edits) {
+            self.save();
+            self.wake.notify_one();
+        }
+    }
+
+    /// On the store actor: a successful settings change must be visible to a
+    /// notification pass even if the app stops as soon as the call returns.
+    pub(crate) fn put_settings(
+        &self,
+        store: &songbird_app_core::store::Store,
+        edits: Vec<(String, Option<String>)>,
+    ) -> songbird_app_core::Result<()> {
+        self.edit_many(edits);
+        let bytes = self.engine().snapshot()?;
+        kv::put_bytes(store, kv::key::RECORDS, &bytes)?;
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn edit_many(&self, edits: Vec<(String, Option<String>)>) -> bool {
         let mut changed = false;
         {
             let mut e = self.engine();
             for (key, value) in edits {
-                let current = match e.queued.iter().rev().find(|(k, _)| *k == key) {
-                    Some((_, v)) => v.clone(),
-                    // Not the held copy: an edit made during a sync goes on top of whatever the
-                    // sync brings, even when the copy already says the same.
+                let unchanged = match e.queued.iter().rev().find(|(k, _)| *k == key) {
+                    Some((_, v)) => *v == value,
+                    // While syncing, a missing replica means the value is unknown.
+                    // Queue even a deletion so it wins over the returned copy.
                     None => e
                         .replica
                         .as_ref()
-                        .and_then(|r| r.get(&key))
-                        .and_then(|v| String::from_utf8(v.to_vec()).ok()),
+                        .is_some_and(|r| r.get(&key) == value.as_ref().map(String::as_bytes)),
                 };
-                if current == value {
+                if unchanged {
                     continue;
                 }
                 changed = true;
@@ -201,10 +265,7 @@ impl Records {
                 }
             }
         }
-        if changed {
-            self.save();
-            self.wake.notify_one();
-        }
+        changed
     }
 
     /// One record.
@@ -213,11 +274,14 @@ impl Records {
     }
 
     /// The account's storage key, as the main phone sends it to a device it links.
-    pub(crate) fn storage_key(&self) -> Option<[u8; 32]> {
+    pub(crate) async fn storage_key(&self) -> Option<[u8; 32]> {
+        // Rotation can replace the key while the replica is away. Wait for
+        // its result before exporting a key for provisioning or backup.
+        let _one = self.syncing.lock().await;
         let e = self.engine();
         match &e.next_key {
             Some(k) => Some(*k.as_bytes()),
-            None => e.replica.as_ref().map(|r| *r.key().as_bytes()),
+            None => e.readable().map(|r| *r.key().as_bytes()),
         }
     }
 
@@ -254,6 +318,7 @@ impl Records {
         };
         let result = songbird_sync::sync(&mut replica, &Store(&self.net), now_ms()).await;
         let queued = self.give_back(replica);
+        self.save_job().await;
         if queued {
             self.wake.notify_one();
         }
@@ -273,29 +338,19 @@ impl Records {
         let key = StorageKey::from_bytes(w::random());
         let result = songbird_sync::rotate(&mut replica, &Store(&self.net), key, now_ms()).await;
         self.give_back(replica);
+        self.save_job().await;
         result
     }
 
     /// Returns the replica with the edits queued meanwhile (or a fresh one under a key that
     /// arrived meanwhile); answers whether edits were queued.
-    fn give_back(&self, mut replica: Replica) -> bool {
-        let queued = {
-            let mut e = self.engine();
-            if let Some(key) = e.next_key.take() {
-                replica = fresh(key);
-            }
-            let queued = std::mem::take(&mut e.queued);
-            for (k, v) in &queued {
-                let _ = match v {
-                    Some(v) => replica.set(k, v.clone().into_bytes(), now_ms()),
-                    None => replica.delete(k, now_ms()),
-                };
-            }
-            e.replica = Some(replica);
-            e.held = None;
-            !queued.is_empty()
-        };
-        self.save();
+    fn give_back(&self, replica: Replica) -> bool {
+        let mut e = self.engine();
+        let queued = !e.queued.is_empty();
+        e.replica = Some(e.overlay(replica));
+        e.next_key = None;
+        e.queued.clear();
+        e.held = None;
         queued
     }
 

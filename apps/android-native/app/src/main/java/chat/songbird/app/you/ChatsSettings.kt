@@ -87,7 +87,7 @@ fun ChatsSettingsPage() {
         WallpaperPicker()
         Box(Modifier.padding(top = 16.dp)) {
             SBGroup(inset = 16.dp) {
-                item { SettingToggle("Animations", "Animate emoji, stickers and reactions.", default = true, get = { it.animations }) { copy(animations = it) } }
+                item { SettingToggle("Animations", "Animate emoji, stickers, reactions and live scenes.", default = true, get = { it.animations }) { copy(animations = it) } }
             }
         }
 

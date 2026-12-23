@@ -82,7 +82,7 @@ enum Notices {
                 guard let chat = content.userInfo["chat"] as? String else { return nothingUnread }
                 return read.contains(chat) && content.interruptionLevel != .timeSensitive
             }.map(\.request.identifier)
-            if !gone.isEmpty { center.removeDeliveredNotifications(withIdentifiers: gone) }
+            if !gone.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: gone) }
         }
     }
 
@@ -159,6 +159,28 @@ enum Notices {
     }
 }
 
+/// Bind a pending tap to the account that received it, if known at cold start.
+/// Never put the account ID in the notification payload.
+struct NoticeOpen: Equatable {
+    let chat: Data
+    let owner: Data?
+
+    init?(hex: String, owner: Data?) {
+        guard hex.utf8.count == 32, hex.allSatisfy(\.isHexDigit), let id = Data(hex: hex), id.count == 16 else { return nil }
+        chat = id
+        self.owner = owner
+    }
+
+    func canResolve(active: Bool, ready: Bool, checking: Bool, covered: Bool) -> Bool {
+        active && ready && !checking && !covered
+    }
+
+    func destination(account: Data?, locked: Bool?, blocked: Bool) -> Route? {
+        guard let account, owner == nil || owner == account, !blocked, let locked else { return nil }
+        return locked ? .locked : .chat(chat)
+    }
+}
+
 /// Opens the chat a tapped notification names.
 final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = NotificationRouter()
@@ -181,10 +203,12 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unc
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let chat = (response.notification.request.content.userInfo["chat"] as? String).flatMap { Data(hex: $0) }
+        let hex = response.notification.request.content.userInfo["chat"] as? String
         nonisolated(unsafe) let done = completionHandler
         DispatchQueue.main.async {
-            if let chat { AppModel.shared.openRequest = chat }
+            if let hex, let request = NoticeOpen(hex: hex, owner: AppModel.shared.me) {
+                AppModel.shared.openRequest = request
+            }
             done()
         }
     }

@@ -11,12 +11,46 @@
 
 use songbird_app_core::attachments::{AlbumRef, FileMeta};
 use songbird_app_core::messenger::{FileAt, attachments_of};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use zeroize::Zeroizing;
 
 use crate::actor::Actor;
+use crate::conversation::ensure_not_left;
 use crate::core::{Core, CoreError};
 use crate::net::CoreNet;
 use crate::wire;
+
+type FileKey = ([u8; 16], [u8; 16], u32);
+
+/// Shared by automatic and manual downloads for one account session.
+/// A waiter always checks the store again after the first reader finishes.
+/// No attachment bytes or error results are cached here.
+#[derive(Default)]
+pub(crate) struct Downloads(Mutex<HashMap<FileKey, Weak<AsyncMutex<()>>>>);
+
+impl std::fmt::Debug for Downloads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Downloads").finish_non_exhaustive()
+    }
+}
+
+impl Downloads {
+    async fn lock(&self, key: FileKey) -> OwnedMutexGuard<()> {
+        let gate = {
+            let mut active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            active.retain(|_, entry| entry.strong_count() > 0);
+            let slot = active.entry(key).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let gate = Arc::new(AsyncMutex::new(()));
+                *slot = Arc::downgrade(&gate);
+                gate
+            })
+        };
+        gate.lock_owned().await
+    }
+}
 
 /// A file to send.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -75,7 +109,7 @@ pub(crate) async fn finish(
     handle: &tokio::runtime::Handle,
     actor: &Actor,
     net: &CoreNet,
-    views: &std::sync::Arc<crate::views::Views>,
+    views: &Arc<crate::views::Views>,
     id: [u8; 16],
 ) -> Result<bool, CoreError> {
     loop {
@@ -134,6 +168,7 @@ pub(crate) async fn fetch(
     id: [u8; 16],
     idx: u32,
 ) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    let gate = net.downloads.lock((author, id, idx)).await;
     let at = actor
         .with(move |m| {
             let at = m.file_here(&author, &id, idx)?;
@@ -151,10 +186,12 @@ pub(crate) async fn fetch(
         FileAt::Fetch(pointer) => {
             let net2 = net.clone();
             let h = handle.clone();
-            let bytes = handle
+            let (bytes, pointer) = handle
                 .spawn_blocking(move || {
                     h.block_on(async move {
-                        songbird_app_core::attachments::download(&net2, &pointer).await
+                        songbird_app_core::attachments::download_unconfirmed(&net2, &pointer)
+                            .await
+                            .map(|bytes| (bytes, pointer))
                     })
                 })
                 .await
@@ -163,6 +200,9 @@ pub(crate) async fn fetch(
             actor
                 .with(move |m| m.keep_file(&author, &id, idx, &kept))
                 .await??;
+            drop(gate);
+            // The final confirmation may immediately delete the remote object.
+            songbird_app_core::attachments::confirm_download(net, &pointer).await;
             Ok(bytes)
         }
     }
@@ -193,7 +233,11 @@ impl Core {
             return Err(CoreError::Invalid("a file is empty or larger than 100 MB"));
         }
         let s = self.session()?;
-        let caption = caption.trim().to_owned();
+        let caption = caption.trim();
+        if caption.len() > songbird_content::validate::MAX_CAPTION {
+            return Err(CoreError::Invalid("that caption is too long"));
+        }
+        let caption = caption.to_owned();
         let album = files.len() > 1 && files.iter().all(OutgoingFile::visual);
         // What each message holds: an album's items one each, else everything in one.
         let batches: Vec<(Vec<OutgoingFile>, Option<AlbumRef>, String)> = if album {
@@ -224,11 +268,13 @@ impl Core {
             let id = s
                 .actor
                 .with(move |m| {
-                    if m.is_group(&chat) {
+                    ensure_not_left(m, chat)?;
+                    let prepared = if m.is_group(&chat) {
                         m.prepare_group_files_in(&chat, files, &text, album)
                     } else {
                         m.prepare_files_in(&chat, files, &text, album)
-                    }
+                    };
+                    prepared.map_err(CoreError::from)
                 })
                 .await??;
             self.shared().views.touch();
@@ -246,7 +292,7 @@ impl Core {
             self.handle(),
             s.actor.clone(),
             s.net.clone(),
-            std::sync::Arc::clone(&self.shared().views),
+            Arc::clone(&self.shared().views),
         );
         self.handle().spawn(async move {
             for id in ids {
@@ -319,7 +365,9 @@ impl Core {
         let id = s
             .actor
             .with(move |m| {
+                ensure_not_left(m, chat)?;
                 m.prepare_own_sticker(&chat, &bytes, &description, &emoji, sound.as_deref())
+                    .map_err(CoreError::from)
             })
             .await??;
         self.shared().views.touch();
@@ -356,7 +404,14 @@ impl Core {
         };
         let id = s
             .actor
-            .run(move |m| Box::pin(async move { m.send_view_once(&chat, &bytes, &meta).await }))
+            .run(move |m| {
+                Box::pin(async move {
+                    ensure_not_left(m, chat)?;
+                    m.send_view_once(&chat, &bytes, &meta)
+                        .await
+                        .map_err(CoreError::from)
+                })
+            })
             .await??;
         self.shared().views.touch();
         Ok(id)
@@ -421,15 +476,10 @@ impl Core {
                 blurhash: String::new(),
             });
         }
-        let label = pointers
+        let caption = pointers
             .first()
-            .map(songbird_app_core::messenger::attachment_label)
+            .map(|file| crate::conversation::caption_of(&row, file))
             .unwrap_or_default();
-        let caption = if row.text == label {
-            String::new()
-        } else {
-            row.text.clone()
-        };
         let mut ids = Vec::new();
         for chat in to {
             ids.extend(
@@ -485,4 +535,19 @@ mod blurhash_tests {
         assert_eq!(blurhash_of_pixels(&[0; 3], 100, 1), "");
         assert!(blurhash_pixels("nope", 8, 8).is_none());
     }
+}
+
+#[test]
+fn same_file_waits_while_other_downloads_and_sessions_continue() {
+    use futures_util::FutureExt as _;
+
+    let first = Downloads::default();
+    let second = Downloads::default();
+    let key = ([1; 16], [2; 16], 0);
+    let held = first.lock(key).now_or_never().expect("uncontended");
+    assert!(first.lock(key).now_or_never().is_none());
+    assert!(first.lock((key.0, key.1, 1)).now_or_never().is_some());
+    assert!(second.lock(key).now_or_never().is_some());
+    drop(held);
+    assert!(first.lock(key).now_or_never().is_some());
 }

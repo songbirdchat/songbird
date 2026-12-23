@@ -139,8 +139,8 @@ internal const val TNUM = "tnum"
  * One chat in the list, as NSH draws it: the avatar, the title and the time with the
  * unread dot before it; the one-line preview with the timer, mute and pin marks, the mention and
  * the count. No delivery ticks (the conversation says it once, under the latest message), only a
- * warning for a send that failed. Who's typing replaces the preview; a draft leads it. No
- * separators: rows breathe on their height (76dp).
+ * warning for a send that failed. Who's typing replaces the preview; a draft leads it.
+ * The inbox draws its own inset dividers between rows.
  */
 @Composable
 fun ChatRow(chat: ChatEntry, modifier: Modifier = Modifier) {

@@ -8,20 +8,22 @@ enum OnboardingRules {
     /// One typed character as a Crockford symbol: case-insensitive, I and L read as 1, O as 0,
     /// U not in the alphabet; separators drop.
     private static func crockford(_ c: Character) -> Character? {
+        // Uppercasing a non-ASCII character can produce several characters (e.g. ß → SS).
+        guard c.isASCII else { return nil }
         let u = Character(c.uppercased())
         switch u {
         case "I", "L": return "1"
         case "O": return "0"
         case "U": return nil
         default:
-            guard u.isASCII, u.isLetter || u.isNumber else { return nil }
+            guard u.isLetter || u.isNumber else { return nil }
             return u
         }
     }
 
     /// The code as typed or pasted, cleaned: symbols only, upper case, at most 24.
     static func normalizeInvite(_ raw: String) -> String {
-        String(raw.compactMap(crockford).prefix(inviteLength))
+        String(raw.lazy.compactMap(crockford).prefix(inviteLength))
     }
 
     /// The code in its groups of four (`K7P2-QX9M-…`).
@@ -50,9 +52,11 @@ enum OnboardingRules {
 
     // MARK: Recovery key
 
-    /// The key's symbols, without separators, upper case.
+    /// PROTOCOL §11.1. Leave invalid symbols visible for correction. Keep one extra
+    /// symbol so a long paste cannot silently turn into an accepted 64-symbol key.
     static func keySymbols(_ key: String) -> String {
-        key.filter { $0.isLetter || $0.isNumber }.uppercased()
+        let symbols = key.lazy.filter { !$0.isWhitespace && $0 != "-" }.prefix(65)
+        return String(symbols.map { crockford($0) ?? $0 })
     }
 
     /// Whether `typed` is the last four symbols of `key`.
@@ -62,12 +66,15 @@ enum OnboardingRules {
         return t.count == 4 && t == tail
     }
 
-    /// 64 symbols: a key that could be one.
-    static func keyWellFormed(_ typed: String) -> Bool { keySymbols(typed).count == 64 }
+    /// Structural check only. The core verifies the checksum before making any request.
+    static func keyWellFormed(_ typed: String) -> Bool {
+        let symbols = keySymbols(typed)
+        return symbols.count == 64 && symbols.allSatisfy { crockford($0) != nil }
+    }
 
     /// The key as typed, in dashed groups of four.
     static func formatKeyInput(_ typed: String) -> String {
-        groups(String(keySymbols(typed).prefix(64)), of: 4).joined(separator: "-")
+        groups(keySymbols(typed), of: 4).joined(separator: "-")
     }
 
     // MARK: Usernames

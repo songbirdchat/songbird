@@ -29,6 +29,7 @@ mod crash;
 mod delivery;
 mod emoji_use;
 mod endpoint;
+pub mod gif_shelf;
 mod groups;
 mod help;
 mod history;

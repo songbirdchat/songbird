@@ -257,7 +257,7 @@ private struct CallRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(call.title), \(callKindLine(call)), \(when)\(call.group ? ", group call" : "")")
             .accessibilityAddTraits(.isButton)
-            if let chat {
+            if let chat, chat.canStartCall {
                 IconButton(call.video ? .video : .phone, "\(call.video ? "Video call" : "Voice call") \(call.title)") {
                     CallCenter.shared.call(chat, video: call.video)
                 }
@@ -288,10 +288,12 @@ struct CallInfoPage: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 24)
                 HStack(spacing: 8) {
-                    Button { if let chat { CallCenter.shared.call(chat, video: false) } } label: { Label { Text("Voice call") } icon: { Glyph(.phone, size: 18) } }
-                        .buttonStyle(.sb(.secondary, .medium))
-                    Button { if let chat { CallCenter.shared.call(chat, video: true) } } label: { Label { Text("Video call") } icon: { Glyph(.video, size: 18) } }
-                        .buttonStyle(.sb(.secondary, .medium))
+                    if let chat, chat.canStartCall {
+                        Button { CallCenter.shared.call(chat, video: false) } label: { Label { Text("Voice call") } icon: { Glyph(.phone, size: 18) } }
+                            .buttonStyle(.sb(.secondary, .medium))
+                        Button { CallCenter.shared.call(chat, video: true) } label: { Label { Text("Video call") } icon: { Glyph(.video, size: 18) } }
+                            .buttonStyle(.sb(.secondary, .medium))
+                    }
                     Button { if chat != nil { Nav.shared.open(chat: call.chat) } } label: { Label { Text("Message") } icon: { Glyph(.chats, size: 18) } }
                         .buttonStyle(.sb(.secondary, .medium))
                 }

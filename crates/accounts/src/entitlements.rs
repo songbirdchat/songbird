@@ -3,8 +3,8 @@
 //! **What the server keeps:** per account that is not on the default plan, one row `ent:[account]`
 //! with its level, the last day (UTC, days since the Unix epoch) it holds and where it came from
 //! (`grant` by an operator, `token` from an anonymous redemption, later `org`). Nothing about a
-//! payment: payments live in billing's own database and share no identifier with this one
-//!. Every change bumps `entver:v`, which every service polls to reload its snapshot.
+//! payment: payments live in billing's own database and share no identifier with this one.
+//! Every change bumps `entver:v`, which every service polls to reload its snapshot.
 //!
 //! Redeemed tokens leave only their **nullifier** (`tnull:[hash]`, a SHA-256 the token's nonce
 //! went into) until the token could no longer be redeemed: no account, no time. Redemption and
@@ -359,43 +359,39 @@ impl Registry {
         if level == 0 {
             return Err(RegistryError::Shape);
         }
-        let r = self
-            .db
-            .query(
-                "BEGIN TRANSACTION;
-                 IF !record::exists(account:[$a]) OR account:[$a].deleting { THROW 'songbird:none' };
-                 IF record::exists(tnull:[$n]) { THROW 'songbird:spent' };
-                 CREATE tnull:[$n] SET until = $u RETURN NONE;
-                 LET $h = (SELECT level, last FROM ONLY ent:[$a]);
-                 LET $live = $h != NONE AND $h.last >= $t;
-                 LET $nl = IF $live { math::max([$h.level, $l]) } ELSE { $l };
-                 LET $nd = IF $live { math::max([$h.last, $d]) } ELSE { $d };
-                 UPSERT ent:[$a] SET level = $nl, last = $nd, source = 'token', at = time::floor(time::now(), 1d)
-                   RETURN NONE;
-                 UPSERT entver:v SET version = (version ?? 1) + 1 RETURN NONE;
-                 RETURN { a: $ab, level: $nl, last: $nd, source: 'token' };
-                 COMMIT TRANSACTION;",
-                vec![
-                    var("a", bytes(account.as_bytes())),
-                    var("ab", bytes(account.as_bytes())),
-                    var("n", bytes(nullifier)),
-                    var("u", int(u64::from(keep_until))),
-                    var("l", int(u64::from(level))),
-                    var("d", int(u64::from(last_day))),
-                    var("t", int(u64::from(today))),
-                ],
-            )
-            .await;
-        match r {
-            Ok(v) => v
-                .into_iter()
-                .rev()
-                .find_map(|x| ent_row(&x))
-                .ok_or(RegistryError::Shape),
-            Err(DbError::Statement(k)) if k == "Thrown:none" => Err(RegistryError::NotFound),
-            Err(DbError::Statement(k)) if k == "Thrown:spent" => Err(RegistryError::Spent),
-            Err(e) => Err(e.into()),
-        }
+        // Even distinct accounts contend on entver:v across API nodes. Retry
+        // only an aborted write conflict, including the spent check each time.
+        self.retry(
+            "BEGIN TRANSACTION;
+             IF !record::exists(account:[$a]) OR account:[$a].deleting { THROW 'songbird:none' };
+             IF record::exists(tnull:[$n]) { THROW 'songbird:spent' };
+             CREATE tnull:[$n] SET until = $u RETURN NONE;
+             LET $h = (SELECT level, last FROM ONLY ent:[$a]);
+             LET $live = $h != NONE AND $h.last >= $t;
+             LET $nl = IF $live { math::max([$h.level, $l]) } ELSE { $l };
+             LET $nd = IF $live { math::max([$h.last, $d]) } ELSE { $d };
+             UPSERT ent:[$a] SET level = $nl, last = $nd, source = 'token', at = time::floor(time::now(), 1d)
+               RETURN NONE;
+             UPSERT entver:v SET version = (version ?? 1) + 1 RETURN NONE;
+             RETURN { a: $ab, level: $nl, last: $nd, source: 'token' };
+             COMMIT TRANSACTION;",
+            || vec![
+                var("a", bytes(account.as_bytes())),
+                var("ab", bytes(account.as_bytes())),
+                var("n", bytes(nullifier)),
+                var("u", int(u64::from(keep_until))),
+                var("l", int(u64::from(level))),
+                var("d", int(u64::from(last_day))),
+                var("t", int(u64::from(today))),
+            ],
+            |kind| match kind {
+                "Thrown:none" => Some(RegistryError::NotFound),
+                "Thrown:spent" => Some(RegistryError::Spent),
+                _ => None,
+            },
+            |v| v.into_iter().rev().find_map(|x| ent_row(&x)).ok_or(RegistryError::Shape),
+        )
+        .await
     }
 
     /// Whether a nullifier is held for a vault token session.

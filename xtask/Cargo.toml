@@ -15,7 +15,8 @@ songbird-telemetry.workspace = true
 getrandom.workspace = true
 # Reads docs/server-fields.toml for the server-fields check; both already in the tree.
 serde.workspace = true
-toml.workspace = true
+toml = { workspace = true, features = ["display"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

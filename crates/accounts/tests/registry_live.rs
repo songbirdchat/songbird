@@ -916,21 +916,26 @@ async fn no_one_time_prekey_is_ever_served_twice_under_parallel_claims() {
 
 use songbird_accounts::StoredKeyPackage;
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+// Production checks expiration against time::now() in SurrealDB. After
+// host sleep the container clock may lag well beyond the 10 s test offset.
+async fn package_factory(r: &Registry) -> impl Fn(u32, i64) -> StoredKeyPackage + use<> {
+    let seconds = r
+        .db()
+        .query1("RETURN time::unix(time::now());", Vec::new())
+        .await
         .unwrap()
-        .as_secs()
-}
-
-fn kp(tag: u32, valid_for: i64) -> StoredKeyPackage {
-    let mut reference = [0u8; 32];
-    reference[..4].copy_from_slice(&tag.to_be_bytes());
-    reference[4] = 0xAB;
-    StoredKeyPackage {
-        reference,
-        package: blob(9, tag, 300),
-        not_after: now_secs().checked_add_signed(valid_for).unwrap(),
+        .as_i64()
+        .unwrap();
+    let now = u64::try_from(seconds).unwrap();
+    move |tag, valid_for| {
+        let mut reference = [0u8; 32];
+        reference[..4].copy_from_slice(&tag.to_be_bytes());
+        reference[4] = 0xAB;
+        StoredKeyPackage {
+            reference,
+            package: blob(9, tag, 300),
+            not_after: now.checked_add_signed(valid_for).unwrap(),
+        }
     }
 }
 
@@ -939,6 +944,7 @@ async fn key_packages_are_single_use_expire_and_fall_back_to_last_resort() {
     let Some(r) = registry().await else { return };
     let alice = registered(&r).await;
     let bob = registered(&r).await;
+    let kp = package_factory(&r).await;
     // Nothing yet: Alice's device is left out.
     assert!(
         r.claim_key_packages(&alice.account, None, &bob.device, true)
@@ -1008,6 +1014,7 @@ async fn no_key_package_is_ever_served_twice_under_parallel_claims() {
     let Some(first) = registry().await else {
         return;
     };
+    let kp = package_factory(&first).await;
     let target = registered(&first).await;
     let requester = registered(&first).await;
     let mut conns = vec![std::sync::Arc::new(first)];

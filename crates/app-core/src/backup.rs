@@ -44,7 +44,7 @@ impl Store {
         let mut st = self
             .db_ref()
             .prepare(
-                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status FROM messages
+                "SELECT chat, author, id, sent_ms, stored_ms, text, content, status, edit_revision FROM messages
                  WHERE expires_ms = 0 AND length(content) > 0
                  ORDER BY sent_ms, chat, id",
             )

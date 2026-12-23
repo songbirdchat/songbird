@@ -681,6 +681,11 @@ fun PhotoTile(
     message: MessageEntry? = null,
     corner: Dp = 16.dp,
 ) {
+    if (ref.gif && !ref.removed) {
+        MessageImage(ref, modifier.fillMaxWidth().clip(RoundedCornerShape(corner)), aspect = aspect,
+            blurhash = blurhash, inlineGif = true)
+        return
+    }
     var viewing by remember { mutableStateOf(false) }
     Box(
         modifier
@@ -751,6 +756,10 @@ fun AlbumGrid(items: List<MessageEntry>, places: Int) {
                         if (i >= shown) return@Box
                         if (i < items.size) {
                             val m = items[i]
+                            if (FileRef.of(m).gif && !(i == 3 && more > 0)) {
+                                MessageImage(FileRef.of(m), Modifier.fillMaxSize(), aspect = 1f, blurhash = m.blurhash, inlineGif = true)
+                                return@Box
+                            }
                             Box(
                                 Modifier.fillMaxSize().clickable(role = Role.Button) { viewing = i }
                                     .clearAndSetSemantics { contentDescription = if (m.isVideoBody) "Video ${i + 1} of $total" else "Photo ${i + 1} of $total" },
@@ -974,7 +983,7 @@ fun StatusLine(m: MessageEntry, group: Boolean, ink: BubbleInk) {
 
 /**
  * Signal-style receipt circles, as NSH draws them: a faint ring while sending, a ring with a
- * check once sent, two overlapping rings once delivered, both filled in the bubble colour once
+ * check once sent, two overlapping rings once delivered, both filled in the read receipt colour once
  * read or played. The front circle sits in a ring of the chat's canvas; only it has the check.
  */
 @Composable
@@ -986,9 +995,9 @@ fun ReceiptMark(status: MessageStatus, ink: BubbleInk, modifier: Modifier = Modi
     val overlap = 5.dp
     // In dark, the unread rings are quieter and the cut between the pair thinner.
     val cut = if (t.dark) 1.dp else 1.5.dp
-    val fill = if (read) ink.outFill else ink.canvas
-    val ring = if (read) ink.outFill else if (t.dark) t.mutedFg.copy(alpha = 0.55f) else t.mutedFg
-    val check = if (read) ink.outText else t.mutedFg
+    val fill = if (read) t.p.tickRead else ink.canvas
+    val ring = if (read) fill else if (t.dark) t.mutedFg.copy(alpha = 0.55f) else t.mutedFg
+    val check = if (read) ink.canvas else t.mutedFg
     val alpha = if (status == MessageStatus.SENDING) 0.5f else 1f
     val width = if (pair) side * 2 - overlap else side
     Canvas(modifier.size(width, side).graphicsLayer { this.alpha = alpha }) {

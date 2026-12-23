@@ -125,7 +125,7 @@ fun rememberPhotoPicker(onPicked: (Bitmap) -> Unit): () -> Unit {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val image = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readAttachment() } }.getOrNull()
             }?.let { withContext(Dispatchers.Default) { MediaCache.decode(it, 2048) } }
             if (image == null) toast("That photo couldn't be read.") else onPicked(image)
         }

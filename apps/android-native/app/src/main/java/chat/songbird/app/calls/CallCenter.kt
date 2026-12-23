@@ -90,10 +90,13 @@ object CallCenter {
 
     /** Calls a chat from its header or info. */
     fun call(chat: ChatEntry, video: Boolean) {
+        if (chat.leftGroup) return
         AppModel.scope.launch { place(chat.id, chat.isGroup, chat.displayTitle, video) }
     }
 
     suspend fun place(chat: ByteArray, group: Boolean, name: String, video: Boolean) {
+        // Membership can change while the microphone permission sheet is open.
+        if (group && AppModel.chat(chat)?.leftGroup == true) return
         if (!micAllowed()) {
             permission = MicPermission(null) { place(chat, group, name, video) }
             return

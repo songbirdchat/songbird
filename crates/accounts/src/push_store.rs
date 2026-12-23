@@ -42,7 +42,7 @@ impl PushStore {
     /// # Errors
     /// [`RegistryError`].
     pub async fn connect(db: Db) -> Result<Self, RegistryError> {
-        db.exec(SCHEMA, Vec::new()).await?;
+        db.install_schema(SCHEMA).await?;
         Ok(Self { db })
     }
 
@@ -94,7 +94,26 @@ impl PushStore {
         Ok(v.as_bytes().cloned())
     }
 
-    /// Deletes push tokens (unregistered, or their device deleted).
+    /// Removes the registration that a provider rejected. Check and delete in a
+    /// single statement so an API replica cannot lose a replacement in between.
+    ///
+    /// # Errors
+    /// [`RegistryError`].
+    pub async fn delete_if_current(
+        &self,
+        index: &[u8; 32],
+        sealed: &[u8],
+    ) -> Result<(), RegistryError> {
+        self.db
+            .query(
+                "DELETE push_token:[$p] WHERE sealed = $s RETURN NONE;",
+                vec![var("p", bytes(index)), var("s", bytes(sealed))],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes push tokens unconditionally on explicit removal or device deletion.
     ///
     /// # Errors
     /// [`RegistryError`].

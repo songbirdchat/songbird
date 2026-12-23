@@ -196,6 +196,22 @@ async fn keyboard_pictures_travel_in_text_and_as_stickers() {
         matches!(&again.body, MessageBody::Sticker { description, .. } if description == "my dog, surprised")
     );
 
+    // Inline files belong to text. A text edit still needs words, and only
+    // the original words have positions for those pictures.
+    assert!(ana.core.edit(b.id, id, String::new()).await.is_err());
+    ana.core.edit(b.id, id, "new words".into()).await.unwrap();
+    for phone in [&ana, &ben] {
+        let changed = phone
+            .conversation_until(|messages| {
+                messages.iter().find(|m| m.id == id && m.edited).cloned()
+            })
+            .await;
+        assert_eq!(pictures(&changed), ("new words".into(), Vec::new()));
+        assert_eq!(changed.files, 2);
+        assert_eq!(phone.core.file(a.id, id, 0).await.unwrap(), sent0);
+        assert_eq!(phone.core.file(a.id, id, 1).await.unwrap(), sent1);
+    }
+
     ana.stop().await;
     ben.stop().await;
 }

@@ -41,6 +41,8 @@ const MAX_URL: usize = 512;
 const TOKEN_TTL: u64 = 3_600;
 /// Results per page.
 const PAGE: u32 = 24;
+/// Exclusive limit on the offset accepted from an app.
+const OFFSET_LIMIT: u32 = 5_000;
 /// Consecutive provider failures that open the circuit, and how long it stays open.
 const BREAKER_FAILURES: u32 = 5;
 const BREAKER_OPEN: Duration = Duration::from_secs(30);
@@ -78,7 +80,7 @@ pub trait Provider: Send + Sync + 'static {
     fn parse(&self, body: &[u8]) -> Result<Vec<Gif>, GifError>;
 }
 
-/// GIPHY (`https://developers.giphy.com`), the owner's choice.
+/// GIPHY (`https://developers.giphy.com`).
 pub struct Giphy {
     key: String,
     rating: String,
@@ -191,8 +193,8 @@ impl Provider for Giphy {
 }
 
 /// A small least-recently-inserted cache, bounded in entries and bytes.
-struct Cache {
-    map: HashMap<[u8; 32], (Instant, Bytes, String)>,
+struct Cache<T> {
+    map: HashMap<[u8; 32], (Instant, Bytes, T)>,
     order: VecDeque<[u8; 32]>,
     bytes: usize,
     max_entries: usize,
@@ -200,7 +202,7 @@ struct Cache {
     ttl: Duration,
 }
 
-impl Cache {
+impl<T: Copy> Cache<T> {
     fn new(max_entries: usize, max_bytes: usize, ttl: Duration) -> Self {
         Self {
             map: HashMap::new(),
@@ -212,14 +214,14 @@ impl Cache {
         }
     }
 
-    fn get(&self, k: &[u8; 32]) -> Option<(Bytes, String)> {
+    fn get(&self, k: &[u8; 32]) -> Option<(Bytes, T)> {
         self.map
             .get(k)
             .filter(|(at, _, _)| at.elapsed() < self.ttl)
-            .map(|(_, b, t)| (b.clone(), t.clone()))
+            .map(|(_, b, t)| (b.clone(), *t))
     }
 
-    fn put(&mut self, k: [u8; 32], b: Bytes, kind: String) {
+    fn put(&mut self, k: [u8; 32], b: Bytes, metadata: T) {
         if b.len() > self.max_bytes / 4 {
             return;
         }
@@ -237,7 +239,7 @@ impl Cache {
         }
         self.bytes += b.len();
         self.order.push_back(k);
-        self.map.insert(k, (Instant::now(), b, kind));
+        self.map.insert(k, (Instant::now(), b, metadata));
     }
 }
 
@@ -269,8 +271,8 @@ pub struct Gifs {
     tls: Option<tokio_rustls::TlsConnector>,
     token_key: hmac::Key,
     record_key: hmac::Key,
-    answers: Mutex<Cache>,
-    media: Mutex<Cache>,
+    answers: Mutex<Cache<u64>>,
+    media: Mutex<Cache<&'static str>>,
     failures: AtomicU32,
     open_until: AtomicU64,
     in_flight: tokio::sync::Semaphore,
@@ -523,6 +525,13 @@ impl Gifs {
         self.allowed(&uri).then_some(uri)
     }
 
+    /// The cache ages on a monotonic clock, but the URLs carry wall-clock expiries.
+    /// Keep at least a minute to load the images and refresh after a clock rollback.
+    fn cached_page(&self, key: &[u8; 32], now: u64) -> Option<Bytes> {
+        let (body, issued) = self.answers.lock().ok()?.get(key)?;
+        (now.checked_sub(issued)? < TOKEN_TTL - 60).then_some(body)
+    }
+
     /// A page of search results or trending GIFs, as the app's JSON answer.
     pub(crate) async fn page(
         &self,
@@ -536,9 +545,7 @@ impl Gifs {
             Some((q, lang)) => self.keyed(&[b"s", lang.as_bytes(), &off, q.as_bytes()]),
             None => self.keyed(&[b"t", &off]),
         };
-        if let Ok(c) = self.answers.lock()
-            && let Some((b, _)) = c.get(&key)
-        {
+        if let Some(b) = self.cached_page(&key, now) {
             return Ok(b);
         }
         if !self.closed() || !self.provider_budget(hot, "m:gp").await {
@@ -551,13 +558,14 @@ impl Gifs {
         let uri = format!("{}{path}", self.settings.base_url.trim_end_matches('/'))
             .parse::<Uri>()
             .map_err(|_| GifError::Unavailable)?;
-        let got = self.get(&uri, MAX_ANSWER).await;
-        self.outcome(!matches!(got, Err(Fetch::Provider)));
-        let (body, _) = got.map_err(|_| GifError::Unavailable)?;
-        let gifs = self.provider.parse(&body).map_err(|_| {
-            self.outcome(false);
+        // Count each search exactly once. A 200 with an unreadable page is a failure.
+        let (body, _) = self.get(&uri, MAX_ANSWER).await.map_err(|failure| {
+            self.outcome(failure == Fetch::Request);
             GifError::Unavailable
         })?;
+        let parsed = self.provider.parse(&body);
+        self.outcome(parsed.is_ok());
+        let gifs = parsed.map_err(|_| GifError::Unavailable)?;
         let items: Vec<serde_json::Value> = gifs
             .iter()
             .filter_map(|g| {
@@ -572,13 +580,14 @@ impl Gifs {
             })
             .collect();
         let next = (gifs.len() == usize::try_from(PAGE).unwrap_or(24))
-            .then(|| offset.saturating_add(PAGE));
+            .then(|| offset.saturating_add(PAGE))
+            .filter(|next| *next < OFFSET_LIMIT);
         let answer = Bytes::from(
             serde_json::to_vec(&serde_json::json!({ "gifs": items, "next": next }))
                 .map_err(|_| GifError::Unavailable)?,
         );
         if let Ok(mut c) = self.answers.lock() {
-            c.put(key, answer.clone(), String::new());
+            c.put(key, answer.clone(), now);
         }
         Ok(answer)
     }
@@ -595,10 +604,10 @@ impl Gifs {
         if let Ok(c) = self.media.lock()
             && let Some((b, kind)) = c.get(&key)
         {
-            return Ok((b, media_type(&kind).ok_or(GifError::Unavailable)?));
+            return Ok((b, kind));
         }
-        // Files never move the search breaker (an unauthenticated caller could otherwise open it,
-        //); they have their own budget and at most `MEDIA_IN_FLIGHT` fetches at a time.
+        // Files never move the search breaker (an unauthenticated caller could otherwise open it);
+        // they have their own budget and at most `MEDIA_IN_FLIGHT` fetches at a time.
         let Ok(_permit) = self.in_flight.try_acquire() else {
             return Err(GifError::Unavailable);
         };
@@ -614,7 +623,7 @@ impl Gifs {
             .map_err(|_| GifError::Unavailable)?;
         let t = media_type(&kind).ok_or(GifError::Unavailable)?;
         if let Ok(mut c) = self.media.lock() {
-            c.put(key, body.clone(), t.to_owned());
+            c.put(key, body.clone(), t);
         }
         Ok((body, t))
     }
@@ -660,7 +669,10 @@ impl GifRequest {
     pub fn decode(body: &[u8], search: bool) -> Option<(Option<String>, u32, String)> {
         let r: GifRequest = serde_json::from_slice(body).ok()?;
         let lang = r.lang.unwrap_or_else(|| "en".into());
-        if lang.len() != 2 || !lang.bytes().all(|b| b.is_ascii_lowercase()) || r.offset >= 5_000 {
+        if lang.len() != 2
+            || !lang.bytes().all(|b| b.is_ascii_lowercase())
+            || r.offset >= OFFSET_LIMIT
+        {
             return None;
         }
         let q = if search {
@@ -967,14 +979,39 @@ mod tests {
     }
 
     #[test]
+    fn cached_pages_do_not_outlive_their_media_tokens() {
+        let settings = GifSettings {
+            cache_ttl_secs: 86_400,
+            ..GifSettings::default()
+        };
+        let proxy = Gifs::new(
+            settings,
+            Box::new(Giphy::new("K".into(), "pg".into())),
+            &[1; 32],
+        )
+        .unwrap();
+        let key = [1; 32];
+        let issued = 1_000;
+        proxy
+            .answers
+            .lock()
+            .unwrap()
+            .put(key, Bytes::from_static(b"page"), issued);
+        assert!(proxy.cached_page(&key, issued).is_some());
+        assert!(proxy.cached_page(&key, issued - 1).is_none());
+        assert!(proxy.cached_page(&key, issued + TOKEN_TTL - 60).is_none());
+        assert!(proxy.cached_page(&key, issued + TOKEN_TTL).is_none());
+    }
+
+    #[test]
     fn caches_evict_by_entries_and_bytes() {
         let mut c = Cache::new(2, 100, Duration::from_secs(60));
-        c.put([1; 32], Bytes::from_static(b"aa"), String::new());
-        c.put([2; 32], Bytes::from_static(b"bb"), String::new());
-        c.put([3; 32], Bytes::from_static(b"cc"), String::new());
+        c.put([1; 32], Bytes::from_static(b"aa"), ());
+        c.put([2; 32], Bytes::from_static(b"bb"), ());
+        c.put([3; 32], Bytes::from_static(b"cc"), ());
         assert!(c.get(&[1; 32]).is_none());
         assert!(c.get(&[3; 32]).is_some());
-        c.put([4; 32], Bytes::from(vec![0; 60]), String::new());
+        c.put([4; 32], Bytes::from(vec![0; 60]), ());
         assert!(
             c.get(&[4; 32]).is_none(),
             "over a quarter of the cache: not kept"

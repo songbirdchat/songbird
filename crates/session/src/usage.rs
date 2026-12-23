@@ -1,4 +1,4 @@
-//! Storage and network usage, as the NSH app had them, now in the core.
+//! Storage and network usage, now in the core.
 //!
 //! - **Manage storage**: every file this device keeps (decrypted, in the `SQLCipher` store), by
 //!   chat, with its real size, kind and name; deleting one frees it here and the message stays.
@@ -101,10 +101,13 @@ pub struct NetworkUsage {
 }
 
 /// Adds what `traffic` counted to the store's totals; answers the totals.
-pub(crate) async fn flush(actor: &Actor, traffic: &Traffic) -> Option<NetworkUsage> {
-    let fresh = traffic.take();
+pub(crate) async fn flush(actor: &Actor, traffic: &Arc<Traffic>) -> Option<NetworkUsage> {
+    let traffic = Arc::clone(traffic);
     let kept = actor
         .with(move |m| {
+            // Drain in the same actor turn as the write. A queued flush must
+            // never add a pre-reset snapshot back after the reset commits.
+            let fresh = traffic.take();
             let mut k: Kept = kv::get_or_default(&m.store, kv::key::NETWORK_USAGE);
             if k.since_ms == 0 {
                 k.since_ms = wire::now_ms();
@@ -128,11 +131,7 @@ pub(crate) async fn flush(actor: &Actor, traffic: &Traffic) -> Option<NetworkUsa
             calls_received: k.lanes[5],
             since_ms: k.since_ms,
         }),
-        Err(_) => {
-            // The store is gone (signed out): what was taken isn't lost twice, it's dropped
-            // with the account it belonged to.
-            None
-        }
+        Err(_) => None,
     }
 }
 

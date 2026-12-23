@@ -57,6 +57,8 @@ fn tables(store: &Store) -> Result<()> {
 pub(crate) fn receive_control(
     store: &Store,
     msg: &Decrypted,
+    identity: &[u8; 32],
+    recipient: Id,
     persist: impl FnOnce(&Store, &rusqlite::Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
     let mut r = Reader::new(&msg.plaintext);
@@ -69,19 +71,30 @@ pub(crate) fn receive_control(
     if body.is_empty() || body.len() > MAX_ENTRY {
         return Err(Error::Malformed);
     }
-    let state = Checkpoint::load(g, store).map_err(|_| Error::Verify)?;
-    if !state
-        .group
-        .members()
-        .any(|m| super::device(&m.credential).ok() == Some(msg.device))
-    {
-        return Err(Error::Verify);
+    let mut expires = now_ms() / 1000 + if body.len() == 17 { 90 } else { 30 * 86400 };
+    if let Some(data) = store.secret(&Checkpoint::store_key(g))? {
+        let state = Checkpoint::decode(g, &data).map_err(|_| Error::Verify)?;
+        if !state
+            .group
+            .members()
+            .any(|m| super::device(&m.credential).ok() == Some(msg.device))
+        {
+            return Err(Error::Verify);
+        }
+    } else {
+        // A policy or link change can arrive while the user is still
+        // reviewing the invitation. Do not lose the supplement required
+        // to advance later. apply_control still verifies the signed record,
+        // sender, old roster and grant after normal invitation admission.
+        let until = super::deferred::pending_until(store, msg, identity, g, recipient)?
+            .ok_or(Error::Verify)?;
+        expires = expires.min(until);
     }
     tables(store)?;
     let tx = db(store.db_ref().unchecked_transaction())?;
     if db(tx.execute("INSERT OR IGNORE INTO pg1_control
        SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*)<128 AND coalesce(sum(length(body)),0)+length(?5)<=16777216 FROM pg1_control)",
-       params![g,echo,msg.device,msg.account,body,now_ms()/1000+if body.len()==17 {90} else {30*86400}]))?!=1 {return Err(Error::Verify);}
+       params![g,echo,msg.device,msg.account,body,expires]))?!=1 {return Err(Error::Verify);}
     persist(store, &tx)?;
     db(tx.commit())
 }
@@ -140,7 +153,12 @@ fn departed(store: &Store, cp: &Checkpoint, author: Id) -> Result<()> {
 }
 
 impl<N: Net> Messenger<N> {
-    pub(crate) fn private_left(&self, g: Id) -> Result<bool> {
+    /// Whether this device has a verified departure marker for the group.
+    /// Successful readmission clears the marker in the admission transaction.
+    ///
+    /// # Errors
+    /// Returns a storage error if the local state cannot be read.
+    pub fn private_left(&self, g: Id) -> Result<bool> {
         Ok(self
             .store
             .secret(&format!("pg1-left-{}", hex(&g)))?
@@ -1135,6 +1153,11 @@ fn check_proposal(
     Ok(())
 }
 
+// Local journal codes only. Wire kinds are nonnegative. Older readers already
+// use the generic change description for a journal code they don't recognize.
+const LINK_UPDATED: i32 = -1;
+const LINK_REVOKED: i32 = -2;
+
 // Keep only changes observed by this device. Both paths call this inside
 // the checkpoint transaction after verifying the winning control record.
 impl<N: Net> Messenger<N> {
@@ -1182,7 +1205,15 @@ impl<N: Net> Messenger<N> {
                 before.checkpoint.epoch,
                 now_ms(),
                 actor,
-                i32::from(kind),
+                if kind == Kind::SettingsChanged && prior.roles.links != next.roles.links {
+                    if next.roles.links.is_empty() {
+                        LINK_REVOKED
+                    } else {
+                        LINK_UPDATED
+                    }
+                } else {
+                    i32::from(kind)
+                },
                 people.as_flattened()
             ],
         ))?;
@@ -1197,13 +1228,20 @@ impl<N: Net> Messenger<N> {
             "SELECT epoch,at_ms,actor,kind,people FROM pg1_changes WHERE g=?1 ORDER BY epoch",
         ))?;
         let entries = db(stmt.query_map([g], |r| {
+            use crate::mls::client::LinkChange;
+            use songbird_content::schema::group_update::Kind;
             let people: Vec<u8> = r.get(4)?;
+            let (kind, link_change) = match r.get::<_, i32>(3)? {
+                LINK_UPDATED => (Kind::SettingsChanged, Some(LinkChange::Updated)),
+                LINK_REVOKED => (Kind::SettingsChanged, Some(LinkChange::Revoked)),
+                code => (Kind::try_from(code).unwrap_or_default(), None),
+            };
             Ok(LoggedChange {
                 epoch: r.get(0)?,
                 at_ms: r.get(1)?,
                 actor: r.get(2)?,
-                kind: songbird_content::schema::group_update::Kind::try_from(r.get::<_, i32>(3)?)
-                    .unwrap_or_default(),
+                kind,
+                link_change,
                 subjects: people.as_chunks::<16>().0.to_vec(),
             })
         }))?;

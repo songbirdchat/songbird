@@ -2,10 +2,7 @@ package chat.songbird.app.chat
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.media.MediaCodec
 import android.media.MediaDataSource
 import android.media.MediaExtractor
@@ -13,9 +10,6 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
-import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import chat.songbird.app.core.AppModel
@@ -46,7 +40,12 @@ internal sealed interface SceneArt {
         override val height: Int get() = image.height
     }
 
-    class Live(val file: File, val still: ImageBitmap?, override val width: Int, override val height: Int) : SceneArt
+    class Live(
+        val file: File, val still: ImageBitmap?, override val width: Int, override val height: Int,
+        private val expectedBytes: Long,
+    ) : SceneArt {
+        fun available(): Boolean = file.isFile && file.length() == expectedBytes
+    }
 }
 
 /** A frame that shows the whole picture: centred, filling the screen, at the app's strength. */
@@ -63,63 +62,41 @@ internal fun sceneAlpha(f: SceneFrame?): Float {
     return (if (s == 0) defaultSceneStrength() else s.coerceIn(5, 100)) / 100f
 }
 
-/** Where a picture `iw`×`ih` sits in a container `cw`×`ch` under frame `f`. */
-internal data class SceneRect(val left: Float, val top: Float, val width: Float, val height: Float)
-
-/**
- * Covers the container, zoomed past that by the frame, with the frame's point at the centre
- * as far as the picture can go without uncovering an edge.
- */
-internal fun sceneRect(cw: Float, ch: Float, iw: Float, ih: Float, f: SceneFrame?): SceneRect {
-    if (iw <= 0f || ih <= 0f || cw <= 0f || ch <= 0f) return SceneRect(0f, 0f, cw, ch)
-    val zoom = (f?.zoom?.toInt() ?: 100).coerceIn(100, 500) / 100f
-    val scale = maxOf(cw / iw, ch / ih) * zoom
-    val w = iw * scale
-    val h = ih * scale
-    val fx = (f?.x?.toInt() ?: 500).coerceIn(0, 1000) / 1000f * w
-    val fy = (f?.y?.toInt() ?: 500).coerceIn(0, 1000) / 1000f * h
-    val left = (cw / 2f - fx).coerceIn(cw - w, 0f)
-    val top = (ch / 2f - fy).coerceIn(ch - h, 0f)
-    return SceneRect(left, top, w, h)
-}
-
-/** Whether a live scene may play: not with Remove animations on, nor in battery saver. */
-internal fun sceneMayMove(c: Context): Boolean {
-    val still = runCatching { Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
-    val saver = c.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
-    return !still && !saver
-}
-
 /** Scene pictures from installed packs, and live scenes' files. */
 internal object SceneFiles {
     /** Where live scenes' videos are kept: out of backups, not in a cache. */
     fun dir(): File = File(AppModel.app.noBackupFilesDir, "scenes").apply { mkdirs() }
 
     /**
-     * Picture `obj` of scene pack `pack` (its first when there's no such object), or null for
+     * Picture `obj` of scene pack `pack` (its first only for object zero), or null for
      * none (a pack no longer installed). Stills are decoded to `maxSide`.
      */
     suspend fun art(pack: ByteArray, obj: UInt, maxSide: Int = 2048): SceneArt? {
         val core = AppModel.core ?: return null
         val info = runCatching { core.packs() }.getOrNull()?.firstOrNull { it.id.contentEquals(pack) && it.kind == PackKind.SCENE } ?: return null
-        val item = info.items.firstOrNull { it.`object` == obj } ?: info.items.firstOrNull() ?: return null
+        val item = sceneItem(info.items, obj) { it.`object` } ?: return null
         val video = item.contentType.startsWith("video/")
-        if (video) {
-            val file = File(dir(), "${pack.hex()}-${item.`object`}.mp4")
-            if (!file.exists()) {
-                val data = runCatching { core.packItem(pack, item.`object`) }.getOrNull() ?: return null
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val part = File(dir(), "${UUID.randomUUID()}.part")
-                        part.writeBytes(data)
-                        if (!part.renameTo(file)) { part.delete(); false } else true
-                    }.getOrDefault(false)
-                }
-                if (!ok) return null
-            }
-            return withContext(Dispatchers.IO) { liveFrom(file, maxSide) }
-        }
         val data = runCatching { core.packItem(pack, item.`object`) }.getOrNull() ?: return null
+        if (video) {
+            if (data.isEmpty()) return null
+            return withContext(Dispatchers.IO) {
+                val file = File(dir(), "${pack.hex()}-${item.`object`}.mp4")
+                // Metadata alone can survive a partial write. Check the installed
+                // size on cold load and retain it for cheap checks on resume.
+                if (file.isFile && file.length() == data.size.toLong()) {
+                    liveFrom(file, maxSide)?.let { return@withContext it }
+                }
+                val part = File(dir(), "${UUID.randomUUID()}.part")
+                try {
+                    part.writeBytes(data)
+                    if (part.renameTo(file)) liveFrom(file, maxSide) else null
+                } catch (_: java.io.IOException) {
+                    null
+                } finally {
+                    part.delete()
+                }
+            }
+        }
         return withContext(Dispatchers.Default) { MediaCache.decode(data, maxSide) }?.let { SceneArt.Still(it.asImageBitmap()) }
     }
 
@@ -141,9 +118,9 @@ internal object SceneFiles {
             var h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             if (rot == 90 || rot == 270) { val x = w; w = h; h = x }
-            val still = mmr.getFrameAtTime(0)?.let { shrink(it, maxSide) }
+            val still = mmr.poster(maxSide)
             if (w <= 0 || h <= 0) { w = still?.width ?: 0; h = still?.height ?: 0 }
-            if (w <= 0 || h <= 0) null else SceneArt.Live(file, still?.asImageBitmap(), w, h)
+            if (w <= 0 || h <= 0) null else SceneArt.Live(file, still?.asImageBitmap(), w, h, file.length())
         } catch (_: Exception) {
             null
         } finally {
@@ -156,7 +133,7 @@ internal object SceneFiles {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(BytesSource(data))
-            mmr.getFrameAtTime(0)?.let { shrink(it, maxSide) }
+            mmr.poster(maxSide)
         } catch (_: Exception) {
             null
         } finally {
@@ -166,7 +143,7 @@ internal object SceneFiles {
 
     private class BytesSource(private val data: ByteArray) : MediaDataSource() {
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-            if (position >= data.size) return -1
+            if (position < 0 || position >= data.size) return -1
             val n = minOf(size.toLong(), data.size - position).toInt()
             System.arraycopy(data, position.toInt(), buffer, offset, n)
             return n
@@ -177,12 +154,9 @@ internal object SceneFiles {
     }
 }
 
-/** A bitmap no longer than `maxSide` on its longest side. */
-private fun shrink(b: Bitmap, maxSide: Int): Bitmap {
-    val side = maxOf(b.width, b.height)
-    if (side <= maxSide) return b
-    return Bitmap.createScaledBitmap(b, maxOf(1, b.width * maxSide / side), maxOf(1, b.height * maxSide / side), true)
-}
+/** Bound the decoded poster at the decoder, including thumbnails of high-resolution clips. */
+private fun MediaMetadataRetriever.poster(maxSide: Int): Bitmap? =
+    getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxSide, maxSide)
 
 /**
  * Picked photos and videos made into scene pictures. A photo is decoded, made at
@@ -225,31 +199,13 @@ internal object SceneMedia {
 
     /** A photo decoded upright, at most [MAX_SIDE] on its longest side. */
     private fun decode(c: Context, uri: Uri): Bitmap? {
-        if (Build.VERSION.SDK_INT >= 28) {
-            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, uri)) { d, info, _ ->
-                val w = info.size.width
-                val h = info.size.height
-                val side = maxOf(w, h)
-                if (side > MAX_SIDE) d.setTargetSize(maxOf(1, w * MAX_SIDE / side), maxOf(1, h * MAX_SIDE / side))
-                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, uri)) { d, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            val side = maxOf(w, h)
+            if (side > MAX_SIDE) d.setTargetSize(maxOf(1, (w.toLong() * MAX_SIDE / side).toInt()), maxOf(1, (h.toLong() * MAX_SIDE / side).toInt()))
+            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        val bytes = c.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
-        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-        val degrees = runCatching {
-            when (ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                else -> 0f
-            }
-        }.getOrDefault(0f)
-        val upright = if (degrees == 0f) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(degrees) }, true)
-        return shrink(upright, MAX_SIDE)
     }
 
     /**
@@ -260,7 +216,7 @@ internal object SceneMedia {
         val core = AppModel.core ?: return null
         val secs = runCatching { core.maxLiveSceneSecs() }.getOrNull() ?: 15u
         val most = runCatching { core.maxLiveSceneBytes() }.getOrNull() ?: (12u * 1024u * 1024u)
-        val result = withContext(Dispatchers.IO) { copyPictureTrack(c, uri, secs.toLong() * 1_000_000L) }
+        val result = withContext(Dispatchers.IO) { copyPictureTrack(c, uri, secs.toLong() * 1_000_000L, most.toLong()) }
         if (result == null) {
             toast("That video couldn't be read.")
             return null
@@ -272,7 +228,7 @@ internal object SceneMedia {
         return result
     }
 
-    private fun copyPictureTrack(c: Context, uri: Uri, limitUs: Long): SceneImage? {
+    private fun copyPictureTrack(c: Context, uri: Uri, limitUs: Long, limitBytes: Long): SceneImage? {
         var w = 0
         var h = 0
         var rotation = 0
@@ -312,16 +268,19 @@ internal object SceneMedia {
             m.setOrientationHint(rotation)
             m.start()
             val biggest = if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
-            val buffer = ByteBuffer.allocate(maxOf(biggest, 4 * 1024 * 1024))
+            var written = 0L
+            val buffer = ByteBuffer.allocate(minOf(limitBytes.toInt(), maxOf(biggest, 4 * 1024 * 1024)))
             val info = MediaCodec.BufferInfo()
             var wrote = false
             while (true) {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
                 val at = extractor.sampleTime
-                if (at > limitUs) break
+                if (!withinSceneTime(at, limitUs)) break
                 val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                 info.set(0, size, at, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                written += size
+                if (written > limitBytes) return null
                 m.writeSampleData(track, buffer, info)
                 wrote = true
                 extractor.advance()
@@ -330,6 +289,7 @@ internal object SceneMedia {
             m.stop()
             m.release()
             muxer = null
+            if (out.length() > limitBytes) return null
             val bytes = out.readBytes()
             return SceneImage(bytes, w.toUInt(), h.toUInt())
         } catch (_: Exception) {
@@ -344,8 +304,9 @@ internal object SceneMedia {
     /** A prepared scene picture as art to frame in the editor: a video goes to a file kept until the editor closes. */
     suspend fun preview(image: SceneImage, video: Boolean): SceneArt? = withContext(Dispatchers.IO) {
         if (!video) return@withContext MediaCache.decode(image.bytes, 2048)?.let { SceneArt.Still(it.asImageBitmap()) }
-        val file = File(SceneFiles.dir(), "preview-${UUID.randomUUID()}.mp4")
-        runCatching { file.writeBytes(image.bytes) }.getOrNull() ?: return@withContext null
+        val dir = File(AppModel.app.cacheDir, "scene").apply { mkdirs() }
+        val file = File(dir, "preview-${UUID.randomUUID()}.mp4")
+        runCatching { file.writeBytes(image.bytes) }.getOrNull() ?: run { file.delete(); return@withContext null }
         SceneFiles.liveFrom(file, 2048) ?: run { file.delete(); null }
     }
 }

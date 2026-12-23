@@ -54,6 +54,14 @@ fn now_ms() -> u64 {
 }
 
 async fn rig(env: Env, apple_api: bool) -> Option<Rig> {
+    let database = format!(
+        "billing_{}",
+        DeviceId::random().unwrap().to_hex_unredacted()
+    );
+    rig_in(env, apple_api, database).await
+}
+
+async fn rig_in(env: Env, apple_api: bool, database: String) -> Option<Rig> {
     let Ok(addr) = std::env::var("SONGBIRD_TEST_SURREALDB") else {
         assert!(
             std::env::var("SONGBIRD_REQUIRE_SURREALDB").is_err(),
@@ -68,10 +76,7 @@ async fn rig(env: Env, apple_api: bool) -> Option<Rig> {
         user: std::env::var("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|_| "root".into()),
         pass: std::env::var("SONGBIRD_TEST_SURREALDB_PASS").unwrap(),
         namespace: "test".into(),
-        database: format!(
-            "billing_{}",
-            DeviceId::random().unwrap().to_hex_unredacted()
-        ),
+        database,
         timeout: Duration::from_secs(10),
         max_message_bytes: 16 << 20,
     })
@@ -1085,8 +1090,8 @@ async fn billing_keeps_no_account_and_no_store_identifier() {
     walk(info.get("tables").unwrap(), &mut names, &mut texts);
     names.sort();
     assert_eq!(names, vec!["notif", "sub", "subtok"], "billing's tables");
-    // No row records when a token request came: times are whole days, stamps the provider's
-    //, so issuance cannot be joined to a redemption by the clock.
+    // No row records when a token request came: times are whole days, stamps the provider's,
+    // so issuance cannot be joined to a redemption by the clock.
     let times = db
         .query1("SELECT VALUE <string> at FROM sub;", Vec::new())
         .await
@@ -1219,4 +1224,124 @@ async fn billing_http_contract() {
     for path in ["/v1/billing/tokens", "/v1/billing/unknown"] {
         assert_eq!(r.post(path, &oversized, &[]).await.0, 413, "{path}");
     }
+}
+
+async fn replicas() -> Option<(Rig, Rig)> {
+    let database = format!(
+        "billing_{}",
+        DeviceId::random().unwrap().to_hex_unredacted()
+    );
+    let (a, b) = tokio::join!(
+        rig_in(Env::Sandbox, false, database.clone()),
+        rig_in(Env::Sandbox, false, database),
+    );
+    Some((a?, b.unwrap()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replicas_share_the_billing_cap_and_revocation() {
+    let Some((a, b)) = replicas().await else {
+        return;
+    };
+    let secret = [43; 32];
+    let key = a.billing.store.key("mollie", &secret);
+    let st = &a.billing.store;
+    st.mollie_started(&key, "plus", "month", "customer")
+        .await
+        .unwrap();
+    st.mollie_paid(&key, Some("paid"), songbird_billing::today() + 30, true)
+        .await
+        .unwrap();
+    let proof = json!({ "mollie": hex::encode(secret) });
+    let (month, _) = months();
+    // Two independent listeners and provider clients share a single Plus cap.
+    let (left, right) = tokio::join!(
+        a.tokens(proof.clone(), month, 2),
+        b.tokens(proof.clone(), month, 2),
+    );
+    let (winner, other) = if left.0 == 200 {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert_eq!(winner.0, 200);
+    assert_eq!((other.0, other.1["error"].as_str()), (429, Some("cap")));
+    b.billing.store.revoke(&key).await.unwrap();
+    assert_eq!(a.tokens(proof, month, 1).await.0, 402);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replicas_do_not_replace_a_resumed_subscription_with_a_late_payment() {
+    let Some((left, right)) = replicas().await else {
+        return;
+    };
+    let (a, b) = (&left.billing.store, &right.billing.store);
+    let key = a.key("mollie", &[41; 32]);
+    a.mollie_started(&key, "plus", "month", "customer")
+        .await
+        .unwrap();
+    a.mollie_paid(&key, Some("old"), 100, true).await.unwrap();
+    // B has resolved a recurring payment before A finishes a cancel and resume.
+    let resolved = b.by_mollie_subscription("old").await.unwrap().unwrap();
+    a.mollie_cancelled(&key, Some("old")).await.unwrap();
+    a.mollie_resumed(&key, Some("old"), 100, "new")
+        .await
+        .unwrap();
+    b.mollie_paid(&resolved, Some("old"), 120, false)
+        .await
+        .unwrap();
+    let row = a.get(&key).await.unwrap().unwrap();
+    assert_eq!(row.subscription.as_deref(), Some("new"));
+    assert!(row.state.renews);
+    assert_eq!(row.state.paid, 120);
+    a.mollie_cancelled(&key, Some("new")).await.unwrap();
+    // A delayed first payment must not silently restore renewal after cancellation.
+    b.mollie_paid(&key, Some("old"), 100, true).await.unwrap();
+    let row = a.get(&key).await.unwrap().unwrap();
+    assert_eq!(row.subscription.as_deref(), Some("new"));
+    assert!(!row.state.renews);
+    assert_eq!(row.state.paid, 120);
+}
+
+#[tokio::test]
+async fn replicas_reject_stale_cancellations_and_resumes() {
+    let Some((left, right)) = replicas().await else {
+        return;
+    };
+    let (a, b) = (&left.billing.store, &right.billing.store);
+    let key = a.key("mollie", &[42; 32]);
+    a.mollie_started(&key, "plus", "month", "customer")
+        .await
+        .unwrap();
+    a.mollie_paid(&key, Some("old"), 100, true).await.unwrap();
+    a.mollie_cancelled(&key, Some("old")).await.unwrap();
+    a.mollie_resumed(&key, Some("old"), 100, "new")
+        .await
+        .unwrap();
+    // A provider reply on B was for the old subscription, already cancelled.
+    assert!(matches!(
+        b.mollie_cancelled(&key, Some("old")).await,
+        Err(store::StoreError::Stale)
+    ));
+    assert!(matches!(
+        b.mollie_resumed(&key, Some("old"), 100, "stale").await,
+        Err(store::StoreError::Stale)
+    ));
+    let row = a.get(&key).await.unwrap().unwrap();
+    assert_eq!(row.subscription.as_deref(), Some("new"));
+    assert!(row.state.renews);
+    a.mollie_cancelled(&key, Some("new")).await.unwrap();
+    assert!(matches!(
+        b.mollie_resumed(&key, Some("new"), 95, "wrong-period")
+            .await,
+        Err(store::StoreError::Stale)
+    ));
+    a.revoke(&key).await.unwrap();
+    assert!(matches!(
+        b.mollie_resumed(&key, Some("new"), 100, "revoked").await,
+        Err(store::StoreError::Stale)
+    ));
+    let row = a.get(&key).await.unwrap().unwrap();
+    assert!(!row.state.renews);
+    assert!(row.state.revoked);
 }

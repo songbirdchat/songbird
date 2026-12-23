@@ -9,7 +9,7 @@
 //! - while the app's core has the store, the pass yields and changes nothing;
 //! - the app, started again, has each message once (nothing delivered twice);
 //! - after a delayed reopen, the first events carry the saved icon, privacy setting,
-//!   chats, account and connection state.
+//!   chats, live wallpaper and framing, account and connection state.
 //!
 //! Needs the stack and its settings in the environment (see `common`); skipped without them
 //! unless `SONGBIRD_REQUIRE_STACK` is set.
@@ -30,7 +30,9 @@ use common::phone::Phone;
 use common::{random_key, servers};
 use songbird_ffi::pass::{NotificationPass, PassOutcome, PassResult};
 use songbird_ffi::{CoreConfig, CoreState, KeyAnswer, LinkState, PlatformHost, SongbirdCore};
-use songbird_session::{CoreEvent, Endpoint, MessageBody, Received, Status};
+use songbird_session::{
+    CoreEvent, Endpoint, MessageBody, Received, SceneFrame, SceneImage, Status,
+};
 
 /// The Keychain as the extension reads it: the app's key, never a new one.
 struct AppKey([u8; 32]);
@@ -67,6 +69,23 @@ async fn pass(dir: &Path, ep: &Endpoint, key: [u8; 32]) -> PassResult {
         .await
 }
 
+/// A push can only be issued after delivery accepted the message. In particular,
+/// a send during reconnect may return an ID while it is still in the local outbox.
+async fn wait_for_send(phone: &Phone, author: [u8; 16], id: [u8; 16]) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let message = phone.core.message(author, id).await.unwrap().unwrap();
+            if message.status != Status::Sending {
+                assert_eq!(message.status, Status::Sent);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("sender stayed offline");
+}
+
 /// The texts of the chat with `with`, as the app shows them.
 async fn texts(phone: &Phone, with: [u8; 16]) -> Vec<String> {
     phone
@@ -95,9 +114,13 @@ async fn first<T: Send + 'static>(stream: Arc<boltffi::EventSubscription<T>>) ->
     .expect("missing initial view")
 }
 
+#[allow(
+    clippy::manual_assert_eq,
+    reason = "do not dump an entire movie on a mismatch"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
-    let Some(stack) = servers().await else {
+    let Some(mut stack) = servers().await else {
         eprintln!("skipped: the compose stack's settings aren't in the environment");
         return;
     };
@@ -126,6 +149,31 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         .await
         .unwrap();
     ana.receives(b.id).await;
+
+    // A real video pack on the recipient. The first list delivered to a
+    // notification tap must point to this item, even after a headless pass.
+    let video = include_bytes!("../../../apps/desktop/src/chat/fixtures/live-20s.mp4");
+    let frame = SceneFrame {
+        x: 820,
+        y: 120,
+        zoom: 175,
+        strength: 35,
+    };
+    let scene = ben
+        .core
+        .scene_from_photo(
+            a.id,
+            SceneImage {
+                bytes: video.to_vec(),
+                width: 320,
+                height: 180,
+            },
+            frame,
+            false,
+        )
+        .await
+        .unwrap();
+    let item = scene.items.first().unwrap().object;
 
     assert!(ben.core.set_chat_tone(a.id, "unknown".into()).is_err());
     let imported = ben
@@ -156,6 +204,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         .unwrap();
 
     // The push wakes the extension: its pass takes the message and says who wrote and what.
+    wait_for_send(&ana, a.id, sent).await;
     let wake = std::time::Instant::now();
     let result = pass(&ben_dir, ep, ben_key).await;
     let pass_time = wake.elapsed();
@@ -194,7 +243,9 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         );
     }
 
-    // Ben hides notification content, then puts the phone away again.
+    // Reopen with the services gone, as on a notification tap with no signal.
+    stack.stop_lab();
+    let ep = &stack.endpoint;
     let ben = Phone::start_keyed("ben", ben_dir.clone(), ep, ben_key).await;
     assert_eq!(
         texts(&ben, a.id)
@@ -205,6 +256,13 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         1,
         "the app has the message the pass took, once"
     );
+    // The local bytes remain available without another download.
+    assert!(ben.core.pack_item(scene.id, item).await.unwrap() == video.as_slice());
+    stack.launch_all().await;
+    let ep = &stack.endpoint;
+    ben.core.reconnect().unwrap();
+    ana.core.reconnect().unwrap();
+    // Ben hides notification content, then puts the phone away again.
     let mut hidden = ben.core.settings().get();
     hidden.hide_notification_content = true;
     hidden.app_icon = 1;
@@ -215,6 +273,7 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         .send_text(b.id, "the secret".into(), None)
         .await
         .unwrap();
+    wait_for_send(&ana, a.id, secret).await;
     let result = pass(&ben_dir, ep, ben_key).await;
     assert_eq!(result.outcome, PassOutcome::Done, "{result:?}");
     let [shown] = result.notices.as_slice() else {
@@ -237,6 +296,13 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
 
     // The app, back, has it once, and nothing comes again.
     let mut ben = Phone::start_keyed("ben", ben_dir.clone(), ep, ben_key).await;
+    let saved = ben
+        .chats_until(|chats| chats.iter().find(|c| c.id == a.id).map(|c| c.state.clone()))
+        .await;
+    assert_eq!(saved.scene, Some(scene.id));
+    assert_eq!(saved.scene_object, item);
+    assert_eq!(saved.scene_frame, frame);
+    assert!(ben.core.pack_item(scene.id, item).await.unwrap() == video.as_slice());
     let texts_now = texts(&ben, a.id).await;
     assert_eq!(
         texts_now.iter().filter(|t| *t == "the secret").count(),
@@ -270,7 +336,17 @@ async fn a_pass_shows_who_wrote_and_what_and_the_sender_sees_delivered() {
         .unwrap();
     assert_eq!(first_settings.app_icon, 1);
     assert!(first_settings.hide_notification_content);
-    assert!(first_chats.chats.iter().any(|chat| chat.id == a.id));
+    let first_chat = first_chats
+        .chats
+        .iter()
+        .find(|chat| chat.id == a.id)
+        .unwrap();
+    assert_eq!(first_chat.scene.as_deref(), Some(scene.id.as_slice()));
+    assert_eq!(first_chat.scene_object, item);
+    assert_eq!(first_chat.scene_frame.x, frame.x);
+    assert_eq!(first_chat.scene_frame.y, frame.y);
+    assert_eq!(first_chat.scene_frame.zoom, frame.zoom);
+    assert_eq!(first_chat.scene_frame.strength, u16::from(frame.strength));
     assert!(account.account.is_some_and(|me| me.id == b.id));
     assert_ne!(link, LinkState::Off);
 }

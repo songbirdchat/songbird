@@ -242,3 +242,52 @@ pub fn decode_content(bytes: &[u8]) -> Result<Content, Error> {
 
 #[cfg(test)]
 mod tests;
+
+impl schema::Quote {
+    /// Build a plain reply excerpt. A message or a caption can be much longer
+    /// than the quoted text the protocol accepts. Leave the source untouched.
+    #[must_use]
+    pub fn from_preview(author: [u8; ID_LEN], id: [u8; ID_LEN], mut preview: String) -> Self {
+        if preview.len() > validate::MAX_QUOTE_TEXT {
+            let end = preview.floor_char_boundary(validate::MAX_QUOTE_TEXT - '…'.len_utf8());
+            preview.truncate(end);
+            // Prefer a nearby word break, including before a multi-codepoint emoji.
+            if let Some(at) = preview.rfind(char::is_whitespace)
+                && end - at <= 32
+            {
+                preview.truncate(at);
+            }
+            preview.push('…');
+        }
+        Self {
+            target: Some(schema::MessageRef {
+                author: author.to_vec(),
+                message_id: id.to_vec(),
+            }),
+            text: (!preview.is_empty()).then_some(schema::Text {
+                body: preview,
+                spans: Vec::new(),
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::unwrap_used, reason = "quote boundary assertions")]
+fn quote_previews_respect_the_utf8_byte_limit() {
+    use validate::MAX_QUOTE_TEXT as LIMIT;
+    let quote = |s| schema::Quote::from_preview([1; ID_LEN], [2; ID_LEN], s);
+    assert!(quote(String::new()).text.is_none());
+    let exact = "🐦".repeat(LIMIT / 4);
+    assert_eq!(quote(exact.clone()).text.unwrap().body, exact);
+    for tail in ["xyzzzz", "ééé", "界界", "🐦🐦"] {
+        let input = format!("{}{tail}", "x".repeat(LIMIT - 4));
+        let short = quote(input.clone()).text.unwrap();
+        validate::text(&short, LIMIT).unwrap();
+        assert!(input.starts_with(short.body.strip_suffix('…').unwrap()));
+    }
+    let base = "x".repeat(LIMIT - 10);
+    let joined = quote(format!("{base} 👩🏽‍🚀")).text.unwrap();
+    assert_eq!(joined.body, format!("{base}…"));
+}

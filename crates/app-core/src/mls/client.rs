@@ -160,8 +160,8 @@ impl<N: Net> Messenger<N> {
         Ok(gid)
     }
 
-    /// Creates a community (§6) around its announcement group, whose ID is the community's
-    ///: only admins post there; its members are the community's members.
+    /// Creates a community (§6) around its announcement group, whose ID is the community's:
+    /// only admins post there; its members are the community's members.
     pub async fn create_community(
         &mut self,
         cid: [u8; 16],
@@ -349,6 +349,15 @@ impl<N: Net> Messenger<N> {
     }
 }
 
+/// Additional local detail for a group settings event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkChange {
+    /// A link was created or replaced.
+    Updated,
+    /// The last link was removed.
+    Revoked,
+}
+
 /// One change in a group's change log, opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedChange {
@@ -358,6 +367,8 @@ pub struct LoggedChange {
     pub at_ms: u64,
     /// What changed.
     pub kind: group_update::Kind,
+    /// Present only when this journal recorded a link change.
+    pub link_change: Option<LinkChange>,
     /// Who changed it.
     pub actor: [u8; 16],
     /// Whom it concerned.

@@ -24,6 +24,17 @@ use crate::observable::Observable;
 use crate::records::Records;
 use crate::wire;
 
+/// Retained history does not authorize new messages. Check in the same
+/// actor operation that would enqueue the message or its attachments.
+pub(crate) fn ensure_not_left(m: &Messenger, chat: [u8; 16]) -> Result<(), CoreError> {
+    if m.private_left(chat)? {
+        return Err(CoreError::Invalid(
+            "you’re no longer a member of this group",
+        ));
+    }
+    Ok(())
+}
+
 /// An answer to an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rsvp {
@@ -366,6 +377,21 @@ pub(crate) fn request_open_until(row: &MessageRow) -> u64 {
         .saturating_add(songbird_content::validate::LOCATION_REQUEST_WINDOW_MS)
 }
 
+/// An uncaptioned attachment stores its label as the searchable preview.
+/// A real caption can have that exact value, including after an edit.
+pub(crate) fn caption_of(row: &MessageRow, file: &schema::AttachmentPointer) -> String {
+    if row.edit_revision == 0
+        && row.text == attachment_label(file)
+        && message_in(&row.content)
+            .and_then(|m| m.text)
+            .is_none_or(|t| t.body.is_empty())
+    {
+        String::new()
+    } else {
+        row.text.clone()
+    }
+}
+
 /// A stored message's body (`body_of` in the NSH app). `opened`: a view-once was shown here.
 #[must_use]
 #[allow(
@@ -417,11 +443,7 @@ pub(crate) fn body_of(row: &MessageRow, opened: bool) -> MessageBody {
                 waveform: p.waveform,
             };
         }
-        let caption = if row.text == attachment_label(&p) {
-            String::new()
-        } else {
-            row.text.clone()
-        };
+        let caption = caption_of(row, &p);
         if p.content_type.starts_with("video/") {
             return MessageBody::Video {
                 caption,
@@ -791,7 +813,10 @@ pub(crate) fn items(
     let removed = crate::usage::removed(&m.store);
     let mut pinned: HashMap<[u8; 16], HashSet<MessageKey>> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
+    for mut row in rows {
+        if row.author == me {
+            row.status = m.visible_status(row.status);
+        }
         let pins = match pinned.entry(row.chat) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => e.insert(
@@ -835,9 +860,10 @@ pub(crate) fn items(
         let first = message_in(&row.content);
         let forwarded = first.as_ref().is_some_and(|m| m.forward_count > 0);
         // An edit replaces the stored text and leaves the content as it arrived.
-        let edited = first
-            .and_then(|m| m.text)
-            .is_some_and(|t| t.body != row.text && !row.content.is_empty());
+        let edited = row.edit_revision != 0
+            || first
+                .and_then(|m| m.text)
+                .is_some_and(|t| t.body != row.text && !row.content.is_empty());
         let files = u32::try_from(attachments_of(&row.content).len()).unwrap_or(u32::MAX);
         out.push(MessageItem {
             chat: row.chat,
@@ -1068,7 +1094,12 @@ impl Core {
         let s = self.session()?;
         let id = s
             .actor
-            .run(move |m| Box::pin(async move { m.send_message(&chat, message, &preview).await }))
+            .run(move |m| {
+                Box::pin(async move {
+                    ensure_not_left(m, chat)?;
+                    Ok::<_, CoreError>(m.send_message(&chat, message, &preview).await?)
+                })
+            })
             .await??;
         self.shared().views.touch();
         Ok(id)
@@ -1205,18 +1236,7 @@ impl Core {
                     return Err(CoreError::Invalid("this message can't be quoted privately"));
                 }
             }
-            let quoted = preview_of(&source);
-            message.quote = Some(schema::Quote {
-                target: Some(schema::MessageRef {
-                    author: author.to_vec(),
-                    message_id: id.to_vec(),
-                }),
-                text: (!quoted.is_empty()).then(|| schema::Text {
-                    body: quoted,
-                    spans: Vec::new(),
-                }),
-                ..Default::default()
-            });
+            message.quote = Some(schema::Quote::from_preview(author, id, preview_of(&source)));
         }
         if let Some(card) = self.preview_to_send(&text).await {
             message.previews = vec![schema::LinkPreview {
@@ -1248,7 +1268,10 @@ impl Core {
         let s = self.session()?;
         let id = s
             .actor
-            .with(move |m| m.prepare_inline_text(&chat, message, files))
+            .with(move |m| {
+                ensure_not_left(m, chat)?;
+                Ok::<_, CoreError>(m.prepare_inline_text(&chat, message, files)?)
+            })
             .await??;
         self.shared().views.touch();
         self.upload_and_send(vec![id])?;
@@ -1294,12 +1317,14 @@ impl Core {
         Ok((text, pictures))
     }
 
-    /// Edits this account's text message `id` in `chat`.
+    /// Edits this account's text or media caption. Empty text removes a caption.
     ///
     /// # Errors
     /// [`CoreError`].
     pub async fn edit(&self, chat: [u8; 16], id: [u8; 16], text: String) -> Result<(), CoreError> {
-        check_text(&text)?;
+        if !text.is_empty() {
+            check_text(&text)?;
+        }
         let s = self.session()?;
         s.actor
             .run(move |m| Box::pin(async move { m.edit(&chat, &id, &text).await }))
@@ -1413,7 +1438,7 @@ impl Core {
             .await??)
     }
 
-    /// A voice message was played here: its author is told.
+    /// Keep local playback and tell the author when receipts are allowed.
     ///
     /// # Errors
     /// [`CoreError`].
@@ -1426,7 +1451,7 @@ impl Core {
         Ok(())
     }
 
-    /// A view-once message was shown: its file goes from this device for good.
+    /// Claim a decoded view-once message before showing it. A failure must prevent presentation.
     ///
     /// # Errors
     /// [`CoreError`].
@@ -1486,8 +1511,11 @@ impl Core {
             .actor
             .run(move |m| {
                 Box::pin(async move {
-                    Box::pin(m.send_poll(&chat, &question, &options, multiple, correct_option))
-                        .await
+                    ensure_not_left(m, chat)?;
+                    Ok::<_, CoreError>(
+                        Box::pin(m.send_poll(&chat, &question, &options, multiple, correct_option))
+                            .await?,
+                    )
                 })
             })
             .await??;
@@ -1958,7 +1986,17 @@ impl Core {
     ) -> Result<Vec<songbird_app_core::store::ReceiptTimes>, CoreError> {
         let s = self.session()?;
         Ok(s.actor
-            .with(move |m| m.store.receipt_times(&author, &id))
+            .with(move |m| {
+                let mut times = m.store.receipt_times(&author, &id)?;
+                for t in &mut times {
+                    t.level = m.visible_status(t.level);
+                    if t.level <= Status::Delivered {
+                        t.read_ms = None;
+                        t.played_ms = None;
+                    }
+                }
+                Ok::<_, songbird_app_core::Error>(times)
+            })
             .await??)
     }
 
@@ -2003,6 +2041,7 @@ mod tests {
             text: text.into(),
             content,
             status: Status::Delivered,
+            edit_revision: 0,
         }
     }
 
@@ -2018,6 +2057,34 @@ mod tests {
             })),
         }
         .encode_to_vec()
+    }
+
+    #[test]
+    fn media_caption_equal_to_its_label_is_still_a_caption() {
+        for (mime, flags, label) in [
+            ("image/jpeg", 0, "Photo"),
+            ("image/gif", 4, "GIF"),
+            ("video/mp4", 0, "Video"),
+        ] {
+            let post = schema::Message {
+                attachments: vec![schema::AttachmentPointer {
+                    content_type: mime.into(),
+                    flags,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let empty = row(content(post.clone()), label);
+            assert_eq!(preview_of(&empty), label);
+            let literal = row(
+                content(schema::Message {
+                    text: text_message(label).text,
+                    ..post
+                }),
+                label,
+            );
+            assert_eq!(preview_of(&literal), format!("{label} · {label}"));
+        }
     }
 
     #[test]

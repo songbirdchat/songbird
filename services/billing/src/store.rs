@@ -56,6 +56,9 @@ pub enum StoreError {
     /// The period's token cap is reached.
     #[error("token cap reached")]
     Capped,
+    /// Another replica changed the subscription while a provider call was outstanding.
+    #[error("subscription changed")]
+    Stale,
 }
 
 /// What a provider says about a subscription now.
@@ -118,6 +121,14 @@ fn opt_text(s: Option<&str>) -> Value {
     s.map_or(Value::Null, text)
 }
 
+fn changed(results: &[Value]) -> Result<(), StoreError> {
+    match results.first().and_then(Value::as_array) {
+        Some([Value::Bool(true)]) => Ok(()),
+        Some([]) => Err(StoreError::Stale),
+        _ => Err(StoreError::Shape),
+    }
+}
+
 fn sub_row(v: &Value) -> Option<SubRow> {
     let t = |k: &str| v.get(k).and_then(Value::as_text).map(str::to_owned);
     Some(SubRow {
@@ -173,7 +184,7 @@ impl Store {
     /// # Errors
     /// [`StoreError`].
     pub async fn connect(db: Db, secret: &[u8; 32]) -> Result<Self, StoreError> {
-        db.exec(SCHEMA, Vec::new()).await?;
+        db.install_schema(SCHEMA).await?;
         Ok(Self {
             db,
             key: hmac::Key::new(hmac::HMAC_SHA256, secret),
@@ -412,17 +423,20 @@ impl Store {
         paid: u32,
         first: bool,
     ) -> Result<(), StoreError> {
-        // Only the first payment (which starts the subscription) says it renews; a recurring
-        // one never turns renewal back on after a cancellation.
+        // Another replica may have cancelled and resumed since the webhook
+        // resolved its row. Credit the payment but install a subscription only
+        // on the first transition from no subscription, in this same update.
         self.retrying(
-            "UPDATE sub:[$k] SET paid = math::max([paid, $d]), renews = IF $f { true } ELSE { renews },
-                   msub = $s ?? msub, at = time::floor(time::now(), 1d) RETURN NONE;",
+            "UPDATE sub:[$k] SET paid = math::max([paid, $d]),
+                   renews = IF $f AND msub = NONE AND !revoked { true } ELSE { renews },
+                   msub = IF $f AND msub = NONE { $s } ELSE { msub },
+                   at = time::floor(time::now(), 1d) RETURN NONE;",
             || {
                 vec![
                     var("k", bytes(key)),
                     var("d", int(u64::from(paid))),
                     var("s", opt_text(subscription)),
-                    var("f", Value::Bool(first)),
+                    var("f", Value::Bool(first && subscription.is_some())),
                 ]
             },
         )
@@ -430,32 +444,43 @@ impl Store {
         Ok(())
     }
 
-    /// Mollie: renewal off (cancelled); what was paid stays.
+    /// Mollie: only mark the subscription that the provider cancelled.
     ///
     /// # Errors
-    /// [`StoreError`].
-    pub async fn mollie_cancelled(&self, key: &SubKey) -> Result<(), StoreError> {
-        self.db
-            .query(
-                "UPDATE sub:[$k] SET renews = false, at = time::floor(time::now(), 1d) RETURN NONE;",
-                vec![var("k", bytes(key))],
+    /// [`StoreError::Stale`] if a later subscription has replaced it.
+    pub async fn mollie_cancelled(
+        &self,
+        key: &SubKey,
+        previous: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let v = self
+            .retrying(
+                "UPDATE sub:[$k] SET renews = false, at = time::floor(time::now(), 1d)
+               WHERE (msub ?? NULL) = $prev RETURN VALUE true;",
+                || vec![var("k", bytes(key)), var("prev", opt_text(previous))],
             )
             .await?;
-        Ok(())
+        changed(&v)
     }
 
-    /// Mollie: renewal on again with a new subscription.
+    /// Mollie: resume the same cancelled subscription for the same paid period.
     ///
     /// # Errors
-    /// [`StoreError`].
-    pub async fn mollie_resumed(&self, key: &SubKey, subscription: &str) -> Result<(), StoreError> {
-        self.db
-            .query(
-                "UPDATE sub:[$k] SET renews = true, msub = $s, at = time::floor(time::now(), 1d) RETURN NONE;",
-                vec![var("k", bytes(key)), var("s", text(subscription))],
-            )
-            .await?;
-        Ok(())
+    /// [`StoreError::Stale`] if the old state changed. The caller cancels the new subscription.
+    pub async fn mollie_resumed(
+        &self,
+        key: &SubKey,
+        previous: Option<&str>,
+        paid: u32,
+        subscription: &str,
+    ) -> Result<(), StoreError> {
+        let v = self.retrying(
+            "UPDATE sub:[$k] SET renews = true, msub = $s, at = time::floor(time::now(), 1d)
+               WHERE (msub ?? NULL) = $prev AND paid = $d AND !renews AND !revoked RETURN VALUE true;",
+            || vec![var("k", bytes(key)), var("prev", opt_text(previous)),
+                    var("d", int(u64::from(paid))), var("s", text(subscription))],
+        ).await?;
+        changed(&v)
     }
 
     /// Mollie: the row of a subscription ID.

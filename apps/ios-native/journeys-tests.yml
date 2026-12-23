@@ -1,0 +1,44 @@
+# Opt-in local fixture tests only. See scripts/run-journeys.sh.
+include:
+  - project.yml
+name: Songbird
+targets:
+  LocalJourneys:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - tests/LocalJourneyTests.swift
+      - tests/AccountJourneyTests.swift
+      - tests/StoryRingTests.swift
+      - tests/LinkedJourneys.swift
+      - tests/MatrixJourneys.swift
+      - path: ../desktop/src/chat/fixtures/live-20s.mp4
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.journeys
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Songbird.app/Songbird"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Songbird
+  InteractionJourneys:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [tests/LocalInteractionTests.swift, tests/KeyboardJourneyTests.swift, tests/RemovedGroupUITests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.songbird.interactions
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Songbird
+    dependencies:
+      - target: Songbird
+schemes:
+  LocalJourneys:
+    build:
+      targets:
+        Songbird: all
+        LocalJourneys: [test]
+        InteractionJourneys: [test]
+    test:
+      targets: [LocalJourneys, InteractionJourneys]

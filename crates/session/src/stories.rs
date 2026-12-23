@@ -41,10 +41,21 @@ fn frames(m: &Messenger) -> Result<Vec<Frame>, CoreError> {
     let hidden = locked(m)?;
     let mut list = m.store.stories(wire::now_ms())?;
     list.retain(|f| !hidden.contains(&wire::hex(&f.author)));
+    list.extend(m.store.my_stories(m.local().account, wire::now_ms())?);
     Ok(list)
 }
 
 impl Core {
+    /// Last confirmed local preference, ready before the first Chats frame.
+    /// No account or an unreadable preference keeps the rail hidden.
+    pub fn stories_enabled_now(&self) -> bool {
+        self.session().is_ok_and(|session| {
+            session
+                .stories_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
+
     /// Whether this device takes part.
     /// # Errors
     /// Device storage or session error.
@@ -59,9 +70,17 @@ impl Core {
     /// # Errors
     /// Device storage or session error.
     pub async fn set_stories_enabled(&self, enabled: bool) -> Result<(), CoreError> {
-        self.session()?
+        let session = self.session()?;
+        let visible = std::sync::Arc::clone(&session.stories_enabled);
+        session
             .actor
-            .with(move |m| m.store.set_stories_enabled(enabled, wire::now_ms()))
+            .with(move |m| {
+                let result = m.store.set_stories_enabled(enabled, wire::now_ms());
+                if result.is_ok() {
+                    visible.store(enabled, std::sync::atomic::Ordering::Release);
+                }
+                result
+            })
             .await??;
         Ok(())
     }
@@ -100,11 +119,101 @@ impl Core {
     pub async fn stories(&self) -> Result<Vec<Frame>, CoreError> {
         self.session()?.actor.with(|m| frames(m)).await?
     }
+    /// Remember playback locally. Report it only when receipts are enabled.
+    /// # Errors
+    /// Session, storage or delivery failure.
+    pub async fn view_story(&self, author: [u8; 16], id: [u8; 16]) -> Result<(), CoreError> {
+        let views = std::sync::Arc::clone(&self.shared().views);
+        self.session()?
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if available(m, &author, &locked(m)?)? && m.store.stories_enabled()? {
+                        m.store.mark_story_opened(&author, &id, wire::now_ms())?;
+                        if views.settings.get().read_receipts {
+                            m.view_story(&author, &id).await?;
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .await?
+    }
+
+    /// The authenticated viewers of a local frame, subject to receipt and contact privacy.
+    /// # Errors
+    /// Session or storage failure.
+    pub async fn story_viewers(&self, id: [u8; 16]) -> Result<Vec<[u8; 16]>, CoreError> {
+        let views = std::sync::Arc::clone(&self.shared().views);
+        self.session()?
+            .actor
+            .with(move |m| {
+                if !views.settings.get().read_receipts {
+                    return Ok(vec![]);
+                }
+                let hidden = locked(m)?;
+                let mut list = m.store.story_viewers(&id, wire::now_ms())?;
+                list.retain(|p| available(m, p, &hidden).unwrap_or(false));
+                Ok(list)
+            })
+            .await?
+    }
+
+    /// Delete one local post and send an encrypted retraction to its actual audience.
+    /// Returns how many submissions failed. Old clients may retain their copy until expiry.
+    /// # Errors
+    /// Not a live local post or storage failure.
+    pub async fn delete_story(&self, id: [u8; 16]) -> Result<u32, CoreError> {
+        let s = self.session()?;
+        let peers = s
+            .actor
+            .with(move |m| m.store.remove_my_story(&id, wire::now_ms()))
+            .await??;
+        // A service may accept connections before its mailbox is ready.
+        // Wait outside the actor, once per round for the entire audience.
+        // Never repeat a successful submission or expand the original list.
+        let mut pending = peers;
+        let mut missed = 0;
+        for delay in [0, 1, 2, 4] {
+            if pending.is_empty() {
+                break;
+            }
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            for peer in std::mem::take(&mut pending) {
+                let sent = s
+                    .actor
+                    .run(move |m| Box::pin(async move { m.delete_story_for(&peer, &id).await }))
+                    .await?;
+                match sent {
+                    Ok(()) => {}
+                    Err(songbird_app_core::Error::Server(503)) if delay < 4 => pending.push(peer),
+                    Err(_) => missed += 1,
+                }
+            }
+        }
+        Ok(missed)
+    }
+
     /// Fetch media on demand only while this frame is visible.
     /// # Errors
     /// Unavailable, expired, failed verification or network error.
     pub async fn story_media(&self, author: [u8; 16], id: [u8; 16]) -> Result<Vec<u8>, CoreError> {
         let s = self.session()?;
+        let own = s
+            .actor
+            .with(move |m| {
+                if author == m.local().account {
+                    m.store.my_story_media(&id, wire::now_ms()).map(Some)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await??;
+        if let Some(media) = own {
+            return Ok(media);
+        }
         let get = move |m: &mut Messenger| {
             frames(m)?
                 .into_iter()
@@ -165,20 +274,39 @@ impl Core {
             }
         }
         let mut count = 0;
+        let id = wire::random();
+        let sent = wire::now_ms();
+        let mut local = Some(bytes);
         for to in peers {
+            let media = local.take();
             let item = post.clone();
             let delivered = s
                 .actor
                 .run(move |m| {
                     Box::pin(async move {
-                        if audience(m, &[to]).is_err() {
-                            return false;
+                        if audience(m, &[to]).is_err()
+                            || (media.is_none()
+                                && !m
+                                    .store
+                                    .my_stories(m.local().account, wire::now_ms())?
+                                    .iter()
+                                    .any(|f| f.id == id))
+                            || m.send_story(&to, id, sent, item.clone()).await.is_err()
+                        {
+                            return Ok::<_, CoreError>((false, media));
                         }
-                        m.send_story(&to, item).await.is_ok()
+                        m.store.record_story_send(
+                            &id,
+                            &to,
+                            media.as_deref().map(|bytes| (&item, bytes)),
+                            sent,
+                        )?;
+                        Ok((true, None))
                     })
                 })
-                .await?;
-            count += u32::from(delivered);
+                .await??;
+            local = delivered.1;
+            count += u32::from(delivered.0);
         }
         Ok(count)
     }

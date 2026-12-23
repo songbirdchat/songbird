@@ -1,0 +1,7 @@
+# Use scripts/test-scene-wake.sh on a disposable simulator.
+include:
+  - settings-tests.yml
+name: Songbird
+targets:
+  SettingsTests:
+    sources: [tests/SceneWake.swift]

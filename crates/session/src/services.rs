@@ -3,7 +3,7 @@
 //! messages go), the records synced while connected, and the inbox's hooks (an archived chat
 //! comes back, a contact's new profile is fetched, verified private logs catch up).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,25 +22,16 @@ use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile, s
 /// How often the views are rebuilt with nothing else happening.
 const TICK: Duration = Duration::from_secs(60);
 
-/// This device's own settings, as kept.
-async fn device_settings(actor: &Actor) -> HashMap<String, String> {
-    actor
-        .with(|m| kv::get_or_default(&m.store, kv::key::DEVICE_SETTINGS))
-        .await
-        .unwrap_or_default()
-}
-
 /// Applies what a sync brought: settings, contacts and chat state.
 pub(crate) async fn apply_synced(
     actor: &Actor,
-    records: &Records,
+    records: &Arc<Records>,
     net: &CoreNet,
-    views: &Views,
+    views: &Arc<Views>,
     keys: &[String],
 ) {
     if keys.iter().any(|k| k.starts_with("s/")) {
-        let device = device_settings(actor).await;
-        prefs::reload(records, &device, &views.settings);
+        prefs::reload(records, views).await;
     }
     if keys.iter().any(|k| k.starts_with("k/")) {
         contacts::reload(records, &views.contacts);
@@ -80,13 +71,16 @@ pub(crate) async fn start(
     primary: bool,
 ) {
     let views = Arc::clone(&shared.views);
-    let device = device_settings(actor).await;
-    views.settings.set(prefs::load(records, &device));
+    prefs::reload(records, &views).await;
     let me = actor
         .with(|m| kv::get_or_default::<profile::MyProfile>(&m.store, kv::key::PROFILE))
         .await
         .unwrap_or_default();
     views.profile.set(me);
+    // Older backups could checkpoint a merged replica without updating the
+    // cached profile. Reconcile from the account record even if the next
+    // sync finds no changes. Legacy stores without that record keep `me`.
+    profile::adopt_profile(actor, records, &views.profile).await;
     contacts::reload(records, &views.contacts);
     crate::calls_log::load(actor, &views.calls).await;
     crate::sticker_shelf::adopt(actor, records).await;

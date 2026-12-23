@@ -1,8 +1,5 @@
-//! Contacts (..): the contacts this account saved, as synced records so they follow
-//! it to every device (PROTOCOL §10.2), blocking, safety numbers and verification. Carried over
-//! from the NSH app's `store/ext_contacts.rs`, record for record: `k/<16-byte id, hex>` holds
-//! `{name, username, notes, groups}`, so a phone on the native core and a device on the NSH app
-//! share one address book.
+//! Synced contacts, blocking, safety numbers and verification (PROTOCOL §10.2).
+//! Each `k/<16-byte id, hex>` record holds `{name, username, notes, groups}`.
 
 use serde_json::{Value, json};
 
@@ -183,7 +180,11 @@ impl Core {
         contact
             .groups
             .retain(|g| !g.trim().is_empty() && seen.insert(g.trim().to_lowercase()));
-        s.records.put(&contact.key(), Some(contact.encode()));
+        let encoded = contact.encode();
+        if encoded.len() > songbird_sync::record::MAX_VALUE {
+            return Err(CoreError::Invalid("that contact is too large to sync"));
+        }
+        s.records.put(&contact.key(), Some(encoded));
         reload(&s.records, &self.shared().views.contacts);
         Ok(contact.id)
     }
@@ -279,17 +280,7 @@ impl Core {
     /// [`CoreError`].
     pub async fn blocked(&self) -> Result<Vec<[u8; 16]>, CoreError> {
         let s = self.session()?;
-        Ok(s.actor
-            .with(|m| {
-                let mut out = Vec::new();
-                for row in m.store.chats()? {
-                    if !row.group && m.store.is_blocked(&row.id)? {
-                        out.push(row.id);
-                    }
-                }
-                Ok::<_, songbird_app_core::Error>(out)
-            })
-            .await??)
+        Ok(s.actor.with(|m| m.store.blocked_accounts()).await??)
     }
 
     /// Reports `account`'s last `messages` messages (franked) for `reason` (app-core's codes);

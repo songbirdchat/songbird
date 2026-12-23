@@ -3,8 +3,10 @@
 //! - **Enqueue**: `XADD <stream> * s <sealed>`, many jobs in one pipeline.
 //! - **Consume**: `XREADGROUP` on a connection of its own (blocking reads must not hold up
 //!   acknowledgements), a short `BLOCK` under the client's response timeout.
-//! - **Done**: `XACK` and `XDEL` together, so a finished job leaves memory and the next AOF
-//!   rewrite.
+//! - **Finish**: only the current consumer and delivery count can commit an outcome.
+//!   The check, any retry/dead letter and `XACK` plus `XDEL` share one script. A delayed
+//!   handler cannot undo a takeover, including a second claim by the original consumer.
+//!   A finished job leaves memory and the next AOF rewrite.
 //! - **Failed**: the job goes to a sorted set with its due time (exponential backoff, full
 //!   jitter), atomically with its `XACK`/`XDEL` (Lua); [`Queue::promote`] moves due jobs back.
 //!   Due times come from Valkey's clock (`TIME`), so no node clock matters.
@@ -197,6 +199,8 @@ pub struct Delivery {
     pub entry: String,
     /// The job.
     pub job: Job,
+    /// Group delivery count, independent of the job's retry attempt.
+    generation: u64,
 }
 
 /// What a handler decided.
@@ -210,12 +214,21 @@ pub enum Outcome {
     Dead,
 }
 
-/// Atomically: schedule the job, acknowledge and delete its entry. Due time from Valkey's clock.
-/// KEYS: stream, delayed. ARGV: group, entry, delay ms, sealed.
-const RETRY_LUA: &str = r"
-local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-redis.call('ZADD', KEYS[2], now + tonumber(ARGV[3]), ARGV[4])
+/// KEYS: stream, optional destination. ARGV: group, entry, consumer, generation,
+/// outcome, then (for retries) delay ms, sealed or (for dead letters) cap, sealed, stream name.
+/// Write the destination first so a rejected write leaves the original pending.
+const FINISH_LUA: &str = r"
+local row = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)[1]
+if not row or row[2] ~= ARGV[3] or row[4] ~= tonumber(ARGV[4]) then return 0 end
+if ARGV[5] == 'retry' then
+  local t = redis.call('TIME')
+  local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+  redis.call('ZADD', KEYS[2], now + tonumber(ARGV[6]), ARGV[7])
+elseif ARGV[5] == 'dead' then
+  redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[6], '*', 'q', ARGV[8], 's', ARGV[7])
+elseif ARGV[5] ~= 'done' then
+  return redis.error_reply('unknown job outcome')
+end
 redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
 redis.call('XDEL', KEYS[1], ARGV[2])
 return 1
@@ -233,13 +246,20 @@ end
 return #due
 ";
 
-/// Atomically: dead-letter an entry, acknowledge and delete it.
-/// KEYS: stream, dead. ARGV: group, entry, stream name, sealed, cap.
-const DEAD_LUA: &str = r"
-redis.call('XADD', KEYS[2], 'MAXLEN', '~', tonumber(ARGV[5]), '*', 'q', ARGV[3], 's', ARGV[4])
-redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
-redis.call('XDEL', KEYS[1], ARGV[2])
-return 1
+/// Sample the previous delivery count and increment it by claiming in the same
+/// script. An intervening reclaim would otherwise invalidate the generation.
+/// KEYS: stream. ARGV: group, consumer, minimum idle ms, count.
+const RECLAIM_LUA: &str = r"
+local rows = redis.call('XPENDING', KEYS[1], ARGV[1], 'IDLE', ARGV[3], '-', '+', ARGV[4])
+local entries, generations = {}, {}
+for _, row in ipairs(rows) do
+  local item = redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], ARGV[3], row[1])[1]
+  if item then
+    entries[#entries+1] = item
+    generations[#generations+1] = row[4] + 1
+  end
+end
+return {entries, generations}
 ";
 
 /// A connection to the job queue.
@@ -271,13 +291,6 @@ fn text(v: &Value) -> Option<String> {
         Value::BulkString(b) => String::from_utf8(b.clone()).ok(),
         Value::SimpleString(s) => Some(s.clone()),
         _ => None,
-    }
-}
-
-fn int(v: &Value) -> Option<i64> {
-    match v {
-        Value::Int(i) => Some(*i),
-        other => text(other).and_then(|s| s.parse().ok()),
     }
 }
 
@@ -456,7 +469,7 @@ impl Queue {
             Value::Map(m) => m.first().map_or(Value::Nil, |(_, e)| e.clone()),
             _ => return Err(QueueError::Protocol("XREADGROUP reply")),
         };
-        self.open_entries(stream, &list).await
+        self.open_entries(stream, &list, None).await
     }
 
     /// Opens entries; entries that do not open are dead-lettered as they are.
@@ -464,18 +477,45 @@ impl Queue {
         &self,
         stream: Stream,
         list: &Value,
+        generations: Option<&[u64]>,
     ) -> Result<Vec<Delivery>, QueueError> {
+        let items = entries(list);
+        if generations.is_some_and(|g| g.len() != items.len()) {
+            return Err(QueueError::Protocol("missing claim generation"));
+        }
         let mut out = Vec::new();
-        for (entry, sealed) in entries(list) {
+        for (i, (entry, sealed)) in items.into_iter().enumerate() {
+            // XREADGROUP with '>' only returns first deliveries.
+            let generation = generations.and_then(|g| g.get(i)).copied().unwrap_or(1);
+            if generations.is_some() && generation > self.cfg.max_deliveries {
+                self.dead_raw(
+                    stream,
+                    &entry,
+                    generation,
+                    sealed.as_deref().unwrap_or_default(),
+                )
+                .await?;
+                continue;
+            }
             let job = sealed
                 .as_deref()
                 .and_then(|s| self.sealer.open(stream.key(), s).ok());
             if let Some(job) = job {
-                out.push(Delivery { stream, entry, job });
+                out.push(Delivery {
+                    stream,
+                    entry,
+                    job,
+                    generation,
+                });
             } else {
                 self.stats.unopenable.fetch_add(1, Ordering::Relaxed);
-                self.dead_raw(stream, &entry, sealed.as_deref().unwrap_or_default())
-                    .await?;
+                self.dead_raw(
+                    stream,
+                    &entry,
+                    generation,
+                    sealed.as_deref().unwrap_or_default(),
+                )
+                .await?;
             }
         }
         self.stats
@@ -484,25 +524,38 @@ impl Queue {
         Ok(out)
     }
 
-    /// Records a handler's outcome.
+    fn settlement(
+        &self,
+        stream: Stream,
+        entry: &str,
+        generation: u64,
+        dest: Option<&str>,
+    ) -> redis::Cmd {
+        let mut cmd = redis::cmd("EVAL");
+        cmd.arg(FINISH_LUA)
+            .arg(if dest.is_some() { 2 } else { 1 })
+            .arg(stream.key());
+        if let Some(key) = dest {
+            cmd.arg(key);
+        }
+        cmd.arg(GROUP)
+            .arg(entry)
+            .arg(&self.cfg.consumer)
+            .arg(generation);
+        cmd
+    }
+
+    /// Records a handler's outcome. Finishing an already settled or reclaimed delivery is a no-op.
     ///
     /// # Errors
     /// [`QueueError`]; the job stays pending and is reclaimed later.
     pub async fn finish(&self, d: &Delivery, outcome: Outcome) -> Result<(), QueueError> {
         match outcome {
             Outcome::Done => {
-                let mut pipe = redis::pipe();
-                pipe.cmd("XACK")
-                    .arg(d.stream.key())
-                    .arg(GROUP)
-                    .arg(&d.entry)
-                    .ignore()
-                    .cmd("XDEL")
-                    .arg(d.stream.key())
-                    .arg(&d.entry)
-                    .ignore();
-                self.conn.query_pipe::<()>(&pipe).await?;
-                self.stats.done.fetch_add(1, Ordering::Relaxed);
+                let mut cmd = self.settlement(d.stream, &d.entry, d.generation, None);
+                if self.conn.query::<i64>(cmd.arg("done")).await? == 1 {
+                    self.stats.done.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(())
             }
             Outcome::Retry(after) => {
@@ -520,21 +573,19 @@ impl Queue {
                     .sealer
                     .seal(d.stream.key(), &next)
                     .map_err(|_| QueueError::Seal)?;
-                self.conn
-                    .query::<i64>(
-                        redis::cmd("EVAL")
-                            .arg(RETRY_LUA)
-                            .arg(2)
-                            .arg(d.stream.key())
-                            .arg(d.stream.delayed_key())
-                            .arg(GROUP)
-                            .arg(&d.entry)
-                            .arg(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
-                            .arg(sealed),
-                    )
-                    .await?;
-                self.stats.retried.fetch_add(1, Ordering::Relaxed);
-                RETRIED.fetch_add(1, Ordering::Relaxed);
+                let mut cmd = self.settlement(
+                    d.stream,
+                    &d.entry,
+                    d.generation,
+                    Some(d.stream.delayed_key()),
+                );
+                cmd.arg("retry")
+                    .arg(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+                    .arg(sealed);
+                if self.conn.query::<i64>(&cmd).await? == 1 {
+                    self.stats.retried.fetch_add(1, Ordering::Relaxed);
+                    RETRIED.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(())
             }
             Outcome::Dead => self.dead(d).await,
@@ -547,28 +598,27 @@ impl Queue {
             .sealer
             .seal(d.stream.key(), &d.job)
             .map_err(|_| QueueError::Seal)?;
-        self.dead_raw(d.stream, &d.entry, &sealed).await?;
-        tracing::warn!(stream = d.stream.name(), "job dead-lettered");
-        Ok(())
+        self.dead_raw(d.stream, &d.entry, d.generation, &sealed)
+            .await
     }
 
-    async fn dead_raw(&self, stream: Stream, entry: &str, sealed: &[u8]) -> Result<(), QueueError> {
-        self.conn
-            .query::<i64>(
-                redis::cmd("EVAL")
-                    .arg(DEAD_LUA)
-                    .arg(2)
-                    .arg(stream.key())
-                    .arg(DEAD_KEY)
-                    .arg(GROUP)
-                    .arg(entry)
-                    .arg(stream.name())
-                    .arg(sealed)
-                    .arg(self.cfg.dead_cap),
-            )
-            .await?;
-        self.stats.dead.fetch_add(1, Ordering::Relaxed);
-        DEAD_LETTERED.fetch_add(1, Ordering::Relaxed);
+    async fn dead_raw(
+        &self,
+        stream: Stream,
+        entry: &str,
+        generation: u64,
+        sealed: &[u8],
+    ) -> Result<(), QueueError> {
+        let mut cmd = self.settlement(stream, entry, generation, Some(DEAD_KEY));
+        cmd.arg("dead")
+            .arg(self.cfg.dead_cap)
+            .arg(sealed)
+            .arg(stream.name());
+        if self.conn.query::<i64>(&cmd).await? == 1 {
+            self.stats.dead.fetch_add(1, Ordering::Relaxed);
+            DEAD_LETTERED.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(stream = stream.name(), "job dead-lettered");
+        }
         Ok(())
     }
 
@@ -598,65 +648,21 @@ impl Queue {
     /// [`QueueError`].
     pub async fn reclaim(&self, stream: Stream, count: usize) -> Result<Vec<Delivery>, QueueError> {
         let idle = u64::try_from(self.cfg.visibility.as_millis()).unwrap_or(u64::MAX);
-        let pending: Value = self
+        // Bound each script's work even if a caller requests an oversized batch.
+        let (list, generations): (Value, Vec<u64>) = self
             .conn
             .query(
-                redis::cmd("XPENDING")
+                redis::cmd("EVAL")
+                    .arg(RECLAIM_LUA)
+                    .arg(1)
                     .arg(stream.key())
                     .arg(GROUP)
-                    .arg("IDLE")
+                    .arg(&self.cfg.consumer)
                     .arg(idle)
-                    .arg("-")
-                    .arg("+")
-                    .arg(count.max(1)),
+                    .arg(count.clamp(1, 1024)),
             )
             .await?;
-        let Value::Array(rows) = pending else {
-            return Ok(Vec::new());
-        };
-        let mut claim = Vec::new();
-        let mut kill = Vec::new();
-        for row in &rows {
-            let Value::Array(f) = row else { continue };
-            let (Some(id), Some(times)) = (f.first().and_then(text), f.get(3).and_then(int)) else {
-                continue;
-            };
-            if u64::try_from(times).unwrap_or(0) >= self.cfg.max_deliveries {
-                kill.push(id);
-            } else {
-                claim.push(id);
-            }
-        }
-        for id in kill {
-            // Dead-letter what the entry holds (it may already be gone).
-            let v: Value = self
-                .conn
-                .query(redis::cmd("XRANGE").arg(stream.key()).arg(&id).arg(&id))
-                .await?;
-            let sealed = entries(&v)
-                .into_iter()
-                .next()
-                .and_then(|(_, s)| s)
-                .unwrap_or_default();
-            self.dead_raw(stream, &id, &sealed).await?;
-            tracing::warn!(
-                stream = stream.name(),
-                "job delivered too often, dead-lettered"
-            );
-        }
-        if claim.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut cmd = redis::cmd("XCLAIM");
-        cmd.arg(stream.key())
-            .arg(GROUP)
-            .arg(&self.cfg.consumer)
-            .arg(idle);
-        for id in &claim {
-            cmd.arg(id);
-        }
-        let v: Value = self.conn.query(&cmd).await?;
-        let out = self.open_entries(stream, &v).await?;
+        let out = self.open_entries(stream, &list, Some(&generations)).await?;
         self.stats
             .reclaimed
             .fetch_add(u64::try_from(out.len()).unwrap_or(0), Ordering::Relaxed);

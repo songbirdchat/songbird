@@ -1,7 +1,6 @@
-//! The network as app-core's `Messenger` needs it ([`CoreNet`]): the api over the core's HTTP
-//! client, signed by this device, and the delivery connection. Carried over from the NSH app's
-//! `AppNet` (the NSH app's `src/backend/chat.rs`, in the original desktop implementation), with its lessons: reads sent as POSTs go once more
-//! when a dead connection runs them out of time, and a send the server doesn't answer reconnects.
+//! Signed HTTP requests and WebSocket delivery for [`CoreNet`].
+//! Retry a read sent as a POST once after a connection timeout.
+//! Reconnect if the server does not acknowledge a send.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,8 +39,7 @@ const POST_READS: &[&str] = &[
 /// for dead and made again. What wasn't confirmed stays queued and goes again with its key.
 pub(crate) const SEND_DEADLINE: Duration = Duration::from_secs(15);
 
-/// How long an API call may take: 20 s, and its body's time at a slow 32 KiB/s (the NSH app's
-/// rule, found on an iPhone: a lookup over a dead connection spun for the system's minute).
+/// Allow 20 seconds plus the body transfer time at 32 KiB/s.
 #[must_use]
 pub(crate) fn api_deadline(body_len: usize) -> Duration {
     Duration::from_secs(20 + u64::try_from(body_len / (32 << 10)).unwrap_or(u64::MAX / 2))
@@ -166,6 +164,7 @@ impl Signer {
 /// The network the core's `Messenger` runs on.
 #[derive(Debug, Clone)]
 pub struct CoreNet {
+    pub(crate) downloads: Arc<crate::media::Downloads>,
     api: Api,
     signer: Arc<Signer>,
     delivery: Delivery,
@@ -178,6 +177,7 @@ impl CoreNet {
     #[must_use]
     pub fn new(api: Api, signer: Arc<Signer>, delivery: Delivery) -> Self {
         Self {
+            downloads: Arc::default(),
             api,
             signer,
             delivery,
@@ -413,6 +413,12 @@ fn private_request(url: String, body: Vec<u8>) -> Request {
 }
 
 impl Net for CoreNet {
+    async fn wait_for_directory(&self) {
+        // One default delivery poll interval. Only used after an explicit
+        // refusal of a contact acceptance or new group invitation.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
     async fn private_log(&self, body: Vec<u8>) -> CoreResult<(u16, Vec<u8>)> {
         use songbird_proto::private_group::rpc::{Frame, PATH};
         Frame::parse(&body).ok_or(CoreError::Malformed)?;

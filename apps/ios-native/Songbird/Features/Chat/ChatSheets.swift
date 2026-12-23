@@ -40,6 +40,7 @@ struct SelectionBar: View {
 /// A message request's answers in the conversation.
 struct RequestBar: View {
     let chat: ChatEntry
+    @State private var confirmBlock = false
     @State private var report = false
     @Environment(\.sb) private var sb
 
@@ -48,15 +49,8 @@ struct RequestBar: View {
             Text("\(chat.displayTitle) isn't in your contacts. Accept to reply; they won't know you've seen this until you do.")
                 .sbFont(.small).foregroundStyle(sb.mutedFg).multilineTextAlignment(.center)
             HStack(spacing: 8) {
-                Button("Block") {
-                    Task {
-                        if await AppModel.shared.run({ try await $0.block(account: chat.id); try await $0.deleteRequest(account: chat.id) }) {
-                            toast("Blocked and deleted")
-                            Nav.shared.pop()
-                        }
-                    }
-                }
-                .buttonStyle(.sb(.destructive, .medium))
+                Button("Block") { confirmBlock = true }
+                    .buttonStyle(.sb(.destructive, .medium))
                 Button("Report") { report = true }.buttonStyle(.sb(.secondary, .medium))
                 Button("Accept") {
                     Task { if await AppModel.shared.run({ try await $0.acceptRequest(account: chat.id) }) { toast("Request accepted") } }
@@ -66,6 +60,20 @@ struct RequestBar: View {
         }
         .padding(16)
         .background(.bar)
+        .confirmationDialog("Block \(chat.displayTitle)?", isPresented: $confirmBlock, titleVisibility: .visible) {
+            Button("Block and delete", role: .destructive) {
+                Task {
+                    if await AppModel.shared.run({ core in
+                        try await core.block(account: chat.id)
+                        try await core.deleteRequest(account: chat.id)
+                    }) {
+                        toast("Blocked and deleted")
+                        Nav.shared.pop()
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("They won't be able to message or call you. This request will be deleted from your devices.") }
         .confirmationDialog("Report \(chat.displayTitle)?", isPresented: $report, titleVisibility: .visible) {
             ForEach(ReportReason.allCases) { reason in
                 Button(reason.label, role: .destructive) {
@@ -152,7 +160,8 @@ struct ForwardPicker: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        let chats = AppModel.shared.chats.filter { !$0.blocked && !$0.request && (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)) }
+        let available = AppModel.shared.chats.filter { !$0.blocked && !$0.request && !$0.leftGroup }
+        let chats = available.filter { query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query) }
         NavigationStack {
             List(chats, id: \.id) { chat in
                 let on = chosen.contains(chat.id)
@@ -170,6 +179,9 @@ struct ForwardPicker: View {
             }
             .listStyle(.plain)
             .searchable(text: $query, prompt: "Search chats")
+            .onChange(of: available.map(\.id)) { _, ids in
+                chosen.removeAll { !ids.contains($0) }
+            }
             .navigationTitle("Forward to…")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -193,8 +205,8 @@ struct ForwardPicker: View {
 
 /// Message info: the message on the chat's own canvas, then when it was sent and who
 /// it reached, read or played, each with its time ("Earlier" when the receipt came without one).
-/// In a group, the members it hasn't reached yet too; a group too large for receipts says so
-///. Last, whether Songbird's servers were told
+/// In a group, the members it hasn't reached yet too; a group too large for receipts says so.
+/// Last, whether Songbird's servers were told
 /// who sent it.
 struct MessageInfoSheet: View {
     let m: MessageEntry

@@ -141,10 +141,15 @@ final class Nav {
     /// behind the passcode: a notification, a link or a Message button names it, and
     /// only the passcode shows it.
     func open(chat: Data) {
+        let locked = AppModel.shared.chats.contains { $0.locked && $0.id == chat }
+        openNotice(locked ? .locked : .chat(chat))
+    }
+
+    func openNotice(_ destination: Route) {
         sheet = nil
         tab = .chats
-        let locked = AppModel.shared.chats.contains { $0.locked && $0.id == chat }
-        paths[.chats] = [locked ? .locked : .chat(chat)]
+        // Preserve the live wallpaper and composer when the chat is already visible.
+        if paths[.chats] != [destination] { paths[.chats] = [destination] }
     }
 
     /// Follows a Songbird link or a scanned code: a person's (opens the chat), a group's
@@ -209,6 +214,14 @@ struct MainShell: View {
     @State private var nav = Nav.shared
     @State private var model = AppModel.shared
     @State private var wide = false
+    @Environment(\.scenePhase) private var phase
+
+    private var readyNotice: NoticeOpen? {
+        guard let request = model.openRequest,
+              request.canResolve(active: phase == .active, ready: model.ready,
+                                 checking: Shield.shared.checking, covered: Shield.shared.showing) else { return nil }
+        return request
+    }
     @Environment(\.sb) private var sb
 
     /// The width from which the shell shows a list and a pane side by side.
@@ -262,6 +275,9 @@ struct MainShell: View {
                         }
                     }
                 }
+                // Resolve visibility with the navigation path, before the outgoing
+                // conversation is removed at the end of the pop transition.
+                .toolbar(currentChat == nil ? .visible : .hidden, for: .tabBar)
                 .tabItem {
                     // Outlines, as UIKit draws them in the NSH app: a UIKit image, which SwiftUI's
                     // tab bar doesn't switch to the filled variant.
@@ -301,14 +317,27 @@ struct MainShell: View {
         .onChange(of: nav.tab) { _, tab in
             if tab == .calls { UserDefaults.standard.set(Date().timeIntervalSince1970 * 1000, forKey: "callsSeenMs") }
         }
-        .onChange(of: model.openRequest) { _, chat in
-            if let chat { nav.open(chat: chat); model.openRequest = nil }
+        .task(id: readyNotice) {
+            guard let request = readyNotice else { return }
+            // Foreground delivery can beat the coalesced list refresh. Re-read
+            // this core's snapshot, never the chat list left by a parked core.
+            for attempt in 0...8 {
+                guard !Task.isCancelled, readyNotice == request, let core = model.core else { return }
+                let row = core.chatList().chats.first { $0.id == request.chat }
+                if row != nil || attempt == 8 {
+                    model.openRequest = nil
+                    if let destination = request.destination(account: model.me, locked: row?.locked, blocked: row?.blocked == true) {
+                        nav.openNotice(destination)
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
         .onChange(of: model.pendingLink) { _, link in
             if let link { nav.follow(link); model.pendingLink = nil }
         }
         .onAppear {
-            if let chat = model.openRequest { nav.open(chat: chat); model.openRequest = nil }
             if let link = model.pendingLink { nav.follow(link); model.pendingLink = nil }
         }
     }
@@ -319,11 +348,13 @@ struct MainShell: View {
         return model.callHistory.filter { $0.direction == .missed && $0.atMs > seen }.count
     }
 
-    /// The tab's badge: unread messages in chats that aren't archived, muted or requests,
-    /// "999+" past 999; missed calls on Calls.
+    /// Keep the Chats tab in step with the core's badge exclusions.
     private func badge(_ tab: Tab) -> String? {
         let n: Int = switch tab {
-        case .chats: model.chats.filter { !$0.archived && !$0.request && !$0.muted }.reduce(0) { $0 + Int($1.unread) }
+        case .chats:
+            model.chats.lazy.filter {
+                !$0.archived && !$0.request && !$0.muted && !$0.blocked && !$0.locked && $0.kind != .channel
+            }.reduce(0) { $0 + max(Int($1.unread), $1.markedUnread ? 1 : 0) }
         case .calls: missedCalls
         default: 0
         }

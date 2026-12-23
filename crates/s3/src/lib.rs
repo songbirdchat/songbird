@@ -20,6 +20,7 @@
 mod body;
 pub mod multipart;
 pub mod sigv4;
+mod tunnel;
 mod xml;
 
 use std::sync::atomic::{AtomicU8, Ordering};
