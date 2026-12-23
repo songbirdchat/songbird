@@ -13,6 +13,9 @@ struct Composer: View {
     let chatId: Data
     @State private var text = ""
     @State private var attaching = false
+    @State private var pendingReview: AttachmentReview?
+    @State private var review: AttachmentReview?
+    @State private var pasteWork: Task<Void, Never>?
     /// The Stickers and GIFs panel; emoji come from the keyboard.
     @State private var choosingSticker = false
     /// The sticker maker, full screen over the chat.
@@ -176,6 +179,7 @@ struct Composer: View {
         }
         .onChange(of: caret) { _, _ in lookUpEmoticons() }
         .onDisappear {
+            pasteWork?.cancel()
             pendingSubmission = nil
             draftSave?.cancel()
             stopTyping()
@@ -231,8 +235,34 @@ struct Composer: View {
                 await sendPasted(files, caption: caption)
             }
         }
-        .sheet(isPresented: $attaching) {
-            AttachSheet(chatId: chatId) { attaching = false }
+        .fullScreenCover(item: $review) { draft in
+            PhotoSendPreview(files: draft.files, inputs: draft.inputs, viewOnce: draft.once) {
+                review = nil
+            } send: { files, caption in
+                guard !files.isEmpty, !draft.once || files.count == 1 else { return }
+                let id = chatId
+                let sent = await AppModel.shared.run { core in
+                    if draft.once {
+                        _ = try await core.sendViewOnce(chat: id, file: files[0])
+                    } else {
+                        _ = try await core.sendFiles(chat: id, files: files, caption: caption)
+                    }
+                }
+                if sent { review = nil }
+            }
+        }
+        // A cover presented by a medium detent can inherit zero safe-area
+        // insets from Photos. Present it from the chat once dismissal completes.
+        .sheet(isPresented: $attaching, onDismiss: {
+            if let pendingReview {
+                self.pendingReview = nil
+                review = pendingReview
+            }
+        }) {
+            AttachSheet(chatId: chatId, showReview: { draft in
+                pendingReview = draft
+                attaching = false
+            }) { attaching = false }
                 .presentationDetents([.medium, .large])
         }
     }
@@ -452,16 +482,21 @@ struct Composer: View {
     /// then shown for a look before they go.
     private func pasted(_ images: [Data]) {
         let hd = model.settings?.hdUploads ?? false
-        var files: [FileToSend] = []
-        var inputs = PhotoInputs()
-        for data in images {
-            guard let file = Outgoing.photo(data, hd: hd) else { continue }
-            if !hd && !file.gif { inputs.keep(data, at: files.count) }
-            files.append(file)
+        pasteWork?.cancel()
+        pasteWork = Task {
+            var files: [FileToSend] = []
+            var inputs = PhotoInputs()
+            for data in images {
+                guard !Task.isCancelled else { return }
+                guard let file = await Outgoing.preparePhoto(data, hd: hd) else { continue }
+                if !hd && !file.gif { inputs.keep(data, at: files.count) }
+                files.append(file)
+            }
+            guard !Task.isCancelled, state.editing == nil, !attaching, review == nil else { return }
+            guard !files.isEmpty else { toast("That image couldn't be read."); return }
+            if files.count < images.count { toast("Some images couldn't be read.") }
+            pastedPhotos = PastedPhotos(inputs: inputs, files: files)
         }
-        guard !files.isEmpty else { toast("That image couldn't be read."); return }
-        if files.count < images.count { toast("Some images couldn't be read.") }
-        pastedPhotos = PastedPhotos(inputs: inputs, files: files)
     }
 
     /// Sends pasted images with what's typed as their caption, which then leaves the field.
@@ -1068,10 +1103,18 @@ struct PastedPhotos: Identifiable {
 
 // MARK: - Attach
 
+struct AttachmentReview: Identifiable {
+    let id = UUID()
+    let files: [FileToSend]
+    var once = false
+    var inputs = PhotoInputs()
+}
+
 /// What can be attached (..20): photos and videos, the camera, a file, a place, a contact,
 /// a poll, an event.
 struct AttachSheet: View {
     let chatId: Data
+    let showReview: (AttachmentReview) -> Void
     let done: () -> Void
     @State private var photos: [PhotosPickerItem] = []
     @State private var pickingPhotos = false
@@ -1081,15 +1124,9 @@ struct AttachSheet: View {
     @State private var pickingViewOnce = false
     @State private var page: Page?
     @State private var sending = false
-    @State private var review: Review?
-    @State private var cameraPhoto: Review?
-
-    private struct Review: Identifiable {
-        let id = UUID()
-        let files: [FileToSend]
-        var once = false
-        var inputs = PhotoInputs()
-    }
+    @State private var cameraPhoto: Data?
+    @State private var cancelled = false
+    @State private var cameraWork: Task<Void, Never>?
     @Environment(\.sb) private var sb
 
     enum Page: Hashable { case poll, event, contact, location, sticker }
@@ -1126,7 +1163,15 @@ struct AttachSheet: View {
             }
             .navigationTitle("Attach")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: done) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        cancelled = true
+                        cameraWork?.cancel()
+                        done()
+                    }
+                }
+            }
             .navigationDestination(item: $page) { p in
                 switch p {
                 case .poll: PollComposer(chatId: chatId, done: done)
@@ -1139,43 +1184,35 @@ struct AttachSheet: View {
         }
         .photosPicker(isPresented: $pickingPhotos, selection: $photos, maxSelectionCount: 30, matching: .any(of: [.images, .videos]))
         .photosPicker(isPresented: $pickingViewOnce, selection: $viewOnce, matching: .any(of: [.images, .videos]))
-        .onChange(of: viewOnce) { _, item in
-            guard let item else { return }
-            Task { await sendViewOnce(item) }
+        .task(id: viewOnce) {
+            if let viewOnce { await sendViewOnce(viewOnce) }
         }
-        .onChange(of: photos) { _, items in
-            guard !items.isEmpty else { return }
-            Task { await sendPicked(items) }
+        .task(id: photos) {
+            if !photos.isEmpty { await sendPicked(photos) }
         }
-        .fullScreenCover(item: $review) { draft in
-            PhotoSendPreview(files: draft.files, inputs: draft.inputs, viewOnce: draft.once) {
-                review = nil
-            } send: { files, caption in
-                guard !files.isEmpty, !draft.once || files.count == 1 else { return }
-                let id = chatId
-                let sent = await AppModel.shared.run { core in
-                    if draft.once {
-                        var one = files[0]
-                        one.gif = false
-                        _ = try await core.sendViewOnce(chat: id, file: one)
-                    } else {
-                        _ = try await core.sendFiles(chat: id, files: files, caption: caption)
-                    }
-                }
-                if sent { review = nil; done() }
-            }
-        }
+        .interactiveDismissDisabled(sending)
         .fullScreenCover(isPresented: $camera, onDismiss: {
-            if let cameraPhoto { review = cameraPhoto; self.cameraPhoto = nil }
+            guard let data = cameraPhoto else { return }
+            cameraPhoto = nil
+            sending = true
+            cameraWork = Task {
+                defer { sending = false; cameraWork = nil }
+                let prepared = await Outgoing.preparePhoto(data, hd: AppModel.shared.settings?.hdUploads ?? false)
+                guard !cancelled, !Task.isCancelled else { return }
+                guard let file = prepared else {
+                    toast("That couldn't be read.")
+                    return
+                }
+                var inputs = PhotoInputs()
+                inputs.keep(data, at: 0)
+                showReview(AttachmentReview(files: [file], inputs: inputs))
+            }
         }) {
             CameraPicker { shot in
                 camera = false
                 switch shot {
                 case .photo(let data)?:
-                    guard let file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false) else { toast("That couldn't be read."); return }
-                    var inputs = PhotoInputs()
-                    inputs.keep(data, at: 0)
-                    cameraPhoto = Review(files: [file], inputs: inputs)
+                    cameraPhoto = data
                 case .movie(let url)?:
                     Task { await sendRecorded(url) }
                 case nil:
@@ -1213,17 +1250,19 @@ struct AttachSheet: View {
         var out: [FileToSend] = []
         var inputs = PhotoInputs()
         for item in items {
+            guard !cancelled, !Task.isCancelled else { return }
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
                 if let movie = try? await item.loadTransferable(type: PickedMovie.self), let f = await Self.cleanVideo(movie.url, hd: hd) {
                     out.append(f)
                 }
-            } else if let data = try? await item.loadTransferable(type: Data.self), let f = Outgoing.photo(data, hd: hd) {
+            } else if let data = try? await item.loadTransferable(type: Data.self), let f = await Outgoing.preparePhoto(data, hd: hd) {
                 if !hd && !f.gif { inputs.keep(data, at: out.count) }
                 out.append(f)
             }
         }
+        guard !cancelled, !Task.isCancelled else { return }
         if out.count < items.count { toast("Some items couldn't be read.") }
-        if out.contains(where: { $0.mime.hasPrefix("image/") }) { review = Review(files: out, inputs: inputs) }
+        if out.contains(where: { $0.mime.hasPrefix("image/") }) { showReview(AttachmentReview(files: out, inputs: inputs)) }
         else if !out.isEmpty { send(out) }
     }
 
@@ -1261,14 +1300,15 @@ struct AttachSheet: View {
             }
         } else if let data = try? await item.loadTransferable(type: Data.self) {
             inputs.keep(data, at: 0)
-            file = Outgoing.photo(data, hd: AppModel.shared.settings?.hdUploads ?? false)
+            file = await Outgoing.preparePhoto(data, hd: AppModel.shared.settings?.hdUploads ?? false)
         }
-        guard var f = file else { toast("That couldn't be read."); return }
-        if f.mime.hasPrefix("image/") { review = Review(files: [f], once: true, inputs: inputs); return }
-        f.gif = false
-        let (id, ready) = (chatId, f)
-        done()
-        Task { await AppModel.shared.run { _ = try await $0.sendViewOnce(chat: id, file: ready) } }
+        guard !cancelled, !Task.isCancelled else { return }
+        guard let file else { toast("That couldn't be read."); return }
+        guard !file.gif else {
+            toast("View once supports photos and videos. Send GIFs from Photos instead.")
+            return
+        }
+        showReview(AttachmentReview(files: [file], once: true, inputs: inputs))
     }
 
     private func send(_ files: [FileToSend]) {

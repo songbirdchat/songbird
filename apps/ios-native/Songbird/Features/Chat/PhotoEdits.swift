@@ -104,17 +104,23 @@ struct PhotoRecipe: Equatable, Sendable {
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
     func adjusted(_ image: UIImage) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         guard filter != .none || brightness != 0 || contrast != 1 || saturation != 1 else { return image }
         guard let cg = image.cgImage else { return nil }
-        let pixels = filter.applied(to: CIImage(cgImage: cg)).applyingFilter("CIColorControls", parameters: [
-            kCIInputBrightnessKey: brightness, kCIInputContrastKey: contrast, kCIInputSaturationKey: saturation
-        ])
-        guard let result = Self.context.createCGImage(pixels, from: pixels.extent) else { return nil }
+        var pixels = filter.applied(to: CIImage(cgImage: cg))
+        if brightness != 0 || contrast != 1 || saturation != 1 {
+            pixels = pixels.applyingFilter("CIColorControls", parameters: [
+                kCIInputBrightnessKey: brightness, kCIInputContrastKey: contrast, kCIInputSaturationKey: saturation
+            ])
+        }
+        guard !Task.isCancelled, let result = Self.context.createCGImage(pixels, from: pixels.extent),
+              !Task.isCancelled else { return nil }
         return UIImage(cgImage: result)
     }
 
     func render(_ image: UIImage, maxSide: CGFloat) -> UIImage? {
-        guard let source = adjusted(image), source.size.width > 0, source.size.height > 0 else { return nil }
+        guard (1...4096).contains(maxSide), let source = adjusted(image),
+              source.size.width > 0, source.size.height > 0 else { return nil }
         let bound = crop.fit(source.size, in: CGSize(width: maxSide, height: maxSide))
         let scale = min(1, source.size.width / crop.placement(source.size, bound).size.width)
         let area = CGSize(width: max(1, (bound.width * scale).rounded()), height: max(1, (bound.height * scale).rounded()))
@@ -132,10 +138,20 @@ struct PhotoRecipe: Equatable, Sendable {
         }
     }
 
+    static func source(_ data: Data) -> CGImageSource? {
+        guard !Task.isCancelled, !data.isEmpty, data.count <= 100 * 1024 * 1024 else { return nil }
+        if data.starts(with: "GIF8".utf8), GifFrames.dimensions(data) == nil { return nil }
+        return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+    }
+
     /// Downsample at decode, including EXIF orientation. Never copy original metadata.
     static func decode(_ data: Data, limit: Int = 1400, frame: Int = 0) -> UIImage? {
-        guard !data.isEmpty, data.count <= 100 * 1024 * 1024,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+        guard let source = source(data) else { return nil }
+        return decode(source, limit: limit, frame: frame)
+    }
+
+    static func decode(_ source: CGImageSource, limit: Int, frame: Int) -> UIImage? {
+        guard !Task.isCancelled, (1...4096).contains(limit),
               frame >= 0, frame < CGImageSourceGetCount(source),
               let props = CGImageSourceCopyPropertiesAtIndex(source, frame, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
@@ -144,21 +160,104 @@ struct PhotoRecipe: Equatable, Sendable {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceShouldCache: false,
             kCGImageSourceThumbnailMaxPixelSize: limit
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, frame, options as CFDictionary).map { UIImage(cgImage: $0) }
+        guard !Task.isCancelled, let image = CGImageSourceCreateThumbnailAtIndex(source, frame, options as CFDictionary),
+              !Task.isCancelled else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    static func thumbnail(_ image: UIImage, side: CGFloat) -> UIImage {
+        let scale = side / max(image.size.width, image.size.height)
+        guard scale < 1 else { return image }
+        let size = CGSize(width: max(1, (image.size.width * scale).rounded()),
+                          height: max(1, (image.size.height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 
     func export(_ data: Data, hd: Bool) async -> FileToSend? {
-        if PhotoGIF.isAnimated(data) { return await PhotoGIF.export(data: data, recipe: self, hd: hd, selection: selection) }
-        let limit = hd ? 4096 : 1600
-        guard let image = Self.decode(data, limit: limit),
-              let result = render(image, maxSide: CGFloat(limit)),
-              let jpeg = result.jpegData(compressionQuality: hd ? 0.9 : 0.8) else { return nil }
-        return FileToSend(bytes: jpeg, mime: "image/jpeg", name: "photo.jpg",
-                          width: UInt32(result.size.width), height: UInt32(result.size.height),
-                          durationMs: 0, voice: false, gif: false, waveform: Data(),
-                          blurhash: await Blur.hash(of: result))
+        guard !Task.isCancelled else { return nil }
+        let job = Task.detached(priority: .userInitiated) { () -> FileToSend? in
+            guard let source = Self.source(data), !Task.isCancelled else { return nil }
+            if data.starts(with: "GIF8".utf8), CGImageSourceGetCount(source) != 1 {
+                return PhotoGIF.write(source: source, byteCount: data.count, recipe: self, hd: hd, selection: selection)
+            }
+            // Drop full-size bitmaps before asking the main actor for a blurhash.
+            let rendered = autoreleasepool { () -> (Data, CGSize, UIImage)? in
+                let limit = hd ? 4096 : 1600
+                guard let image = Self.decode(source, limit: limit, frame: 0),
+                      let result = render(image, maxSide: CGFloat(limit)), !Task.isCancelled,
+                      let jpeg = result.jpegData(compressionQuality: hd ? 0.9 : 0.8), !Task.isCancelled else { return nil }
+                return (jpeg, result.size, Self.thumbnail(result, side: 32))
+            }
+            guard let (jpeg, size, small) = rendered, !Task.isCancelled else { return nil }
+            let blurhash = await Blur.hash(of: small)
+            guard !Task.isCancelled else { return nil }
+            return FileToSend(bytes: jpeg, mime: "image/jpeg", name: "photo.jpg",
+                              width: UInt32(size.width), height: UInt32(size.height),
+                              durationMs: 0, voice: false, gif: false, waveform: Data(), blurhash: blurhash)
+        }
+        return await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+    }
+}
+
+/// One decoder per editor. Actor isolation serializes slider work, GIF seeking
+/// and strip generation. Cancelled requests never start another expensive draw.
+actor PhotoPreviewSource {
+    private let source: CGImageSource
+    private let byteCount: Int
+    nonisolated let animated: Bool
+    private var last: (frame: Int, limit: Int, image: UIImage)?
+    private var cachedStrip: PhotoGIF.Strip?
+
+    private init?(_ data: Data) {
+        guard let source = PhotoRecipe.source(data), !Task.isCancelled else { return nil }
+        self.source = source
+        byteCount = data.count
+        animated = data.starts(with: "GIF8".utf8) && CGImageSourceGetCount(source) != 1
+    }
+
+    static func open(_ data: Data) async -> PhotoPreviewSource? {
+        guard !Task.isCancelled else { return nil }
+        let job = Task.detached(priority: .userInitiated) { PhotoPreviewSource(data) }
+        return await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+    }
+
+    func image(frame: Int = 0, limit: Int = 1400) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        if let last, last.frame == frame, last.limit == limit { return last.image }
+        guard let image = autoreleasepool(invoking: { PhotoRecipe.decode(source, limit: limit, frame: frame) }) else { return nil }
+        last = (frame, limit, image)
+        return image
+    }
+
+    func adjusted(_ image: UIImage, look: PhotoRecipe) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        return autoreleasepool { look.adjusted(image) }
+    }
+
+    func thumbnails(frame: Int = 0) -> [PhotoRecipe.Filter: UIImage] {
+        guard !Task.isCancelled, let original = image(frame: frame) else { return [:] }
+        let small = PhotoRecipe.thumbnail(original, side: 180)
+        var thumbnails: [PhotoRecipe.Filter: UIImage] = [:]
+        for filter in PhotoRecipe.Filter.allCases {
+            guard !Task.isCancelled else { return [:] }
+            thumbnails[filter] = adjusted(small, look: PhotoRecipe(filter: filter))
+        }
+        return thumbnails
+    }
+
+    func strip() -> PhotoGIF.Strip? {
+        guard !Task.isCancelled, animated else { return nil }
+        if let cachedStrip { return cachedStrip }
+        cachedStrip = PhotoGIF.strip(source: source, byteCount: byteCount)
+        return cachedStrip
     }
 }
 

@@ -193,17 +193,16 @@ internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         sending = true
         scope.launch {
-            val f = prepareVisual(context, uri, hd)?.copy(gif = false)
+            val f = prepareVisual(context, uri, hd)
             sending = false
             if (f == null) { toast("That couldn't be read."); return@launch }
-            if (f.mime == "image/jpeg") {
-                sources = listOf(uri)
-                once = true
-                review = listOf(f)
-            } else {
-                done()
-                AppModel.launch { it.sendViewOnce(chatId, f) }
+            if (f.gif) {
+                toast("View once supports photos and videos. Send GIFs from Photos instead.")
+                return@launch
             }
+            sources = listOf(uri)
+            once = true
+            review = listOf(f)
         }
     }
     // Files: the system's document picker, up to 10, each within the server's limit.

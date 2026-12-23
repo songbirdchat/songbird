@@ -8,6 +8,16 @@ struct GifPlayer: View {
     var active = true
     var controls = false
     var inline = false
+    private struct Source: Equatable {
+        let data: Data
+        let side: Int
+    }
+    private struct Playback: Equatable {
+        let source: Source
+        let running: Bool
+        let background: Bool
+    }
+    @State private var loaded: Source?
     @State private var frames: GifFrames?
     var onReady: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -19,19 +29,21 @@ struct GifPlayer: View {
     @State private var failed = false
 
     var body: some View {
-        let playing = manual ?? (!reduced && Playful.on)
+        let source = Source(data: data, side: maxSide)
+        let current = loaded == source
+        let playing = (current ? manual : nil) ?? (!reduced && Playful.on)
         let running = active && !isFocusPreview && phase == .active && playing
         Group {
-            if let image {
+            if current, let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
-            } else if failed {
+            } else if current && failed {
                 Image(systemName: "photo.badge.exclamationmark").accessibilityLabel("GIF unavailable")
             } else {
                 ProgressView()
             }
         }
         .overlay {
-            if inline && animated && !isFocusPreview {
+            if current && inline && animated && !isFocusPreview {
                 Color.clear
                     .contentShape(Rectangle())
                     .overlay(alignment: .topLeading) {
@@ -51,7 +63,7 @@ struct GifPlayer: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if controls && animated {
+            if current && controls && animated {
                 Button { manual = !playing } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
                         .foregroundStyle(.white).frame(width: 44, height: 44)
@@ -59,28 +71,48 @@ struct GifPlayer: View {
                 }.accessibilityLabel(playing ? "Pause GIF" : "Play GIF").padding(8)
             }
         }
-        .task(id: running) {
+        .task(id: Playback(source: source, running: running, background: phase == .background)) {
+            guard !Task.isCancelled else { return }
+            if loaded != source {
+                loaded = source
+                frames = nil
+                image = nil
+                manual = nil
+                failed = false
+                animated = false
+            }
+            guard phase != .background else {
+                frames = nil
+                return
+            }
             if !running && image != nil { return }
-            let bytes = data
-            let side = maxSide
             if frames == nil {
-                let result = await Task.detached { GifFrames(bytes, maxSide: side) }.value
+                let job = Task.detached { GifFrames(source.data, maxSide: source.side) }
+                let result = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
                 guard !Task.isCancelled else { return }
                 frames = result
             }
             guard let decoder = frames else { failed = true; return }
+            var deadline: ContinuousClock.Instant?
             while !Task.isCancelled {
                 guard let frame = await decoder.next() else {
                     if !Task.isCancelled { failed = true }
                     return
                 }
+                // Decode at most one frame ahead. Count decode time towards
+                // the displayed frame delay, especially on slower devices.
+                if let deadline { try? await Task.sleep(until: deadline, clock: .continuous) }
                 guard !Task.isCancelled else { return }
                 if image == nil { onReady() }
                 image = UIImage(cgImage: frame.image)
                 animated = frame.animated
                 guard running && frame.animated else { return }
-                try? await Task.sleep(for: .seconds(frame.delay))
+                deadline = .now.advanced(by: .seconds(frame.delay))
             }
+        }
+        .onDisappear {
+            frames = nil
+            image = nil
         }
     }
 }
@@ -119,12 +151,10 @@ struct GifPlayer: View {
                 let result = try await core.gifShelf(account: owner, favorites: favorites, id: id,
                                                      bytes: remove ? Data() : bytes)
                 guard model.gifShelf === self else { return }
-                let items = result.map { item in
-                    let b = item.bytes
-                    let width = UInt32(b[6]) + 256 * UInt32(b[7])
-                    let height = UInt32(b[8]) + 256 * UInt32(b[9])
-                    return Entry(gif: GifInfo(id: item.id, width: width, height: height, still: "", gif: ""),
-                                 data: b)
+                let items = result.compactMap { item -> Entry? in
+                    guard let size = GifFrames.dimensions(item.bytes) else { return nil }
+                    return Entry(gif: GifInfo(id: item.id, width: UInt32(size.width), height: UInt32(size.height),
+                                              still: "", gif: ""), data: item.bytes)
                 }
                 if favorites { stars = items; ready = true } else { recent = items; recentLoaded = true }
             } catch {

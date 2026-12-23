@@ -32,4 +32,28 @@ fun main() {
         }
     }
     reader.dispose()
+
+    // Trim state may arrive before the current source, or after undo.
+    check(timing.validRange(1..2) == 1..2)
+    for (invalid in listOf(null, 1..1, -1..1, 0..3, 2..1)) {
+        check(timing.validRange(invalid) == 0..2)
+    }
+    val repeated = GifWriter(4, 4, 0)
+    val pixels = IntArray(16)
+    repeat(180) { i ->
+        pixels.fill(if (i % 2 == 0) 0 else color[i % 3])
+        repeated.add(pixels, i)
+    }
+    check(runCatching { repeated.add(pixels, 181) }.isFailure)
+    val output = repeated.finish()
+    check(gifTiming(output)?.delays == (0 until 180).toList())
+    val frames = ImageIO.getImageReadersByFormatName("gif").next()
+    ImageIO.createImageInputStream(ByteArrayInputStream(output)).use { input ->
+        frames.input = input
+        for (i in 0 until 180) {
+            val argb = frames.read(i).getRGB(1, 1)
+            if (i % 2 == 0) check(argb ushr 24 == 0) else check(argb == color[i % 3])
+        }
+    }
+    frames.dispose()
 }

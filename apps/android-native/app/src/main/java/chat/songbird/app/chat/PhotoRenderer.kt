@@ -84,13 +84,14 @@ internal fun PhotoEdit.paint(canvas: Canvas, image: Bitmap, area: PhotoPoint) {
     canvas.restore()
 }
 
+internal fun PhotoEdit.renderInto(image: Bitmap, result: Bitmap, opaque: Boolean) {
+    result.eraseColor(if (opaque) Color.WHITE else Color.TRANSPARENT)
+    paint(Canvas(result), image, PhotoPoint(result.width.toFloat(), result.height.toFloat()))
+}
+
 internal fun PhotoEdit.render(image: Bitmap, opaque: Boolean): Bitmap {
     val (w, h) = output(image.width, image.height)
-    return createBitmap(w, h, Bitmap.Config.ARGB_8888).also { result ->
-        val canvas = Canvas(result)
-        if (opaque) canvas.drawColor(Color.WHITE)
-        paint(canvas, image, PhotoPoint(w.toFloat(), h.toFloat()))
-    }
+    return createBitmap(w, h, Bitmap.Config.ARGB_8888).also { renderInto(image, it, opaque) }
 }
 
 /** Encode rendered pixels only. Never copy a source filename, EXIF block, or unedited thumbnail. */

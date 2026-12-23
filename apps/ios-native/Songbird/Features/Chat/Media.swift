@@ -283,19 +283,36 @@ struct UploadRing: View {
 
 /// What the attach sheet picked, ready for `sendFiles`.
 enum Outgoing {
-    /// A picked photo made ready: JPEG unless it's a GIF or HEIC kept as is, scaled down unless
-    /// HD uploads are on.
+    /// Keep a synchronous entry point for callers that already have a small
+    /// image. Picker imports do the decode, resize, JPEG and blur work off-main.
     @MainActor static func photo(_ data: Data, hd: Bool) -> FileToSend? {
+        encode(data, hd: hd, core: AppModel.shared.core)
+    }
+
+    @MainActor static func preparePhoto(_ data: Data, hd: Bool) async -> FileToSend? {
+        let core = AppModel.shared.core
+        let job = Task.detached(priority: .userInitiated) { () -> FileToSend? in
+            guard !Task.isCancelled else { return nil }
+            return autoreleasepool { encode(data, hd: hd, core: core) }
+        }
+        return await withTaskCancellationHandler {
+            let result = await job.value
+            return Task.isCancelled ? nil : result
+        } onCancel: { job.cancel() }
+    }
+
+    private static func encode(_ data: Data, hd: Bool, core: SongbirdCore?) -> FileToSend? {
         let isGif = data.starts(with: [0x47, 0x49, 0x46])
         if isGif, let image = UIImage(data: data) {
-            return FileToSend(bytes: data, mime: "image/gif", name: "animation.gif", width: UInt32(image.size.width), height: UInt32(image.size.height), durationMs: 0, voice: false, gif: true, waveform: Data(), blurhash: Blur.hash(of: image))
+            return FileToSend(bytes: data, mime: "image/gif", name: "animation.gif", width: UInt32(image.size.width), height: UInt32(image.size.height), durationMs: 0, voice: false, gif: true, waveform: Data(), blurhash: Blur.hash(of: image, core: core))
         }
-        guard let image = UIImage(data: data) else { return nil }
-        // Standard scales to 1600px; HD keeps the full size.
-        let fitted = hd ? image.fitted(maxSide: .greatestFiniteMagnitude) : image.fitted(maxSide: 1600)
+        // Decode standard uploads directly to their target size. Avoid a
+        // second full-resolution bitmap for large camera originals.
+        guard let fitted = hd ? UIImage(data: data) : PhotoRecipe.decode(data, limit: 1600),
+              !Task.isCancelled else { return nil }
         guard let jpeg = fitted.jpegData(compressionQuality: hd ? 0.9 : 0.8) else { return nil }
         let px = CGSize(width: fitted.size.width * fitted.scale, height: fitted.size.height * fitted.scale)
-        return FileToSend(bytes: jpeg, mime: "image/jpeg", name: "photo.jpg", width: UInt32(px.width), height: UInt32(px.height), durationMs: 0, voice: false, gif: false, waveform: Data(), blurhash: Blur.hash(of: fitted))
+        return FileToSend(bytes: jpeg, mime: "image/jpeg", name: "photo.jpg", width: UInt32(px.width), height: UInt32(px.height), durationMs: 0, voice: false, gif: false, waveform: Data(), blurhash: Blur.hash(of: fitted, core: core))
     }
 
     static func video(at url: URL) async -> FileToSend? {
@@ -351,7 +368,11 @@ enum Blur {
 
     /// The stand-in for a photo about to be sent; empty when it can't be made.
     static func hash(of image: UIImage) -> String {
-        guard let core = AppModel.shared.core, let cg = image.cgImage else { return "" }
+        hash(of: image, core: AppModel.shared.core)
+    }
+
+    nonisolated static func hash(of image: UIImage, core: SongbirdCore?) -> String {
+        guard let core, let cg = image.cgImage else { return "" }
         let side = 32
         let w = image.size.width >= image.size.height ? side : max(1, Int((CGFloat(side) * image.size.width / max(1, image.size.height)).rounded()))
         let h = image.size.width >= image.size.height ? max(1, Int((CGFloat(side) * image.size.height / max(1, image.size.width)).rounded())) : side

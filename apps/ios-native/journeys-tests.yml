@@ -10,6 +10,7 @@ targets:
       - tests/LocalJourneyTests.swift
       - tests/AccountJourneyTests.swift
       - tests/StoryRingTests.swift
+      - tests/KeyboardLayoutTests.swift
       - tests/LinkedJourneys.swift
       - tests/MatrixJourneys.swift
       - path: ../desktop/src/chat/fixtures/live-20s.mp4

@@ -10,7 +10,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -70,7 +69,7 @@ internal fun PhotoReview(
         Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (editable) PhotoToolbar(null, animated, close, ::select, changes[index]?.edit?.hd ?: (!animated && hd))
             else Row(Modifier.fillMaxWidth().padding(8.dp)) { PhotoAction("Cancel", close, Icon.Close) }
-            if (files.size > 1) Text("${index + 1} of ${files.size}", color = Color.White, style = sbStyle(SBText.Small))
+            if (files.size > 1) Text("${index + 1} of ${files.size}", color = sb.fg, style = sbStyle(SBText.Small))
             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = !preparing) { i ->
                 val shown = changes[i]?.file ?: files[i]
                 key(shown.bytes) { VisualPreview(shown, i == index && editor == null) }
@@ -85,8 +84,8 @@ internal fun PhotoReview(
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 when {
-                    once -> Text("View once", Modifier.weight(1f), color = Color.White)
-                    caption != null -> Text(caption, Modifier.weight(1f), color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    once -> Text("View once", Modifier.weight(1f), color = sb.fg)
+                    caption != null -> Text(caption, Modifier.weight(1f), color = sb.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     else -> SBField(typed, { typed = it }, "Add a caption", modifier = Modifier.weight(1f),
                         singleLine = false, maxLines = 3, label = "Caption", limit = 4096)
                 }
@@ -118,22 +117,28 @@ internal fun PhotoReview(
 
 @Composable
 private fun VisualPreview(file: FileToSend, active: Boolean) {
-    Box(Modifier.fillMaxSize().background(PhotoBackground), contentAlignment = Alignment.Center) {
+    var failed by remember(file.bytes) { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().background(sb.bg), contentAlignment = Alignment.Center) {
         when {
+            failed -> Text("Couldn’t open this preview.", color = sb.fg, modifier = Modifier.padding(16.dp))
             file.mime.startsWith("video/") -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Glyph(Icon.Video, 42.dp, Color.White)
-                    Text("Video · ${file.durationMs / 1000u} s", color = Color.White)
+                    Glyph(Icon.Video, 42.dp, sb.fg)
+                    Text("Video · ${file.durationMs / 1000u} s", color = sb.fg)
                 }
             }
             file.mime == "image/gif" -> {
-                val image by produceState<android.graphics.drawable.Drawable?>(null, file.bytes) { value = decodeGif(file.bytes, 1024) }
+                val image by produceState<android.graphics.drawable.Drawable?>(null, file.bytes) {
+                    value = decodeGif(file.bytes, 1024)
+                    failed = value == null
+                }
                 image?.let { GifPlayer(it, Modifier.fillMaxSize().semantics { contentDescription = "GIF preview" }, active = active, controls = true) }
                     ?: Spinner()
             }
             else -> {
                 val photo by produceState<android.graphics.Bitmap?>(null, file.bytes) {
                     value = withContext(Dispatchers.Default) { MediaCache.decode(file.bytes, 1440) }
+                    failed = value == null
                 }
                 photo?.let { Image(it.asImageBitmap(), "Photo preview", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                     ?: Spinner()

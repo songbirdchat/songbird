@@ -14,16 +14,15 @@ enum PhotoGIF {
         return CGImageSourceGetCount(source) != 1
     }
 
-    private static func open(_ data: Data) -> CGImageSource? {
-        guard data.count <= cap, data.starts(with: "GIF8".utf8),
-              let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+    private static func editableCount(_ src: CGImageSource, byteCount: Int) -> Int? {
+        guard !Task.isCancelled, byteCount <= cap, CGImageSourceGetType(src) == UTType.gif.identifier as CFString,
               let meta = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let w = meta[kCGImagePropertyPixelWidth] as? Int,
               let h = meta[kCGImagePropertyPixelHeight] as? Int,
-              (1...2048).contains(w), (1...2048).contains(h),
-              (2...180).contains(CGImageSourceGetCount(src)),
-              w * h * CGImageSourceGetCount(src) <= 48_000_000 else { return nil }
-        return src
+              (1...2048).contains(w), (1...2048).contains(h) else { return nil }
+        let count = CGImageSourceGetCount(src)
+        guard (2...180).contains(count), w * h * count <= 48_000_000 else { return nil }
+        return count
     }
 
     private static func delay(_ src: CGImageSource, _ i: Int) -> Double {
@@ -34,44 +33,59 @@ enum PhotoGIF {
     }
 
     static func export(data: Data, recipe: PhotoRecipe, hd: Bool, selection: Range<Int>? = nil) async -> FileToSend? {
+        guard !Task.isCancelled, data.count <= cap, data.starts(with: "GIF8".utf8) else { return nil }
         let job = Task.detached(priority: .userInitiated) { () -> FileToSend? in
-            guard let src = open(data) else { return nil }
-            let count = CGImageSourceGetCount(src)
-            let range = selection ?? 0..<count
-            guard range.lowerBound >= 0, range.upperBound <= count, range.count >= 2 else { return nil }
-            let bytes = NSMutableData()
-            guard let writer = CGImageDestinationCreateWithData(bytes, UTType.gif.identifier as CFString, range.count, nil) else { return nil }
-            let meta = CGImageSourceCopyProperties(src, nil) as? [CFString: Any]
-            let gif = meta?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-            if let loops = gif?[kCGImagePropertyGIFLoopCount] as? Int {
-                CGImageDestinationSetProperties(writer, [kCGImagePropertyGIFDictionary: [
-                    kCGImagePropertyGIFLoopCount: loops
-                ]] as CFDictionary)
-            }
-            var width = 0, height = 0
-            for i in range {
-                guard !Task.isCancelled else { return nil }
-                let ok = autoreleasepool {
-                    guard let cg = CGImageSourceCreateImageAtIndex(src, i, [kCGImageSourceShouldCache: false] as CFDictionary),
-                          let output = recipe.render(UIImage(cgImage: cg), maxSide: hd ? 1024 : 768)?.cgImage else { return false }
-                    if width == 0 { width = output.width; height = output.height }
-                    guard output.width == width, output.height == height,
-                          width * height * range.count <= 48_000_000 else { return false }
-                    let seconds = delay(src, i)
-                    CGImageDestinationAddImage(writer, output, [kCGImagePropertyGIFDictionary: [
-                        kCGImagePropertyGIFUnclampedDelayTime: seconds, kCGImagePropertyGIFDelayTime: seconds
-                    ]] as CFDictionary)
-                    return bytes.length <= cap
-                }
-                guard ok else { return nil }
-            }
-            guard !Task.isCancelled, CGImageDestinationFinalize(writer), bytes.length <= cap,
-                  let check = open(bytes as Data), CGImageSourceGetCount(check) == range.count else { return nil }
-            return FileToSend(bytes: bytes as Data, mime: "image/gif", name: "animation.gif",
-                              width: UInt32(width), height: UInt32(height), durationMs: 0,
-                              voice: false, gif: true, waveform: Data(), blurhash: "")
+            guard let source = PhotoRecipe.source(data) else { return nil }
+            return write(source: source, byteCount: data.count, recipe: recipe, hd: hd, selection: selection)
         }
         return await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+    }
+
+    static func write(source src: CGImageSource, byteCount: Int, recipe: PhotoRecipe,
+                      hd: Bool, selection: Range<Int>?) -> FileToSend? {
+        guard let count = editableCount(src, byteCount: byteCount) else { return nil }
+        let range = selection ?? 0..<count
+        guard range.lowerBound >= 0, range.upperBound <= count, range.count >= 2 else { return nil }
+        let bytes = NSMutableData()
+        guard let writer = CGImageDestinationCreateWithData(bytes, UTType.gif.identifier as CFString, range.count, nil) else { return nil }
+        let meta = CGImageSourceCopyProperties(src, nil) as? [CFString: Any]
+        let gif = meta?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        if let loops = gif?[kCGImagePropertyGIFLoopCount] as? Int {
+            CGImageDestinationSetProperties(writer, [kCGImagePropertyGIFDictionary: [
+                kCGImagePropertyGIFLoopCount: loops
+            ]] as CFDictionary)
+        }
+        var width = 0, height = 0
+        let limit = hd ? 1024 : 768
+        let uncropped = recipe.crop == StoryCrop()
+        let noMarks = recipe.strokes.isEmpty && recipe.labels.isEmpty
+        for i in range {
+            guard !Task.isCancelled else { return nil }
+            let ok = autoreleasepool {
+                // For an uncropped frame, downsample before the filter pass.
+                // A trim-only export needs no second full-size renderer.
+                guard let image = PhotoRecipe.decode(src, limit: uncropped ? limit : 2048, frame: i) else { return false }
+                let rendered = uncropped && noMarks ? recipe.adjusted(image) : recipe.render(image, maxSide: CGFloat(limit))
+                guard let output = rendered?.cgImage, !Task.isCancelled else { return false }
+                if width == 0 { width = output.width; height = output.height }
+                guard output.width == width, output.height == height,
+                      width * height * range.count <= 48_000_000 else { return false }
+                let seconds = delay(src, i)
+                CGImageDestinationAddImage(writer, output, [kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFUnclampedDelayTime: seconds, kCGImagePropertyGIFDelayTime: seconds
+                ]] as CFDictionary)
+                return bytes.length <= cap
+            }
+            guard ok else { return nil }
+        }
+        guard !Task.isCancelled, CGImageDestinationFinalize(writer),
+              !Task.isCancelled, bytes.length <= cap else { return nil }
+        let result = bytes as Data
+        guard let check = PhotoRecipe.source(result),
+              editableCount(check, byteCount: result.count) == range.count else { return nil }
+        return FileToSend(bytes: result, mime: "image/gif", name: "animation.gif",
+                          width: UInt32(width), height: UInt32(height), durationMs: 0,
+                          voice: false, gif: true, waveform: Data(), blurhash: "")
     }
 
     struct Strip: Sendable {
@@ -80,24 +94,40 @@ enum PhotoGIF {
     }
 
     static func strip(_ data: Data) async -> Strip? {
-        await Task.detached(priority: .userInitiated) {
-            guard let src = open(data) else { return nil as Strip? }
-            let count = CGImageSourceGetCount(src)
-            let frames = (0..<8).compactMap { i -> UIImage? in
-                guard let image = CGImageSourceCreateThumbnailAtIndex(src, i * (count - 1) / 7, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 112
-                ] as CFDictionary) else { return nil }
-                return UIImage(cgImage: image)
+        guard data.count <= cap, data.starts(with: "GIF8".utf8),
+              let decoder = await PhotoPreviewSource.open(data) else { return nil }
+        return await decoder.strip()
+    }
+
+    static func strip(source src: CGImageSource, byteCount: Int) -> Strip? {
+        guard let count = editableCount(src, byteCount: byteCount) else { return nil }
+        var frames: [UIImage] = []
+        var previousIndex = -1
+        for i in 0..<8 {
+            guard !Task.isCancelled else { return nil }
+            let index = i * (count - 1) / 7
+            if index == previousIndex, let previous = frames.last {
+                frames.append(previous)
+                continue
             }
-            return Strip(stills: frames, delays: (0..<count).map { delay(src, $0) })
-        }.value
+            guard let image = autoreleasepool(invoking: { PhotoRecipe.decode(src, limit: 112, frame: index) }) else { return nil }
+            frames.append(image)
+            previousIndex = index
+        }
+        var delays: [Double] = []
+        delays.reserveCapacity(count)
+        for i in 0..<count {
+            guard !Task.isCancelled else { return nil }
+            delays.append(delay(src, i))
+        }
+        return Strip(stills: frames, delays: delays)
     }
 }
 
 struct PhotoGIFTrim: View {
     let data: Data
     @Binding var selection: Range<Int>?
+    var source: PhotoPreviewSource?
     @State private var strip: PhotoGIF.Strip?
     @State private var failed = false
 
@@ -105,7 +135,9 @@ struct PhotoGIFTrim: View {
         VStack(spacing: 4) {
             if let strip {
                 let count = strip.delays.count
-                let range = selection ?? 0..<count
+                let range = selection.flatMap { value in
+                    value.lowerBound >= 0 && value.upperBound <= count && value.count >= 2 ? value : nil
+                } ?? 0..<count
                 GeometryReader { geo in
                     let step = max(1, geo.size.width - 44) / CGFloat(count)
                     ZStack(alignment: .leading) {
@@ -145,7 +177,9 @@ struct PhotoGIFTrim: View {
             }
         }
         .task(id: data) {
-            let result = await PhotoGIF.strip(data)
+            let result: PhotoGIF.Strip?
+            if let source { result = await source.strip() }
+            else { result = await PhotoGIF.strip(data) }
             guard !Task.isCancelled else { return }
             strip = result
             failed = result == nil

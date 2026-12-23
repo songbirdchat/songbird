@@ -39,15 +39,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.window.SecureFlagPolicy
 import chat.songbird.app.media.MediaCache
 import chat.songbird.core.FileToSend
-import chat.songbird.core.Theme
 import chat.songbird.design.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
@@ -57,8 +62,6 @@ private val inks = listOf(
     "White" to Color.White, "Black" to Color.Black, "Red" to Color(0xfffc4a5a), "Amber" to Color(0xffffb224),
     "Yellow" to Color(0xffffed48), "Green" to Color(0xff41e190), "Blue" to Color(0xff3ea1ff), "Violet" to Color(0xffc487ff),
 )
-internal val PhotoBackground = Color(0xff0c0c10)
-internal val PhotoChip = Color(0xff25252b)
 
 internal fun isGif(source: ByteArray) = source.size >= 6 && source[0] == 71.toByte() &&
     source[1] == 73.toByte() && source[2] == 70.toByte()
@@ -66,25 +69,39 @@ internal fun isGif(source: ByteArray) = source.size >= 6 && source[0] == 71.toBy
 @Composable
 internal fun PhotoWindow(
     privateMedia: Boolean, dismiss: () -> Unit, dirty: Boolean, busy: Boolean,
+    cancelExport: (() -> Unit)? = null,
     content: @Composable (() -> Unit) -> Unit,
 ) {
     var confirming by remember { mutableStateOf(false) }
     fun close() {
-        if (busy) return
+        if (busy) { cancelExport?.invoke(); return }
         if (dirty) confirming = true else dismiss()
     }
     Dialog(::close, DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false,
         securePolicy = if (privateMedia) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
     )) {
-        SongbirdTheme(Theme.DARK) {
-            ToastScope {
-                Box(Modifier.fillMaxSize().background(PhotoBackground).safeDrawingPadding()) {
-                    content(::close)
-                    if (busy) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
-                        .clickable(interactionSource = null, indication = null) {}, contentAlignment = Alignment.Center) { Spinner() }
-                    if (confirming) DiscardPhotoChanges(dismiss) { confirming = false }
+        // Each full-screen dialog has its own system bars, independent of
+        // the activity and the review window underneath the editor.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dark = sb.dark
+        LaunchedEffect(window, dark) {
+            if (window != null) WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+        ToastScope {
+            Box(Modifier.fillMaxSize().background(sb.bg).safeDrawingPadding()) {
+                content(::close)
+                if (busy) Box(Modifier.fillMaxSize().background(sb.bg.copy(alpha = 0.86f))
+                    .clickable(interactionSource = null, indication = null) {}, contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spinner()
+                        if (cancelExport != null) TextButton(cancelExport) { Text("Cancel export") }
+                    }
                 }
+                if (confirming) DiscardPhotoChanges(dismiss) { confirming = false }
             }
         }
     }
@@ -103,10 +120,10 @@ internal fun DiscardPhotoChanges(discard: () -> Unit, keep: () -> Unit) {
 @Composable
 internal fun PhotoAction(label: String, click: () -> Unit, icon: Icon? = null, badge: String = "",
                          on: Boolean = false, enabled: Boolean = true) {
-    val ink = when { !enabled -> sb.mutedFg; on -> sb.onPrimary; else -> Color.White }
+    val ink = when { !enabled -> sb.mutedFg; on -> sb.onPrimary; else -> sb.fg }
     Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = click)
         .semantics { contentDescription = label; selected = on }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(39.dp).clip(CircleShape).background(if (on) sb.primary else PhotoChip),
+        Box(Modifier.size(39.dp).clip(CircleShape).background(if (on) sb.primary else sb.secondary),
             contentAlignment = Alignment.Center) {
             if (icon != null) Glyph(icon, 21.dp, ink)
             else Text(badge, color = ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
@@ -132,10 +149,10 @@ internal fun PhotoToolbar(tool: PhotoTool?, animated: Boolean, close: () -> Unit
 
 @Composable
 internal fun PhotoOption(label: String, on: Boolean = false, icon: Icon? = null, action: () -> Unit) {
-    val ink = if (on) sb.onPrimary else Color.White
+    val ink = if (on) sb.onPrimary else sb.fg
     Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = action)
         .semantics { selected = on }.padding(vertical = 5.dp).clip(CircleShape)
-        .background(if (on) sb.primary else PhotoChip).padding(horizontal = 14.dp, vertical = 8.dp),
+        .background(if (on) sb.primary else sb.secondary).padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, 16.dp, ink)
         Text(label, color = ink, style = sbStyle(SBText.Small, FontWeight.SemiBold), maxLines = 1)
@@ -202,80 +219,87 @@ internal fun PhotoWorkbench(
     val scope = rememberCoroutineScope()
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var failed by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    val firstFrame = edits.shown.trim?.first ?: 0
+    var exportJob by remember { mutableStateOf<Job?>(null) }
+    val busy = exportJob != null
+    val decoder = remember { if (gif) GifEditor(source) else null }
+    val firstFrame by remember { derivedStateOf { edits.shown.trim?.first ?: 0 } }
     LaunchedEffect(source, firstFrame) {
-        if (image != null) kotlinx.coroutines.delay(80)
-        image = if (gif) gifEditorFrame(source, firstFrame)
-        else withContext(Dispatchers.Default) { MediaCache.decode(source, 2560) }
+        if (image != null) kotlinx.coroutines.delay(40)
+        image = if (decoder != null) decoder.preview(firstFrame) else withContext(Dispatchers.Default) {
+            MediaCache.decode(source, 1600)
+        }
         image?.let { edits.sourceWidth = it.width; edits.sourceHeight = it.height }
         failed = image == null
     }
     fun done() {
         val input = image ?: return
         val edit = edits.shown
-        if (busy || edit == start) return
+        if (exportJob != null || edit == start) return
         if (edit == original) { apply(original, null); return }
-        busy = true
-        scope.launch {
-            val result = try {
-                withContext(Dispatchers.Default) {
-                    if (gif) editAnimatedGif(source, edit.trim) { edit.render(it, opaque = false) }
-                    else {
-                        val full = edit.hd || max(input.width, input.height) <= 1600
-                        val bitmap = if (full) input else MediaCache.decode(source, 1600)
-                        bitmap?.let { edit.jpeg(it, edit.hd) }
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val result = if (decoder != null) decoder.export(edit.trim, edit) else withContext(Dispatchers.Default) {
+                    // A preview never holds the full HD source. Reopen at HD
+                    // only when the image reached the preview size limit.
+                    val full = if (edit.hd && max(input.width, input.height) >= 1600) {
+                        MediaCache.decode(source, 2560) ?: return@withContext null
+                    } else input
+                    try {
+                        ensureActive()
+                        edit.jpeg(full, edit.hd)
+                    } finally {
+                        if (full !== input) full.recycle()
                     }
                 }
+                ensureActive()
+                if (result != null) apply(edit, result)
+                else toast(if (gif) "Couldn't save this GIF. Try a shorter clip." else "Couldn't save these edits. Try again.")
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-            busy = false
-            if (result != null) apply(edit, result)
-            else toast(if (gif) "Couldn't save this GIF. Try a shorter clip." else "Couldn't save these edits. Try again.")
+            catch (_: Exception) { toast("Couldn't save these edits. Try again.") }
+            finally { exportJob = null }
         }
+        if (job.isActive) exportJob = job
     }
-    PhotoWindow(privateMedia, cancel, edits.shown != start, busy) { close ->
+    val dirty by remember { derivedStateOf { edits.shown != start } }
+    PhotoWindow(privateMedia, cancel, dirty, busy, cancelExport = { exportJob?.cancel() }) { close ->
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             PhotoToolbar(edits.mode, gif, close, edits::select, edits.shown.hd)
             val photo = image
             if (photo == null) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     if (failed) Text(if (gif) "This GIF can't be edited. Try a smaller one." else "This image couldn’t be opened.",
-                        color = Color.White, modifier = Modifier.padding(16.dp)) else Spinner()
+                        color = sb.fg, modifier = Modifier.padding(16.dp)) else Spinner()
                 }
                 return@Column
-            }
-            if (gif && edits.mode == PhotoTool.Trim) PhotoGifTrim(source, edits.shown.trim) {
-                edits.commit(edits.shown.copy(trim = it))
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 if (maxWidth > maxHeight && maxWidth >= 520.dp) {
                     Row(Modifier.fillMaxSize()) {
-                        PhotoStage(photo, edits, Modifier.weight(1f).fillMaxHeight())
-                        EditorTools(photo, edits, source, Modifier.fillMaxWidth(0.45f).verticalScroll(rememberScrollState()))
+                        PhotoStage(photo, edits, gif, Modifier.weight(1f).fillMaxHeight())
+                        EditorTools(photo, edits, decoder, Modifier.fillMaxWidth(0.45f).verticalScroll(rememberScrollState()))
                     }
                 } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    PhotoStage(photo, edits, Modifier.weight(1f).fillMaxWidth())
-                    EditorTools(photo, edits, source, Modifier.heightIn(max = this@BoxWithConstraints.maxHeight * 0.52f).verticalScroll(rememberScrollState()))
+                    PhotoStage(photo, edits, gif, Modifier.weight(1f).fillMaxWidth())
+                    EditorTools(photo, edits, decoder, Modifier.heightIn(max = this@BoxWithConstraints.maxHeight * 0.52f).verticalScroll(rememberScrollState()))
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                PhotoAction("Undo", { edits.history = edits.history.undo() }, Icon.Reply, enabled = edits.history.past.isNotEmpty())
-                PhotoAction("Redo", { edits.history = edits.history.redo() }, Icon.Forward, enabled = edits.history.future.isNotEmpty())
+                PhotoAction("Undo", { edits.commit(); edits.history = edits.history.undo() }, Icon.Reply, enabled = edits.history.past.isNotEmpty())
+                PhotoAction("Redo", { edits.commit(); edits.history = edits.history.redo() }, Icon.Forward, enabled = edits.history.future.isNotEmpty())
                 TextButton({ edits.commit(original) }, enabled = edits.shown != original) { Text("Reset") }
                 Spacer(Modifier.weight(1f))
-                SBButton("Done", ::done, size = ButtonSize.Medium, fill = false, busy = busy, enabled = edits.shown != start)
+                SBButton("Done", ::done, size = ButtonSize.Medium, fill = false, busy = busy, enabled = dirty)
             }
         }
-        if (edits.textDialog) LabelDialog(edits)
+        if (image != null && edits.textDialog) LabelDialog(edits)
     }
 }
 
 private fun Offset.point() = PhotoPoint(x, y)
 
 @Composable
-private fun PhotoStage(image: Bitmap, edits: Edits, modifier: Modifier) {
+private fun PhotoStage(image: Bitmap, edits: Edits, isAnimated: Boolean, modifier: Modifier) {
     val w = image.width
     val h = image.height
     val crop = edits.shown
@@ -285,6 +309,7 @@ private fun PhotoStage(image: Bitmap, edits: Edits, modifier: Modifier) {
         val density = LocalDensity.current
         val grid = edits.mode == PhotoTool.Crop && edits.grid
         Canvas(Modifier.size(with(density) { area.x.toDp() }, with(density) { area.y.toDp() })
+            .background(if (isAnimated) sb.muted else Color.White)
             .semantics {
                 contentDescription = when (edits.mode) {
                     PhotoTool.Crop -> "Photo. Drag to move, pinch to zoom."
@@ -339,7 +364,10 @@ private fun PhotoStage(image: Bitmap, edits: Edits, modifier: Modifier) {
                                         event.calculatePan().point(), event.calculateZoom())
                                 }
                                 PhotoTool.Draw -> {
-                                    if (points.size < 1024 && edits.brush != Brush.Cover) points += place.normalized(end.point())
+                                    if (points.size < 1024 && edits.brush != Brush.Cover) {
+                                        val point = place.normalized(end.point())
+                                        if (points.last() != point) points += point
+                                    }
                                     draw(end)
                                 }
                                 PhotoTool.Text, PhotoTool.Sticker -> base.labels.getOrNull(edits.label)?.let {
@@ -401,11 +429,11 @@ private fun Edits.center(): PhotoPoint = shown.let { edit ->
 }
 
 @Composable
-private fun EditorTools(image: Bitmap, edits: Edits, source: ByteArray, modifier: Modifier) {
+private fun EditorTools(image: Bitmap, edits: Edits, decoder: GifEditor?, modifier: Modifier) {
     val e = edits.shown
     var adjustment by remember { mutableIntStateOf(0) }
     var zoom by remember { mutableStateOf(false) }
-    val gif = isGif(source)
+    val gif = decoder != null
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         when (edits.mode) {
             PhotoTool.Crop -> {
@@ -450,11 +478,11 @@ private fun EditorTools(image: Bitmap, edits: Edits, source: ByteArray, modifier
                     Column(Modifier.clip(sb.smallShape).clickable(role = Role.Button) { edits.commit(e.copy(filter = filter)) }
                         .semantics { selected = chosen }.padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val art = remember(filter) { PhotoEdit(aspect = PhotoAspect.Square, filter = filter) }
-                        val border = if (chosen) Color.White else Color.Transparent
+                        val border = if (chosen) sb.primary else Color.Transparent
                         Canvas(Modifier.size(62.dp).clip(RoundedCornerShape(12.dp)).border(2.dp, border, RoundedCornerShape(12.dp))) {
                             art.paint(drawContext.canvas.nativeCanvas, image, PhotoPoint(size.width, size.height))
                         }
-                        Text(filter.title, color = if (chosen) Color.White else sb.mutedFg, style = sbStyle(SBText.Caption),
+                        Text(filter.title, color = if (chosen) sb.primary else sb.mutedFg, style = sbStyle(SBText.Caption),
                             modifier = Modifier.padding(top = 5.dp))
                     }
                 }
@@ -466,7 +494,7 @@ private fun EditorTools(image: Bitmap, edits: Edits, source: ByteArray, modifier
                     }
                 }
                 if (edits.brush == Brush.Cover) {
-                    Text("Drag a rectangle to cover part of the image.", color = Color.White,
+                    Text("Drag a rectangle to cover part of the image.", color = sb.fg,
                         style = sbStyle(SBText.Small), modifier = Modifier.padding(12.dp))
                 } else {
                     PaletteRow(edits)
@@ -494,7 +522,11 @@ private fun EditorTools(image: Bitmap, edits: Edits, source: ByteArray, modifier
                     edits.changeLabel(label.copy(size = it))
                 }
             }
-            PhotoTool.Trim -> Unit
+            PhotoTool.Trim -> if (decoder != null) {
+                PhotoGifTrim(decoder, e.trim, { edits.commit() }) { selection ->
+                    edits.pending = edits.shown.copy(trim = selection)
+                }
+            }
         }
         PhotoToolRow {
             PhotoOption("Filters", edits.mode == PhotoTool.Filters, Icon.Sparkles) { edits.select(PhotoTool.Filters) }
@@ -514,7 +546,7 @@ private fun PaletteRow(edits: Edits) {
                     edits.commit(edits.changeLabel(it.copy(color = color.toArgb())))
                 }
             }.semantics { contentDescription = name; selected = index == edits.ink }.padding(6.dp)
-                .border(2.dp, if (index == edits.ink) Color.White else PhotoChip, CircleShape)
+                .border(2.dp, if (index == edits.ink) sb.primary else sb.border, CircleShape)
                 .padding(4.dp).clip(CircleShape).background(color))
         }
     }
@@ -531,9 +563,9 @@ private fun SliderRow(name: String, value: Float, range: ClosedFloatingPointRang
                       change: (Float) -> Unit, finish: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(name, color = Color.White, style = sbStyle(SBText.Small))
+        Text(name, color = sb.fg, style = sbStyle(SBText.Small))
         Slider(value = value, onValueChange = change, valueRange = range, onValueChangeFinished = finish,
             modifier = Modifier.weight(1f).semantics { contentDescription = name; stateDescription = display })
-        Text(display, color = Color.White, style = sbStyle(SBText.Small, mono = true))
+        Text(display, color = sb.fg, style = sbStyle(SBText.Small, mono = true))
     }
 }

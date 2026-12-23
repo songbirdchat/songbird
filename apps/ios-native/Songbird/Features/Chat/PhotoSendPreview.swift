@@ -50,14 +50,14 @@ struct PhotoSendPreview: View {
     private let cancel: () -> Void
     private let send: ([FileToSend], String) async -> Void
     @Environment(\.scenePhase) private var phase
+    @Environment(\.sb) private var sb
     @State private var drafts: [PhotoDraft]
     @State private var active = 0
     @State private var editor: Edit?
     @State private var caption: String
     @State private var sending = false
-    @State private var discard = false
+    @State private var exitState = PhotoCloseState()
     @FocusState private var focused: Bool
-    private let mint = Color(red: 0.39, green: 0.93, blue: 0.79)
 
     init(files: [FileToSend], inputs: PhotoInputs = PhotoInputs(), viewOnce: Bool = false, fixedCaption: String? = nil,
          cancel: @escaping () -> Void, send: @escaping ([FileToSend], String) async -> Void) {
@@ -75,95 +75,145 @@ struct PhotoSendPreview: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            header
-            TabView(selection: $active) {
-                ForEach(drafts.indices, id: \.self) { i in
-                    let item = drafts[i]
-                    Group {
-                        if !item.editable {
-                            Label("Video · \(item.file.durationMs / 1000)s", systemImage: "video")
-                        } else if item.file.gif {
-                            GifPlayer(data: item.file.bytes, active: i == active && editor == nil, controls: true)
-                        } else {
-                            DraftImage(data: item.file.bytes, thumbnail: false)
-                        }
-                    }
-                    .id(item.revision)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { focused = false }
-                    .tag(i)
-                }
-            }.tabViewStyle(.page(indexDisplayMode: .never))
-            if drafts.count > 1 { strip }
-            if drafts[active].editable { editButtons }
-            HStack(spacing: 12) {
-                if viewOnce {
-                    Label("View once", systemImage: "1.circle")
-                    Spacer()
-                } else if fixedCaption {
-                    Text(caption).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    TextField("Add a caption", text: $caption, axis: .vertical)
-                        .focused($focused)
-                        .lineLimit(1...4).padding(.horizontal, 16).padding(.vertical, 11)
-                        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 22))
-                }
-                Button {
-                    guard !sending else { return }
-                    focused = false
-                    sending = true
-                    Task {
-                        await send(drafts.map(\.file), caption.trimmingCharacters(in: .whitespacesAndNewlines))
-                        sending = false
-                    }
-                } label: {
-                    Group {
-                        if sending { ProgressView().tint(.black) }
-                        else { Image(systemName: "paperplane.fill").font(.title3).foregroundStyle(.black) }
-                    }.frame(width: 48, height: 48).background(mint, in: Circle())
-                }.disabled(caption.utf8.count > 4096).accessibilityLabel("Send")
-            }.padding(.horizontal, 14)
-            if caption.utf8.count > 4096 { Text("Caption too long").font(.caption).foregroundStyle(.red) }
+        GeometryReader { bounds in
+            let compact = focused || bounds.size.height < 380
+            VStack(spacing: compact ? 4 : 10) {
+                header
+                pages
+                if drafts.count > 1 && !compact { strip }
+                if current?.editable == true && !focused { editButtons }
+                sendBar(compact: compact)
+            }
+            .padding(.vertical, compact ? 4 : 8)
+            .frame(width: bounds.size.width, height: bounds.size.height)
         }
-        .padding(.vertical, 8)
         .disabled(sending)
-        .background(Color(white: 0.044).ignoresSafeArea())
-        .preferredColorScheme(.dark).tint(.white).foregroundStyle(.white)
+        .background(sb.bg.ignoresSafeArea())
+        .tint(sb.primary).foregroundStyle(sb.fg)
         .privacySensitive()
-        .overlay { if phase == .background { Color.black.ignoresSafeArea() } }
+        .overlay { if phase == .background { sb.bg.ignoresSafeArea() } }
+        .accessibilityHidden(editor != nil)
+        .accessibilityAction(.escape) { requestClose() }
         .interactiveDismissDisabled(changed || sending)
-        .confirmationDialog("Discard changes?", isPresented: $discard) {
-            Button("Discard changes", role: .destructive, action: cancel)
+        .alert("Discard changes?", isPresented: $exitState.confirming) {
+            Button("Discard changes", role: .destructive) { requestClose(confirmed: true) }
             Button("Keep editing", role: .cancel) {}
         }
         .fullScreenCover(item: $editor) { edit in
             let draft = drafts[edit.id]
             ChatPhotoEditor(data: inputs[edit.id] ?? draft.original.bytes, hd: AppModel.shared.settings?.hdUploads ?? false,
-                            initial: draft.recipe, tool: edit.tool) { recipe, file in
+                            initial: draft.recipe, tool: edit.tool, close: { editor = nil }) { recipe, file in
                 drafts[edit.id].apply(recipe, file)
             }
         }
     }
 
+    private var current: PhotoDraft? {
+        drafts.indices.contains(active) ? drafts[active] : nil
+    }
+
+    // Only the media owns the space left by the close and send rows. A page
+    // controller can otherwise extend its hit area into those controls.
+    private var pages: some View {
+        GeometryReader { bounds in
+            if drafts.count == 1 {
+                page(0, size: bounds.size)
+            } else if !drafts.isEmpty {
+                TabView(selection: $active) {
+                    ForEach(drafts.indices, id: \.self) { i in
+                        page(i, size: bounds.size).tag(i)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(width: bounds.size.width, height: bounds.size.height)
+            }
+        }
+        .clipped()
+        .contentShape(Rectangle())
+    }
+
+    private func page(_ i: Int, size: CGSize) -> some View {
+        let item = drafts[i]
+        return Group {
+            if !item.editable {
+                Label("Video · \(item.file.durationMs / 1000)s", systemImage: "video")
+            } else if item.file.gif {
+                GifPlayer(data: item.file.bytes, active: i == active && editor == nil, controls: true)
+            } else {
+                DraftImage(data: item.file.bytes, thumbnail: false)
+            }
+        }
+        .id(item.revision)
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { focused = false }
+    }
+
+    @ViewBuilder private func sendBar(compact: Bool) -> some View {
+        HStack(spacing: 12) {
+            if viewOnce {
+                Label("View once", systemImage: "1.circle")
+                Spacer()
+            } else if fixedCaption {
+                Text(caption).lineLimit(compact ? 1 : 3).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField("Add a caption", text: $caption,
+                          prompt: Text("Add a caption").foregroundColor(sb.mutedFg), axis: .vertical)
+                    .focused($focused)
+                    .lineLimit(1...(compact ? 1 : 4)).padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(sb.card, in: RoundedRectangle(cornerRadius: 22))
+                    .overlay(RoundedRectangle(cornerRadius: 22).stroke(focused ? sb.primary : sb.input,
+                                                                        lineWidth: focused || sb.highContrast ? 2 : 1)
+                        .allowsHitTesting(false))
+            }
+            Button {
+                guard !sending, current != nil else { return }
+                focused = false
+                sending = true
+                Task {
+                    await send(drafts.map(\.file), caption.trimmingCharacters(in: .whitespacesAndNewlines))
+                    sending = false
+                }
+            } label: {
+                Group {
+                    if sending { ProgressView().tint(sb.onPrimary) }
+                    else { Image(systemName: "paperplane.fill").font(.title3).foregroundStyle(sb.onPrimary) }
+                }.frame(width: 48, height: 48).background(sb.primary, in: Circle())
+            }
+            .disabled(current == nil || caption.utf8.count > 4096)
+            .accessibilityLabel("Send").accessibilityIdentifier("photo-review-send")
+        }.padding(.horizontal, 14)
+        if caption.utf8.count > 4096 { Text("Caption too long").font(.caption).foregroundStyle(sb.destructive) }
+    }
+
+    private func requestClose(confirmed: Bool = false) {
+        guard editor == nil else { return }
+        focused = false
+        exitState.request(changed: changed, busy: sending, confirmed: confirmed, close: cancel)
+    }
+
     private var header: some View {
         HStack(spacing: 4) {
-            Button {
-                if changed { discard = true } else { cancel() }
-            } label: { action("xmark", "Cancel") }
+            Button { requestClose() } label: { action("xmark", "Cancel") }
+                .accessibilityIdentifier("photo-review-cancel")
+                .keyboardShortcut(.cancelAction)
             Spacer()
-            if drafts[active].editable {
+            if focused {
+                Button("Done") { focused = false }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Done editing caption")
+            } else if current?.editable == true {
                 ForEach([ChatPhotoEditor.Tool.crop, .sticker, .text, .draw], id: \.self) { tool in
                     Button { open(tool) } label: { action(tool.icon, tool.rawValue) }
                 }
             }
-        }.padding(.horizontal, 12)
+        }.buttonStyle(.plain).padding(.horizontal, 12).zIndex(1)
     }
 
     private func action(_ icon: String, _ label: String) -> some View {
         Image(systemName: icon).font(.system(size: 18, weight: .medium))
-            .frame(width: 38, height: 38).background(Color(white: 0.14), in: Circle())
+            .frame(width: 38, height: 38).foregroundStyle(sb.onSecondary).background(sb.secondary, in: Circle())
             .frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel(label)
     }
 
@@ -173,17 +223,28 @@ struct PhotoSendPreview: View {
     }
 
     private var editButtons: some View {
+        ViewThatFits(in: .horizontal) {
+            editActions.fixedSize()
+            // Keep Revert visible alongside Trim on narrow screens. Labels
+            // still supply their accessibility names in the compact layout.
+            editActions.labelStyle(.iconOnly).fixedSize()
+        }
+    }
+
+    private var editActions: some View {
         HStack(spacing: 8) {
-            if drafts[active].file.gif {
+            if current?.file.gif == true {
                 Button { open(.trim) } label: { Label("Trim", systemImage: "scissors") }
             }
             Button { open(.filters) } label: { Label("Filters", systemImage: "camera.filters") }
             Button { open(.adjust) } label: { Label("Adjust", systemImage: "slider.horizontal.3") }
-            if drafts[active].edited != nil {
+            if current?.edited != nil {
                 Button { drafts[active].revert() } label: { Image(systemName: "arrow.counterclockwise") }
                     .accessibilityLabel("Revert to original")
             }
-        }.buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+        }
+        .buttonStyle(.sb(.secondary, .medium, fill: false))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var strip: some View {
@@ -192,7 +253,7 @@ struct PhotoSendPreview: View {
                 LazyHStack(spacing: 10) {
                     ForEach(drafts.indices, id: \.self) { i in
                         Button { active = i } label: {
-                            RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.18))
+                            RoundedRectangle(cornerRadius: 8).fill(sb.muted)
                                 .frame(width: 52, height: 52)
                                 .overlay {
                                     if drafts[i].editable {
@@ -202,10 +263,12 @@ struct PhotoSendPreview: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                 .overlay(alignment: .bottomTrailing) {
                                     if drafts[i].edited != nil {
-                                        Image(systemName: "pencil.circle.fill").background(.black, in: Circle())
+                                        Image(systemName: "pencil.circle.fill")
+                                            .foregroundStyle(sb.onPrimary, sb.primary)
+                                            .background(sb.primary, in: Circle())
                                     }
                                 }
-                                .padding(3).overlay(RoundedRectangle(cornerRadius: 11).stroke(i == active ? mint : .clear, lineWidth: 2))
+                                .padding(3).overlay(RoundedRectangle(cornerRadius: 11).stroke(i == active ? sb.primary : .clear, lineWidth: 2))
                         }
                         .id(i).accessibilityLabel("Item \(i + 1) of \(drafts.count)")
                         .accessibilityAddTraits(i == active ? .isSelected : [])
@@ -233,9 +296,9 @@ private struct DraftImage: View {
             else { ProgressView() }
         }
         .task {
-            let bytes = data
-            let limit = thumbnail ? 150 : 1400
-            let result = await Task.detached { PhotoRecipe.decode(bytes, limit: limit) }.value
+            guard image == nil, !failed else { return }
+            let reader = await PhotoPreviewSource.open(data)
+            let result = await reader?.image(limit: thumbnail ? 150 : 1400)
             guard !Task.isCancelled else { return }
             image = result
             failed = result == nil

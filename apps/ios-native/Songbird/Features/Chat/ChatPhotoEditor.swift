@@ -1,6 +1,31 @@
 import SwiftUI
 import SongbirdCore
 
+/// Review and editing are different presentations. Only the owner of the
+/// current layer may close it, including when Escape is used during an export.
+struct PhotoCloseState {
+    var confirming = false
+
+    mutating func request(changed: Bool, busy: Bool, confirmed: Bool = false, close: () -> Void) {
+        guard !busy else { return }
+        confirming = changed && !confirmed
+        if !confirming { close() }
+    }
+}
+
+/// Only a new frame or color change needs another pixel render. Crop, ink
+/// and text have their own transforms and must never invalidate the decoder.
+struct PhotoPreviewRequest: Equatable {
+    let frame: Int
+    let look: PhotoRecipe
+
+    init(_ edit: PhotoRecipe) {
+        frame = edit.selection?.lowerBound ?? 0
+        look = PhotoRecipe(filter: edit.filter, brightness: edit.brightness,
+                           contrast: edit.contrast, saturation: edit.saturation)
+    }
+}
+
 /// Non-destructive until Done. The same editor serves camera, albums, paste and
 /// Edit a copy. Nothing here writes back to the library or sends a message.
 struct ChatPhotoEditor: View {
@@ -22,8 +47,10 @@ struct ChatPhotoEditor: View {
 
     let data: Data
     private let apply: (PhotoRecipe, FileToSend) -> Void
+    private let close: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.sb) private var sb
     @Environment(\.verticalSizeClass) private var vertical
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var history: PhotoHistory
@@ -32,35 +59,38 @@ struct ChatPhotoEditor: View {
     @State private var tool: Tool
     @State private var animated = false
     @State private var source: UIImage?
-    @State private var preview: UIImage?
+    @State private var reader: PhotoPreviewSource?
+    @State private var displayed: PhotoPreviewRequest?
+    @State private var thumbnailFrame: Int?
     @State private var thumbnails: [PhotoRecipe.Filter: UIImage] = [:]
     @State private var failed = false
-    @State private var exporting = false
+    @State private var exportJob: Task<Void, Never>?
+    private var exporting: Bool { exportJob != nil }
     @State private var exportFailed = false
     @State private var pan: CGSize?
     @State private var pinch: CGFloat?
     @State private var color = 0
     @State private var brush = PhotoRecipe.Brush.pen
     @State private var width: CGFloat = 5
-    @State private var drawing = false
     @State private var selected: Int?
     @State private var moving: Int?
     @State private var dragOrigin = CGPoint.zero
     @State private var typing = false
     @State private var input = ""
     @State private var editing: Int?
-    @State private var showDiscard = false
+    @State private var exitState = PhotoCloseState()
 
     private var recipe: PhotoRecipe { history.current }
-    private let mint = Color(red: 0.39, green: 0.93, blue: 0.79)
 
     init(data: Data, hd: Bool, apply: @escaping (FileToSend) -> Void) {
         self.init(data: data, hd: hd, initial: PhotoRecipe()) { _, file in apply(file) }
     }
 
-    init(data: Data, hd: Bool, initial: PhotoRecipe, tool: Tool = .filters, apply: @escaping (PhotoRecipe, FileToSend) -> Void) {
+    init(data: Data, hd: Bool, initial: PhotoRecipe, tool: Tool = .filters,
+         close: (() -> Void)? = nil, apply: @escaping (PhotoRecipe, FileToSend) -> Void) {
         self.data = data
         self.apply = apply
+        self.close = close
         _tool = State(initialValue: tool)
         _history = State(initialValue: PhotoHistory(initial))
         originalHD = initial.exportHD ?? hd
@@ -71,39 +101,62 @@ struct ChatPhotoEditor: View {
     private var dirty: Bool { hd != originalHD || firstRecipe.map { $0 != recipe } ?? false }
 
     var body: some View {
-        VStack(spacing: 4) {
-            header
-            if vertical == .compact {
-                HStack {
-                    canvas
-                    ScrollView { controls }.frame(width: 316)
+        GeometryReader { bounds in
+            // Measure the presented content area, not the physical screen.
+            // Keep navigation and completion outside the scrolling tool panel.
+            let size = bounds.size
+            let sideBySide = size.width >= 580 && (vertical == .compact || size.height < 440)
+            VStack(spacing: 4) {
+                header
+                if sideBySide {
+                    HStack(spacing: 8) {
+                        canvas
+                        scrollingControls.frame(width: min(316, size.width * 0.48))
+                    }
+                } else {
+                    // Reserve space for the canvas *before* selecting the panel.
+                    // An unconstrained scroll view would consume the photo's height.
+                    canvas.frame(minHeight: max(0, (size.height - 114) * 0.45))
+                    ViewThatFits(in: .vertical) {
+                        controls.fixedSize(horizontal: false, vertical: true)
+                        scrollingControls
+                    }
+                    .layoutPriority(1)
                 }
-            } else {
-                canvas
-                controls
+                footer
             }
-            footer
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .frame(width: size.width, height: size.height)
         }
-        .padding(.horizontal, 12).padding(.bottom, 4)
-        .background(Color(white: 0.044).ignoresSafeArea())
-        .preferredColorScheme(.dark).tint(.white).foregroundStyle(.white)
+        .background(sb.bg.ignoresSafeArea())
+        .tint(sb.primary).foregroundStyle(sb.fg)
         .privacySensitive()
         .disabled(exporting)
         .overlay {
             if exporting {
                 ZStack {
-                    Color.black.opacity(0.65).ignoresSafeArea()
-                    ProgressView("Applying edits…").tint(.white)
+                    sb.overlay.ignoresSafeArea()
+                    VStack(spacing: 16) {
+                        ProgressView("Applying edits…").tint(sb.primary).foregroundStyle(sb.fg)
+                        Button("Cancel", role: .cancel, action: cancelExport)
+                            .buttonStyle(.bordered).tint(sb.primary)
+                            .accessibilityIdentifier("photo-export-cancel")
+                    }
+                    .padding(24).background(sb.card, in: RoundedRectangle(cornerRadius: 18))
                 }
             }
         }
-        .overlay { if phase == .background { Color.black.ignoresSafeArea() } }
+        .overlay { if phase == .background { sb.bg.ignoresSafeArea() } }
         .interactiveDismissDisabled()
+        .onDisappear(perform: cancelExport)
+        .accessibilityAction(.escape) {
+            if exporting { cancelExport() } else { requestClose() }
+        }
         .alert("Couldn’t apply edits", isPresented: $exportFailed) {
             Button("OK", role: .cancel) {}
         } message: { Text("Try a smaller image or a shorter GIF. Your edits are still here.") }
-        .confirmationDialog("Discard edits?", isPresented: $showDiscard) {
-            Button("Discard edits", role: .destructive) { dismiss() }
+        .alert("Discard edits?", isPresented: $exitState.confirming) {
+            Button("Discard edits", role: .destructive) { requestClose(confirmed: true) }
             Button("Keep editing", role: .cancel) {}
         }
         .alert(editing == nil ? "Add text" : "Edit text", isPresented: $typing) {
@@ -114,70 +167,102 @@ struct ChatPhotoEditor: View {
         }
         .task {
             if firstRecipe == nil { firstRecipe = recipe }
-            let bytes = data
-            let first = recipe.selection?.lowerBound ?? 0
-            let (image, gif) = await Task.detached {
-                (PhotoRecipe.decode(bytes, frame: first), PhotoGIF.isAnimated(bytes))
-            }.value
-            guard !Task.isCancelled, let image else { failed = true; return }
-            source = image
-            animated = gif
-            if tool == .text && recipe.labels.isEmpty { typeLabel() }
-            thumbnails = await Task.detached {
-                var out: [PhotoRecipe.Filter: UIImage] = [:]
-                guard let small = PhotoRecipe.decode(bytes, limit: 180) else { return out }
-                for filter in PhotoRecipe.Filter.allCases {
-                    out[filter] = PhotoRecipe(filter: filter).adjusted(small)
-                }
-                return out
-            }.value
-        }
-        .task(id: recipe.selection?.lowerBound) {
-            guard animated else { return }
-            let frame = recipe.selection?.lowerBound ?? 0
-            let bytes = data
-            try? await Task.sleep(for: .milliseconds(50))
+            guard reader == nil else { return }
+            let decoder = await PhotoPreviewSource.open(data)
             guard !Task.isCancelled else { return }
-            let image = await Task.detached { PhotoRecipe.decode(bytes, frame: frame) }.value
-            guard !Task.isCancelled, let image else { return }
-            source = image
+            guard let decoder else { failed = true; return }
+            reader = decoder
+            animated = decoder.animated
+        }
+        // Keep one render in flight. If a slider outruns it, show the result
+        // and go straight to the latest value without queueing every tick.
+        .task(id: reader != nil && displayed != PhotoPreviewRequest(recipe)) {
+            guard let reader else { return }
+            while !Task.isCancelled {
+                let request = PhotoPreviewRequest(recipe)
+                guard displayed != request else { break }
+                let image = await reader.image(frame: request.frame)
+                guard !Task.isCancelled else { return }
+                let first = source == nil
+                if let image {
+                    let result = await reader.adjusted(image, look: request.look)
+                    guard !Task.isCancelled else { return }
+                    source = result
+                } else {
+                    source = nil
+                }
+                failed = source == nil
+                displayed = request
+                if first && !failed && tool == .text && recipe.labels.isEmpty { typeLabel() }
+            }
+        }
+        .task(id: tool == .filters ? displayed?.frame : nil) {
+            guard tool == .filters, let reader, let frame = displayed?.frame, frame != thumbnailFrame else { return }
+            let next = await reader.thumbnails(frame: frame)
+            guard !Task.isCancelled else { return }
+            thumbnails = next
+            thumbnailFrame = frame
         }
     }
 
+    private var scrollingControls: some View {
+        ScrollView { controls }
+            .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func finishEditing() {
+        if let close { close() } else { dismiss() }
+    }
+
+    private func requestClose(confirmed: Bool = false) {
+        exitState.request(changed: dirty, busy: exporting, confirmed: confirmed, close: finishEditing)
+    }
+
+    private func cancelExport() {
+        exportJob?.cancel()
+        exportJob = nil
+    }
+
     private func export() {
-        guard dirty else { dismiss(); return }
-        exporting = true
+        guard !exporting else { return }
+        guard dirty else { finishEditing(); return }
         var edits = recipe
         edits.exportHD = hd
-        Task {
-            defer { exporting = false }
-            guard let file = await edits.export(data, hd: hd) else { exportFailed = true; return }
+        exportJob = Task {
+            let result = await edits.export(data, hd: hd)
+            // A new export may have started while an old encoder was finishing.
+            guard !Task.isCancelled else { return }
+            exportJob = nil
+            guard let file = result else { exportFailed = true; return }
             apply(edits, file)
-            dismiss()
+            finishEditing()
         }
     }
 
     private var header: some View {
         HStack(spacing: 4) {
-            Button {
-                if dirty { showDiscard = true } else { dismiss() }
-            } label: { icon("xmark", "Cancel").background(Color(white: 0.14), in: Circle()) }
-            Spacer()
+            Button { requestClose() } label: {
+                icon("xmark", "Cancel").foregroundStyle(sb.onSecondary).background(sb.secondary, in: Circle())
+            }
+            .accessibilityIdentifier("photo-editor-cancel")
+            .keyboardShortcut(.cancelAction)
+            Spacer(minLength: 0)
             Button { hd.toggle() } label: {
                 Text("HD").font(.caption.bold()).dynamicTypeSize(...DynamicTypeSize.xxxLarge).fixedSize().padding(.horizontal, 3).padding(.vertical, 1)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(lineWidth: 1.5))
-                    .foregroundStyle(hd ? mint : .white).frame(width: 44, height: 44)
+                    .foregroundStyle(hd ? sb.primary : sb.fg).frame(width: 44, height: 44)
             }.accessibilityLabel("HD upload").accessibilityValue(hd ? "On" : "Off")
             ForEach([Tool.crop, .sticker, .text, .draw], id: \.self) { item in
                 Button {
                     tool = item
                     if item == .text, recipe.labels.isEmpty { typeLabel() }
                 } label: {
-                    icon(item.icon, item.rawValue).foregroundStyle(tool == item ? mint : .white)
-                        .background(tool == item ? mint.opacity(0.14) : Color(white: 0.14), in: Circle())
+                    icon(item.icon, item.rawValue)
+                        .foregroundStyle(tool == item ? sb.onPrimary : sb.onSecondary)
+                        .background(tool == item ? sb.primary : sb.secondary, in: Circle())
                 }.accessibilityAddTraits(tool == item ? .isSelected : [])
             }
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).zIndex(1)
     }
 
     private func icon(_ symbol: String, _ label: String) -> some View {
@@ -195,34 +280,27 @@ struct ChatPhotoEditor: View {
                             Text(item.rawValue).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
                         }
                     }.accessibilityElement(children: .ignore).accessibilityLabel(item.rawValue)
-                        .foregroundStyle(tool == item ? mint : .white)
+                        .foregroundStyle(tool == item ? sb.primary : sb.fg)
                         .frame(minWidth: 52, minHeight: 44).contentShape(Rectangle())
                 }.accessibilityAddTraits(tool == item ? .isSelected : [])
+                    .accessibilityIdentifier("photo-tool-\(item.rawValue.lowercased())")
             }
             Spacer(minLength: 0)
             Button { export() } label: {
-                Text("Done").font(.headline).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.black)
-                    .padding(.horizontal, typeSize.isAccessibilitySize ? 14 : 22).frame(minHeight: 44).background(mint, in: Capsule())
-            }.disabled(source == nil)
+                Text("Done").minimumScaleFactor(0.7)
+            }
+            .buttonStyle(.sb(.primary, .medium, fill: false))
+            .disabled(source == nil)
+            .accessibilityIdentifier("photo-editor-done")
         }.padding(.top, 6)
     }
 
     private var canvas: some View {
         GeometryReader { geo in
-            if let source {
+            if let source, geo.size.width > 0, geo.size.height > 0 {
                 let area = recipe.crop.fit(source.size, in: geo.size)
-                let look = PhotoRecipe(filter: recipe.filter, brightness: recipe.brightness,
-                                       contrast: recipe.contrast, saturation: recipe.saturation)
-                viewport(preview ?? source, area: area)
+                viewport(source, area: area)
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .task(id: look) {
-                        if look == PhotoRecipe() { preview = nil; return }
-                        try? await Task.sleep(for: .milliseconds(24))
-                        guard !Task.isCancelled else { return }
-                        let result = await Task.detached { look.adjusted(source) }.value
-                        if !Task.isCancelled { preview = result }
-                    }
-                    .id(ObjectIdentifier(source))
             } else {
                 Group {
                     if failed { Text("This image couldn’t be opened.") }
@@ -230,6 +308,8 @@ struct ChatPhotoEditor: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .clipped()
+        .contentShape(Rectangle())
     }
 
     private func viewport(_ image: UIImage, area: CGSize) -> some View {
@@ -242,22 +322,36 @@ struct ChatPhotoEditor: View {
             .offset(p.delta)
             .frame(width: area.width, height: area.height)
             .overlay {
-                Canvas { context, bounds in
-                    context.withCGContext { edit.drawMarks(in: $0, source: image.size, area: bounds) }
+                if !edit.strokes.isEmpty {
+                    PhotoMarks(edit: PhotoRecipe(crop: edit.crop, strokes: edit.strokes), source: image.size).equatable()
+                }
+                if tool == .draw && edit.strokes.count < 128 {
+                    PhotoInkSurface(crop: edit.crop, source: image.size, inverse: edit.transform(image.size, area).inverted(),
+                                    brush: brush, color: color, width: width * (brush == .pen ? 1 : 3) / p.size.width) { stroke in
+                        history.change { $0.strokes.append(stroke) }
+                    }
+                }
+                if !edit.labels.isEmpty {
+                    PhotoMarks(edit: PhotoRecipe(crop: edit.crop, labels: edit.labels), source: image.size).equatable()
                 }
             }
             .clipped()
-            .overlay { if tool == .crop { grid } }
+            // Thick grid lines can completely hide a narrow panorama.
+            .overlay { if tool == .crop && min(area.width, area.height) >= 36 { grid } }
             .accessibilityLabel(animated ? "GIF preview, first frame" : "Edited photo")
             .contentShape(Rectangle())
-            .gesture(drag(image.size, area))
+            .gesture(drag(image.size, area), including: tool == .draw ? .subviews : .all)
             .simultaneousGesture(MagnifyGesture().onChanged { value in
                 guard tool == .crop else { return }
                 history.begin()
                 let base = pinch ?? recipe.crop.zoom
                 pinch = base
                 history.current.crop.zoom = min(6, max(1, base * value.magnification))
-            }.onEnded { _ in pinch = nil; if pan == nil { history.finish() } })
+            }.onEnded { _ in
+                guard tool == .crop else { return }
+                pinch = nil
+                if pan == nil { history.finish() }
+            })
     }
 
     private var grid: some View {
@@ -269,15 +363,17 @@ struct ChatPhotoEditor: View {
                 path.move(to: CGPoint(x: 0, y: size.height*f))
                 path.addLine(to: CGPoint(x: size.width, y: size.height*f))
             }
-            ctx.stroke(path, with: .color(.white.opacity(0.72)), lineWidth: 0.7)
-        }.border(.white.opacity(0.85))
+            // The same grid must stay visible over bright and dark pixels.
+            path.addRect(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1))
+            ctx.stroke(path, with: .color(sb.bg.opacity(0.85)), lineWidth: sb.highContrast ? 3 : 2)
+            ctx.stroke(path, with: .color(sb.fg), lineWidth: sb.highContrast ? 1.5 : 0.75)
+        }.allowsHitTesting(false)
     }
 
     private func drag(_ source: CGSize, _ area: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0).onChanged { value in
+            guard tool == .crop || tool == .sticker || tool == .text else { return }
             let p = recipe.crop.placement(source, area)
-            let t = recipe.transform(source, area)
-            let at = value.location.applying(t.inverted())
             history.begin()
             switch tool {
             case .crop:
@@ -286,17 +382,8 @@ struct ChatPhotoEditor: View {
                 history.current.crop.offset = CGSize(
                     width: (base.width + value.translation.width) / max(1, area.width),
                     height: (base.height + value.translation.height) / max(1, area.width))
-            case .draw:
-                if !drawing {
-                    guard recipe.strokes.count < 128 else { return }
-                    drawing = true
-                    let size = width * (brush == .pen ? 1 : 3) / p.size.width
-                    history.current.strokes.append(.init(brush: brush, color: color, width: size, points: [at]))
-                } else if let last = recipe.strokes.last, last.points.count < 2048 {
-                    let i = recipe.strokes.count - 1
-                    history.current.strokes[i].points.append(at)
-                }
             case .sticker, .text:
+                let t = recipe.transform(source, area)
                 if moving == nil {
                     moving = recipe.labels.indices.reversed().first { i in
                         let mark = recipe.labels[i]
@@ -320,7 +407,6 @@ struct ChatPhotoEditor: View {
             default: break
             }
         }.onEnded { _ in
-            drawing = false
             moving = nil
             pan = nil
             if pinch == nil { history.finish() }
@@ -361,10 +447,10 @@ struct ChatPhotoEditor: View {
                 if brush != .blackout { palette }
                 HStack {
                     Text("Thickness").font(.caption)
-                    Slider(value: $width, in: 1...22).tint(mint).accessibilityLabel("Thickness")
+                    Slider(value: $width, in: 1...22).tint(sb.primary).accessibilityLabel("Thickness")
                     Circle().fill(brush == .blackout ? Color.black : Color(uiColor: PhotoRecipe.palette[color].1))
                         .frame(width: width, height: width)
-                        .overlay(Circle().stroke(.gray))
+                        .overlay(Circle().stroke(sb.input))
                         .frame(width: 24)
                 }
                 if recipe.strokes.count >= 128 { Text("Drawing limit reached. Undo a stroke to continue.").font(.caption) }
@@ -373,7 +459,7 @@ struct ChatPhotoEditor: View {
             case .trim:
                 PhotoGIFTrim(data: data, selection: Binding(get: { recipe.selection }, set: { range in
                     history.change { $0.selection = range }
-                }))
+                }), source: reader)
             }
         }
         .font(.subheadline)
@@ -386,7 +472,7 @@ struct ChatPhotoEditor: View {
                 ForEach(PhotoRecipe.Filter.allCases, id: \.self) { filter in
                     Button { history.change { $0.filter = filter } } label: {
                         VStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.13))
+                            RoundedRectangle(cornerRadius: 10).fill(sb.muted)
                                 .frame(width: 62, height: 62)
                                 .overlay {
                                     if let thumbnail = thumbnails[filter] {
@@ -396,7 +482,7 @@ struct ChatPhotoEditor: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                                 .padding(3)
                                 .overlay {
-                                    if recipe.filter == filter { RoundedRectangle(cornerRadius: 13).stroke(mint, lineWidth: 2) }
+                                    if recipe.filter == filter { RoundedRectangle(cornerRadius: 13).stroke(sb.primary, lineWidth: 2) }
                                 }
                             Text(filter.rawValue).font(.caption)
                         }
@@ -418,12 +504,18 @@ struct ChatPhotoEditor: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(StoryCrop.ratios.indices, id: \.self) { index in
-                            Button(StoryCrop.ratios[index].0) {
+                            let selected = recipe.crop.preset == index
+                            Button {
                                 history.change { $0.crop.preset = index; $0.crop.offset = .zero }
+                            } label: {
+                                Text(StoryCrop.ratios[index].0).fixedSize()
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .foregroundStyle(selected ? sb.onPrimary : sb.onSecondary)
+                                    .background(selected ? sb.primary : sb.secondary, in: Capsule())
+                                    .frame(minHeight: 44).contentShape(Rectangle())
                             }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
-                            .tint(recipe.crop.preset == index ? mint : .white)
-                            .accessibilityAddTraits(recipe.crop.preset == index ? .isSelected : [])
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                 }
@@ -432,7 +524,7 @@ struct ChatPhotoEditor: View {
             HStack {
                 sliderLabel("Zoom", "magnifyingglass")
                 Slider(value: $history.current.crop.zoom, in: 1...6, onEditingChanged: sliding)
-                    .tint(mint).accessibilityLabel("Zoom")
+                    .tint(sb.primary).accessibilityLabel("Zoom")
                 Text(String(format: "%.1f×", recipe.crop.zoom)).font(.caption.monospacedDigit()).fixedSize().frame(minWidth: 48, alignment: .trailing)
             }
         }
@@ -457,7 +549,7 @@ struct ChatPhotoEditor: View {
                 path == \.contrast ? "circle.lefthalf.filled" : "drop"))
             Slider(value: $history.current[dynamicMember: path], in: range,
                    step: unit == "°" ? 0.5 : 0.01, onEditingChanged: sliding)
-                .tint(mint).accessibilityLabel(label)
+                .tint(sb.primary).accessibilityLabel(label)
             Text(String(format: unit == "°" ? "%.1f°" : "%.2f", recipe[keyPath: path]))
                 .font(.caption.monospacedDigit()).fixedSize().frame(minWidth: 48, alignment: .trailing)
         }
@@ -475,9 +567,9 @@ struct ChatPhotoEditor: View {
                     } label: {
                         Circle().fill(Color(uiColor: PhotoRecipe.palette[i].1))
                             .frame(width: 25, height: 25)
-                            .overlay(Circle().stroke(.gray, lineWidth: 1))
+                            .overlay(Circle().stroke(sb.input, lineWidth: 1))
                             .padding(4)
-                            .overlay(Circle().stroke(color == i ? mint : .clear, lineWidth: 2))
+                            .overlay(Circle().stroke(color == i ? sb.primary : .clear, lineWidth: 2))
                             .frame(width: 44, height: 44)
                     }.accessibilityLabel(PhotoRecipe.palette[i].0).accessibilityAddTraits(color == i ? .isSelected : [])
                 }
@@ -519,10 +611,10 @@ struct ChatPhotoEditor: View {
                 }, set: { value in
                     if recipe.labels.indices.contains(selected) { history.current.labels[selected].size = value }
                 }), in: 0.005...0.4, onEditingChanged: sliding)
-                .tint(mint).accessibilityLabel("Size")
+                .tint(sb.primary).accessibilityLabel("Size")
             }
         }
-        Text("Drag text and stickers to move them.").font(.caption).foregroundStyle(.secondary)
+        Text("Drag text and stickers to move them.").font(.caption).foregroundStyle(sb.mutedFg)
     }
 
     private func typeLabel() {
@@ -547,5 +639,58 @@ struct ChatPhotoEditor: View {
             selected = recipe.labels.count
             history.change { $0.labels.append(label) }
         }
+    }
+}
+
+private struct PhotoMarks: View, Equatable {
+    let edit: PhotoRecipe
+    let source: CGSize
+
+    var body: some View {
+        Canvas { context, bounds in
+            context.withCGContext { edit.drawMarks(in: $0, source: source, area: bounds) }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Isolate per-point updates in a transparent layer between the committed ink
+/// and the labels. Publish just one change to the editor and undo history.
+private struct PhotoInkSurface: View {
+    let crop: StoryCrop
+    let source: CGSize
+    let inverse: CGAffineTransform
+    let brush: PhotoRecipe.Brush
+    let color: Int
+    let width: CGFloat
+    let commit: (PhotoRecipe.Stroke) -> Void
+    @State private var stroke: PhotoRecipe.Stroke?
+    @GestureState private var drawing = false
+
+    var body: some View {
+        Color.clear.contentShape(Rectangle())
+            .overlay {
+                if let stroke {
+                    PhotoMarks(edit: PhotoRecipe(crop: crop, strokes: [stroke]), source: source)
+                }
+            }
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($drawing) { _, active, _ in active = true }
+                .onChanged { value in
+                    let point = value.location.applying(inverse)
+                    if stroke == nil {
+                        stroke = .init(brush: brush, color: color, width: width, points: [point])
+                    } else if (stroke?.points.count ?? 0) < 2048, stroke?.points.last != point {
+                        stroke?.points.append(point)
+                    }
+                }
+                .onEnded { _ in finish() })
+            .onChange(of: drawing) { _, active in if !active { finish() } }
+    }
+
+    private func finish() {
+        guard let stroke else { return }
+        self.stroke = nil
+        commit(stroke)
     }
 }

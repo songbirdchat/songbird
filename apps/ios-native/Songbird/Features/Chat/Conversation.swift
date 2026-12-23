@@ -755,9 +755,55 @@ struct MessageList: View {
         let latest: Data?
     }
 
-    private final class Edges {
+    @MainActor private final class Edges {
         var end: ListEnd?
         var viewport: CGFloat?
+        weak var content: UIView?
+
+        // The list and the composer share the keyboard's layout transaction.
+        // Shift the visible content by precisely the height lost at the bottom,
+        // before SwiftUI installs the new inset. Keep a reader at the very top
+        // there, and leave an interactive dismissal under the finger's control.
+        func resize(to next: CGFloat) {
+            defer { viewport = next }
+            guard let previous = viewport, next != previous, let end,
+                  let window = content?.window else { return }
+            var parent = content?.superview
+            while let view = parent, !(view is UIScrollView) { parent = view.superview }
+            guard let scroll = parent as? UIScrollView, !scroll.isTracking, !scroll.isDragging else { return }
+            let frame = scroll.convert(scroll.bounds, to: window)
+            let insets = scroll.adjustedContentInset
+            let top = frame.minY + insets.top
+            // Ignore first layout, offscreen navigation and a change UIKit has
+            // already consumed. Short content uses native bottom alignment.
+            guard abs(frame.maxY - insets.bottom - previous) <= 1,
+                  previous > top, next > top, next <= frame.maxY,
+                  scroll.contentSize.height > previous - top + 1,
+                  scroll.contentOffset.y > -insets.top + 1 else { return }
+            let old = scroll.contentOffset.y
+            let maximum = scroll.contentSize.height + frame.minY - next
+            let target = max(-insets.top, min(maximum, old + previous - next))
+            guard target != old else { return }
+            scroll.contentOffset.y = target
+            // Both edges move in this transaction. Don't briefly misclassify
+            // the list as unread (or read) while waiting for the stack report.
+            self.end = ListEnd(y: end.y - (scroll.contentOffset.y - old), latest: end.latest)
+        }
+    }
+
+    /// Locate this list's enclosing scroll view without retaining it or taking
+    /// ownership of its delegate. No window-wide searches or keyboard observers.
+    private struct ListContentMarker: UIViewRepresentable {
+        let edges: Edges
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            edges.content = view
+            return view
+        }
+
+        func updateUIView(_ view: UIView, context: Context) { edges.content = view }
     }
 
     @Environment(\.scenePhase) private var phase
@@ -840,6 +886,7 @@ struct MessageList: View {
                     }
                     Color.clear.frame(height: 8).id("bottom")
                 }
+                .background(ListContentMarker(edges: edges))
                 // Lazy rows can remain mounted hundreds of points offscreen.
                 // Measure the actual end instead of inferring it from onAppear.
                 .onGeometryChange(for: ListEnd.self) {
@@ -851,7 +898,8 @@ struct MessageList: View {
             }
             .defaultScrollAnchor(.bottom)
             .onReceive(state.controlsTop) { viewport in
-                edges.viewport = viewport
+                guard let viewport else { return }
+                edges.resize(to: viewport)
                 updatePosition()
             }
             .onChange(of: atBottom) { _, reached in

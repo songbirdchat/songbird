@@ -122,6 +122,7 @@ struct MediaRevisionSheet: View {
                 Button("Discard changes", role: .destructive) { dismiss() }
             }
         }
+        .accessibilityHidden(editing)
         .interactiveDismissDisabled(changed || sending)
         .privacySensitive()
         .task(id: retry) {
@@ -139,7 +140,8 @@ struct MediaRevisionSheet: View {
         }
         .fullScreenCover(isPresented: $editing, onDismiss: { if result == nil { dismiss() } }) {
             if let original {
-                ChatPhotoEditor(data: original, hd: model.settings?.hdUploads == true, initial: recipe) { next, file in
+                ChatPhotoEditor(data: original, hd: model.settings?.hdUploads == true, initial: recipe,
+                                close: { editing = false }) { next, file in
                     previewGeneration += 1
                     recipe = next
                     result = file

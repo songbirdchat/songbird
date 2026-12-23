@@ -4,6 +4,27 @@ import SongbirdCore
 @testable import Songbird
 
 @MainActor final class PhotoEditorTests: XCTestCase {
+    func testPixelPreviewDependsOnlyOnLookAndFirstFrame() {
+        var edit = PhotoRecipe()
+        let original = PhotoPreviewRequest(edit)
+        edit.crop.turns = 1
+        edit.strokes.append(.init(brush: .pen, color: 2, width: 0.1, points: [.zero]))
+        edit.labels.append(.init(text: "Hello", position: .zero, color: 1, size: 0.05))
+        edit.exportHD = true
+        edit.selection = 0..<4
+        XCTAssertEqual(PhotoPreviewRequest(edit), original)
+        edit.selection = 1..<4
+        let trimmed = PhotoPreviewRequest(edit)
+        XCTAssertNotEqual(trimmed, original)
+        edit.selection = 1..<3
+        XCTAssertEqual(PhotoPreviewRequest(edit), trimmed)
+        edit.brightness = 0.2
+        let adjusted = PhotoPreviewRequest(edit)
+        XCTAssertNotEqual(adjusted, trimmed)
+        edit.filter = .cool
+        XCTAssertNotEqual(PhotoPreviewRequest(edit), adjusted)
+    }
+
     func testQualitySwitchUsesOriginalPixels() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -20,6 +41,56 @@ import SongbirdCore
         let high = await PhotoRecipe().export(source, hd: true)
         XCTAssertEqual(standard?.width, 1600)
         XCTAssertEqual(high?.width, 2000)
+    }
+
+    func testPickerPreparationRespectsQualityAndCancellation() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: .init(width: 720, height: 2400), format: format)
+            .jpegData(withCompressionQuality: 0.9) { context in
+                UIColor.systemTeal.setFill()
+                context.fill(.init(x: 0, y: 0, width: 720, height: 2400))
+            }
+        let standard = await Outgoing.preparePhoto(image, hd: false)
+        XCTAssertEqual(standard?.width, 480)
+        XCTAssertEqual(standard?.height, 1600)
+        XCTAssertEqual(standard?.mime, "image/jpeg")
+        let high = await Outgoing.preparePhoto(image, hd: true)
+        XCTAssertEqual(high?.height, 2400)
+        let bad = await Outgoing.preparePhoto(Data([0, 1, 2]), hd: false)
+        XCTAssertNil(bad)
+        let task = Task { await Outgoing.preparePhoto(image, hd: true) }
+        task.cancel()
+        let cancelled = await task.value
+        XCTAssertNil(cancelled)
+    }
+
+    func testTrimmedExportAndReimportPreserveAnimation() async throws {
+        let input = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(input, "com.compuserve.gif" as CFString, 4, nil))
+        for i in 0..<4 {
+            let frame = try XCTUnwrap(artwork().cgImage)
+            CGImageDestinationAddImage(dest, frame, [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: Double(i + 1) / 10]
+            ] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        var edits = PhotoRecipe(filter: .mono)
+        edits.selection = 1..<3
+        let output = await edits.export(input as Data, hd: false)
+        let file = try XCTUnwrap(output)
+        XCTAssertTrue(file.gif)
+        let strip = await PhotoGIF.strip(file.bytes)
+        let delays = try XCTUnwrap(strip?.delays)
+        XCTAssertEqual(delays.count, 2)
+        XCTAssertEqual(delays.reduce(0, +), 0.5, accuracy: 0.01)
+        let reimport = await Outgoing.preparePhoto(file.bytes, hd: false)
+        XCTAssertEqual(reimport?.bytes, file.bytes)
+        XCTAssertEqual(reimport?.gif, true)
+        let stop = Task { await edits.export(input as Data, hd: true) }
+        stop.cancel()
+        let cancelled = await stop.value
+        XCTAssertNil(cancelled)
     }
 
     func testUndoAndRedo() {
@@ -123,13 +194,121 @@ import SongbirdCore
         XCTAssertNil(bad)
     }
 
+    func testCloseTargetsOnlyItsOwnerAndPreservesChangesUntilConfirmed() {
+        var preview = PhotoCloseState()
+        var editor = PhotoCloseState()
+        var showingPreview = true
+        var showingEditor = true
+        editor.request(changed: false, busy: false) { showingEditor = false }
+        XCTAssertFalse(showingEditor)
+        XCTAssertTrue(showingPreview)
+        XCTAssertFalse(editor.confirming)
+        preview.request(changed: true, busy: false) { showingPreview = false }
+        XCTAssertTrue(showingPreview)
+        XCTAssertTrue(preview.confirming)
+        preview.confirming = false // Keep editing
+        preview.request(changed: true, busy: true) { showingPreview = false }
+        XCTAssertTrue(showingPreview)
+        XCTAssertFalse(preview.confirming)
+        preview.request(changed: true, busy: false) { showingPreview = false }
+        preview.request(changed: true, busy: false, confirmed: true) { showingPreview = false }
+        XCTAssertFalse(showingPreview)
+        XCTAssertFalse(preview.confirming)
+    }
+
+    /// The whole sheet can pass a "not blank" check with Cancel and Send off screen.
+    /// Use a small, keyboard-height viewport and inspect the rendered controls.
+    func testCompactEditorKeepsActionsAndPhotoInBounds() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 900), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 128, height: 900))
+        }
+        let bytes = try XCTUnwrap(image.pngData())
+        let file = try XCTUnwrap(Outgoing.photo(bytes, hd: false))
+        func check(_ view: some View, theme: SBTheme, full: Bool = false,
+                   file: StaticString = #filePath, line: UInt = #line) async throws {
+            let size = CGSize(width: 320, height: full ? 680 : 290)
+            let content = view.environment(\.scenePhase, .active)
+                .environment(\.sb, theme)
+                .environment(\.colorScheme, theme.dark ? .dark : .light)
+                .environment(\.dynamicTypeSize, full ? .large : .accessibility3)
+                .frame(width: size.width, height: size.height).clipped()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let host = UIHostingController(rootView: content)
+            host.safeAreaRegions = []
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(500))
+            let rect = CGRect(origin: CGPoint(x: host.view.bounds.midX - size.width / 2,
+                                              y: host.view.bounds.midY - size.height / 2), size: size)
+            let snapshot = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds.offsetBy(dx: -rect.minX, dy: -rect.minY),
+                                                        afterScreenUpdates: true))
+            }
+            let pixels = try XCTUnwrap(snapshot.cgImage)
+            let context = try XCTUnwrap(CGContext(data: nil, width: pixels.width, height: pixels.height,
+                bitsPerComponent: 8, bytesPerRow: pixels.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            context.draw(pixels, in: CGRect(origin: .zero, size: size))
+            let data = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            func rgb(_ color: Color) -> (Int, Int, Int) {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                XCTAssertTrue(UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a))
+                return (Int(r * 255), Int(g * 255), Int(b * 255))
+            }
+            let ink = rgb(theme.onSecondary), fill = rgb(theme.primary), page = rgb(theme.bg)
+            var close = 0, primary = 0, photo = 0, background = 0
+            for y in 0..<pixels.height {
+                for x in 0..<pixels.width {
+                    let i = (y * pixels.width + x) * 4
+                    let (r, g, b) = (data[i], data[i + 1], data[i + 2])
+                    func matches(_ expected: (Int, Int, Int)) -> Bool {
+                        abs(Int(r) - expected.0) < 14 && abs(Int(g) - expected.1) < 14 && abs(Int(b) - expected.2) < 14
+                    }
+                    if x < 8 && matches(page) { background += 1 }
+                    if x < 60 && y < 54 && matches(ink) { close += 1 }
+                    if x > 248 && y > pixels.height - 62 && matches(fill) { primary += 1 }
+                    if y > 48 && y < pixels.height - 52 && r > 210 && g < 50 && b < 50 { photo += 1 }
+                }
+            }
+            XCTAssertGreaterThan(background, 300, "Sheet ignores theme", file: file, line: line)
+            XCTAssertGreaterThan(close, 10, "Cancel is missing", file: file, line: line)
+            XCTAssertGreaterThan(primary, 300, "Send or Done is missing", file: file, line: line)
+            let minimumPhotoPixels = full ? 14_000 : 100
+            XCTAssertGreaterThan(photo, minimumPhotoPixels, "Photo has no usable canvas", file: file, line: line)
+            if close <= 10 || primary <= 300 || photo <= minimumPhotoPixels {
+                let attachment = XCTAttachment(image: snapshot)
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+        let crop = ChatPhotoEditor(data: bytes, hd: false, initial: PhotoRecipe(), tool: .crop) { _, _ in }
+        for dark in [false, true] {
+            for contrast in [false, true] {
+                var theme = SBTheme.make(dark: dark, highContrast: contrast)
+                theme.tint = dark ? 5 : 1
+                try await check(PhotoSendPreview(files: [file, file], cancel: {}, send: { _, _ in }), theme: theme)
+                try await check(crop, theme: theme)
+            }
+        }
+        try await check(crop, theme: .make(dark: false, highContrast: false), full: true)
+    }
+
     /// Render each tool in a real host window with synthetic, account-free content.
     func testPhotoEditorViews() async throws {
         let bytes = try XCTUnwrap(artwork().pngData())
         let file = try XCTUnwrap(Outgoing.photo(bytes, hd: false))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
         func capture(_ title: String, _ view: some View) async throws {
             let host = UIHostingController(rootView: view.environment(\.scenePhase, .active))
             window.rootViewController = host
@@ -153,6 +332,12 @@ import SongbirdCore
             add(attachment)
         }
         try await capture("preview", PhotoSendPreview(files: [file], cancel: {}, send: { _, _ in }))
+        var custom = SBTheme.make(dark: true, highContrast: false)
+        custom.tint = 5
+        try await capture("preview-dark", PhotoSendPreview(files: [file, file], cancel: {}, send: { _, _ in })
+            .environment(\.sb, custom).environment(\.colorScheme, .dark))
+        try await capture("crop-contrast", ChatPhotoEditor(data: bytes, hd: true, initial: .init(), tool: .crop) { _, _ in }
+            .environment(\.sb, SBTheme.make(dark: true, highContrast: true)).environment(\.colorScheme, .dark))
         let entry = MessageEntry(
             chat: Data(repeating: 1, count: 16), author: Data(repeating: 2, count: 16), id: Data(repeating: 3, count: 16),
             mine: true, sentMs: 100, storedMs: 100, status: .sent,

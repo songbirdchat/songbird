@@ -16,7 +16,8 @@ enum GifLayout {
     }
 }
 
-/// One frame at a time, away from the UI thread. Never expand a whole animation into bitmaps.
+/// Decode one frame at a time away from the UI thread. Only retain a loop
+/// when every bitmap fits the small per-player budget. Never pre-decode.
 actor GifFrames {
     struct Frame: Sendable {
         let image: CGImage
@@ -25,34 +26,71 @@ actor GifFrames {
     }
 
     private let source: CGImageSource
-    private let maxSide: Int
+    private let options: CFDictionary
+    private let count: Int
     private var index = 0
+    private var delays: [Double] = []
+    private var loop: [Frame] = []
+    private var available = 0
 
-    init?(_ data: Data, maxSide: Int) {
+    static func dimensions(_ data: Data) -> (width: Int, height: Int)? {
         guard (13...32 * 1024 * 1024).contains(data.count),
               data.starts(with: "GIF89a".utf8) || data.starts(with: "GIF87a".utf8) else { return nil }
-        let header = Array(data.prefix(10))
-        let width = Int(header[6]) + Int(header[7]) * 256
-        let height = Int(header[8]) + Int(header[9]) * 256
-        guard (1...4096).contains(width), (1...4096).contains(height), width * height <= 8_388_608,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              (1...2000).contains(CGImageSourceGetCount(source)) else { return nil }
+        let start = data.startIndex
+        let width = Int(data[start + 6]) + Int(data[start + 7]) * 256
+        let height = Int(data[start + 8]) + Int(data[start + 9]) * 256
+        guard (1...4096).contains(width), (1...4096).contains(height),
+              width * height <= 8_388_608 else { return nil }
+        return (width, height)
+    }
+
+    init?(_ data: Data, maxSide: Int) {
+        guard !Task.isCancelled, (1...4096).contains(maxSide), let size = Self.dimensions(data),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let count = CGImageSourceGetCount(source)
+        guard !Task.isCancelled, (1...2000).contains(count) else { return nil }
         self.source = source
-        self.maxSide = maxSide
+        self.count = count
+        let side = min(maxSide, max(size.width, size.height))
+        self.options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceThumbnailMaxPixelSize: side,
+                        kCGImageSourceShouldCacheImmediately: true,
+                        kCGImageSourceShouldCache: false] as CFDictionary
+        let budget = 1 << 20
+        if (2...24).contains(count), min(side, size.width) * min(side, size.height) * 4 * count <= budget {
+            available = budget
+        }
     }
 
     func next() -> Frame? {
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                       kCGImageSourceThumbnailMaxPixelSize: maxSide,
-                                       kCGImageSourceShouldCacheImmediately: true,
-                                       kCGImageSourceShouldCache: false]
-        guard !Task.isCancelled,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else { return nil }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-        let info = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-        let delay = (info?[kCGImagePropertyGIFUnclampedDelayTime] ?? info?[kCGImagePropertyGIFDelayTime]) as? Double ?? 0.1
-        let count = CGImageSourceGetCount(source)
-        index = (index + 1) % count
-        return Frame(image: image, delay: delay < 0.02 ? 0.1 : min(delay, 10), animated: count > 1)
+        guard !Task.isCancelled else { return nil }
+        if loop.count == count {
+            defer { index = (index + 1) % count }
+            return loop[index]
+        }
+        return autoreleasepool {
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options),
+                  !Task.isCancelled else { return nil }
+            if delays.count == index {
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+                let info = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+                let delay = (info?[kCGImagePropertyGIFUnclampedDelayTime] ?? info?[kCGImagePropertyGIFDelayTime]) as? Double ?? 0.1
+                delays.append(delay.isFinite && delay >= 0.02 ? min(delay, 10) : 0.1)
+            }
+            let frame = Frame(image: image, delay: delays[index], animated: count > 1)
+            if available > 0 {
+                let bytes = image.bytesPerRow * image.height
+                if bytes <= available / (count - index) {
+                    available -= bytes
+                    loop.append(frame)
+                } else {
+                    available = 0
+                    loop.removeAll()
+                }
+            }
+            index = (index + 1) % count
+            return frame
+        }
     }
 }

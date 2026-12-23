@@ -59,6 +59,25 @@ extension LocalInteractionTests {
         XCTAssertLessThan(newest.frame.maxY, composer.frame.minY)
     }
 
+    /// Full initial window. Seed a separate synthetic chat ending in
+    /// "Morning light · 80", wrapping every fourth line. Do not touch the
+    /// message list before tapping Message. Even a small drag masks this bug.
+    @MainActor func testKeyboardLongFirstFocus() throws {
+        let app = openKeyboardChat()
+        let composer = app.textViews["Message"].firstMatch
+        let latest = app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS 'Morning light · 80'")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        let top = composer.frame.minY
+        let gap = top - latest.frame.maxY
+        XCTAssertGreaterThan(gap, 0)
+        openKeyboard(app)
+        XCTAssertLessThan(composer.frame.minY, top)
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertEqual(composer.frame.minY - latest.frame.maxY, gap, accuracy: 4)
+        XCTAssertFalse(app.buttons["Jump to latest"].exists)
+    }
+
     @MainActor func testKeyboardNearBottom() throws {
         let app = openKeyboardChat()
         let composer = app.textViews["Message"].firstMatch
@@ -73,6 +92,32 @@ extension LocalInteractionTests {
         XCTAssertLessThan(drift, 32)
         openKeyboard(app)
         XCTAssertLessThan(newest.frame.maxY, composer.frame.minY)
+    }
+
+    /// Reproduce the gap between the near-end and oldest-message journeys.
+    /// The text above Message should travel with it, even when the last bubble
+    /// is offscreen. Following the newest message would also fail this check.
+    @MainActor func testKeyboardMidHistory() throws {
+        let app = openKeyboardChat()
+        let composer = app.textViews["Message"].firstMatch
+        let jump = app.buttons["Jump to latest"].firstMatch
+        let drag = app.coordinate(withNormalizedOffset: .init(dx: 0.62, dy: 0.38))
+        drag.press(forDuration: 0.05, thenDragTo: drag.withOffset(.init(dx: 0, dy: 152)),
+                   withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(jump.waitForExistence(timeout: 4))
+        let top = composer.frame.minY
+        let labels = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Morning light · '"))
+        let candidates = labels.allElementsBoundByIndex.filter {
+            (24...140).contains(top - $0.frame.maxY) && $0.isHittable
+        }
+        let label = try XCTUnwrap(candidates.max { $0.frame.maxY < $1.frame.maxY }?.label)
+        let anchor = app.staticTexts[label].firstMatch
+        let gap = top - anchor.frame.maxY
+        openKeyboard(app)
+        XCTAssertTrue(jump.isHittable)
+        XCTAssertTrue(anchor.isHittable)
+        XCTAssertGreaterThan(top - composer.frame.minY, 140)
+        XCTAssertEqual(composer.frame.minY - anchor.frame.maxY, gap, accuracy: 4)
     }
 
     @MainActor func testKeyboardReadingHistory() throws {

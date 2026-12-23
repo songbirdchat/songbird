@@ -3,7 +3,11 @@ package chat.songbird.app.chat
 import java.io.ByteArrayOutputStream
 
 internal const val GIF_EDIT_LIMIT = 16 * 1024 * 1024
-internal data class GifTiming(val width: Int, val height: Int, val delays: List<Int>, val repeat: Int?)
+internal data class GifTiming(val width: Int, val height: Int, val delays: List<Int>, val repeat: Int?) {
+    fun validRange(selection: IntRange?) = selection?.takeIf {
+        it.first >= 0 && it.first < it.last && it.last < delays.size
+    } ?: delays.indices
+}
 
 /** Only index blocks and time. The platform handles compression, palettes and disposal. */
 internal fun gifTiming(data: ByteArray): GifTiming? {
@@ -87,8 +91,24 @@ internal class GifWriter(private val w: Int, private val h: Int, repeat: Int?) {
         }
     }
 
+    // One workspace per export. Reinitialize every frame, including fully
+    // transparent ones, without allocating a new histogram or dictionary.
+    private val count = IntArray(32768)
+    private val red = IntArray(32768)
+    private val green = IntArray(32768)
+    private val blue = IntArray(32768)
+    private val palette = ByteArray(768)
+    private val lookup = ByteArray(32768)
+    private val keys = IntArray(32768)
+    private val indices = ByteArray(w * h)
+    private val table = IntArray(8192)
+    private val block = ByteArray(255)
+    private var frameCount = 0
+
     fun add(pixels: IntArray, delay: Int) {
         require(pixels.size == w * h && delay in 0..65535)
+        require(frameCount < 180 && (frameCount + 1) * w * h <= 48_000_000)
+        frameCount++
         out.write(byteArrayOf(0x21, 0xf9.toByte(), 4, 9))
         word(delay)
         word(0)
@@ -113,10 +133,11 @@ internal class GifWriter(private val w: Int, private val h: Int, repeat: Int?) {
     // including the solid colours of text and ink. Memory is independent of animation length.
     private fun index(pixels: IntArray): ByteArray {
         fun bin(c: Int) = (c ushr 9 and 0x7c00) or (c ushr 6 and 0x3e0) or (c ushr 3 and 31)
-        val count = IntArray(32768)
-        val red = IntArray(32768)
-        val green = IntArray(32768)
-        val blue = IntArray(32768)
+        count.fill(0)
+        red.fill(0)
+        green.fill(0)
+        blue.fill(0)
+        palette.fill(0)
         for (c in pixels) if (c < 0) {
             val k = bin(c)
             count[k]++
@@ -124,9 +145,6 @@ internal class GifWriter(private val w: Int, private val h: Int, repeat: Int?) {
             green[k] += c ushr 8 and 255
             blue[k] += c and 255
         }
-        val palette = ByteArray(768)
-        val lookup = ByteArray(32768)
-        val keys = IntArray(32768)
         var size = 0
         for (i in count.indices) if (count[i] > 0) keys[size++] = i
         var next = 1
@@ -153,7 +171,7 @@ internal class GifWriter(private val w: Int, private val h: Int, repeat: Int?) {
             }
             var widest = 0
             var axis = 0
-            for (shift in intArrayOf(0, 5, 10)) {
+            for (shift in 0..10 step 5) {
                 var min = 31
                 var max = 0
                 for (i in lo until hi) {
@@ -181,12 +199,12 @@ internal class GifWriter(private val w: Int, private val h: Int, repeat: Int?) {
         }
         split(0, size, 255)
         out.write(palette)
-        return ByteArray(pixels.size) { i -> if (pixels[i] >= 0) 0 else lookup[bin(pixels[i])] }
+        for (i in pixels.indices) indices[i] = if (pixels[i] >= 0) 0 else lookup[bin(pixels[i])]
+        return indices
     }
 
     // GIF LZW, little-endian codes in 255-byte sub-blocks. Clear at dictionary capacity.
     private fun compress(indices: ByteArray) {
-        val block = ByteArray(255)
         var used = 0
         var pending = 0
         var bits = 0
@@ -206,7 +224,7 @@ internal class GifWriter(private val w: Int, private val h: Int, repeat: Int?) {
                 bits -= 8
             }
         }
-        val table = IntArray(8192)
+        table.fill(0)
         var next = 258
         emit(256)
         var prefix = indices[0].toInt() and 255

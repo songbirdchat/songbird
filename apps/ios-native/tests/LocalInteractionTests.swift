@@ -196,3 +196,50 @@ extension LocalInteractionTests {
         XCTAssertTrue(action.isEnabled)
     }
 }
+
+// Run only with the disposable Morning light chat and a simulator library
+// containing synthetic media. No Send taps in these journeys.
+extension LocalInteractionTests {
+    @MainActor func testViewOnceVideoWaitsForSend() {
+        checkViewOnceReview(video: true)
+    }
+
+    @MainActor func testViewOncePhotoCanCloseEditorAndReview() {
+        checkViewOnceReview(video: false)
+    }
+
+    @MainActor private func checkViewOnceReview(video: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Morning light'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.tap()
+        func tap(_ name: String) {
+            let item = app.buttons[name].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 6), name)
+            item.tap()
+        }
+        tap("Attach")
+        tap("View once")
+        let asset = app.images.matching(NSPredicate(format: "label BEGINSWITH %@", video ? "Video," : "Photo,")).firstMatch
+        XCTAssertTrue(asset.waitForExistence(timeout: 8))
+        asset.tap()
+        let send = app.buttons["photo-review-send"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 15))
+        XCTAssertTrue(send.isHittable)
+        XCTAssertFalse(app.textFields["Add a caption"].exists)
+        if !video {
+            tap("Crop")
+            tap("photo-editor-cancel")
+        }
+        let cancel = app.buttons["photo-review-cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        // Test a tap at the visible center, including after Photos and Crop
+        // have both presented. XCTest may otherwise try to scroll to the X.
+        let center = CGVector(dx: cancel.frame.midX, dy: cancel.frame.midY)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(center).tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Attach"].firstMatch.waitForExistence(timeout: 5))
+    }
+}
