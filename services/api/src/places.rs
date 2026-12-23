@@ -106,21 +106,24 @@ pub fn parse(query: &str) -> Option<Query> {
     let (mut q, mut lat, mut lon, mut lang) = (None, None, None, None);
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let v = decode(v)?;
         match k {
-            "q" => q = Some(v),
-            "lat" => lat = Some(v.parse::<f64>().ok()?),
-            "lon" => lon = Some(v.parse::<f64>().ok()?),
-            "lang" => lang = LANGUAGES.iter().copied().find(|l| *l == v),
+            "q" if v.len() <= MAX_QUERY * 3 && q.is_none() => q = Some(decode(v)?),
+            "q" => return None,
+            "lat" => lat = Some(decode(v)?.parse::<f64>().ok()?),
+            "lon" => lon = Some(decode(v)?.parse::<f64>().ok()?),
+            "lang" => {
+                let v = decode(v)?;
+                lang = LANGUAGES.iter().copied().find(|l| *l == v);
+            }
             _ => {}
         }
     }
     let q = q?;
-    if q.chars().any(char::is_control) {
+    if q.len() > MAX_QUERY || q.chars().any(char::is_control) {
         return None;
     }
     let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
-    if q.is_empty() || q.len() > MAX_QUERY {
+    if q.is_empty() {
         return None;
     }
     let near = match (lat, lon) {
@@ -135,7 +138,6 @@ pub fn parse(query: &str) -> Option<Query> {
 
 #[derive(Deserialize)]
 struct Answer {
-    #[serde(default)]
     features: Vec<Feature>,
 }
 
@@ -170,42 +172,60 @@ fn clip(s: &str, max: usize) -> String {
 /// Photon's `GeoJSON` reduced to [`Place`]s.
 #[must_use]
 pub fn places(body: &[u8]) -> Vec<Place> {
-    let Ok(a) = serde_json::from_slice::<Answer>(body) else {
-        return Vec::new();
-    };
-    a.features
-        .into_iter()
-        .filter_map(|f| {
-            let (&lon, &lat) = (
-                f.geometry.coordinates.first()?,
-                f.geometry.coordinates.get(1)?,
-            );
-            if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-                return None;
+    checked_places(body).unwrap_or_default()
+}
+
+// Distinguish an unavailable geocoder from a successful search with no hits.
+fn checked_places(body: &[u8]) -> Result<Vec<Place>, ()> {
+    let a: Answer = serde_json::from_slice(body).map_err(|_| ())?;
+    let mut found = Vec::with_capacity(a.features.len().min(MAX_PLACES));
+    for f in a.features {
+        let [lon, lat, ..] = f.geometry.coordinates.as_slice() else {
+            continue;
+        };
+        if !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon) {
+            continue;
+        }
+        let p = f.properties;
+        let clean = |s: Option<String>| s.filter(|value| !value.trim().is_empty());
+        let street = clean(p.street).map(|mut street| {
+            if let Some(number) = clean(p.housenumber) {
+                street.push(' ');
+                street.push_str(&number);
             }
-            let p = f.properties;
-            let street = match (&p.street, &p.housenumber) {
-                (Some(s), Some(n)) => Some(format!("{s} {n}")),
-                (Some(s), None) => Some(s.clone()),
-                _ => None,
-            };
-            let name = p.name.clone().or_else(|| street.clone())?;
-            let town = p.city.clone().or(p.district.clone()).or(p.state.clone());
-            let detail: Vec<String> = [street.filter(|s| *s != name), town, p.country]
-                .into_iter()
-                .flatten()
-                .filter(|s| !s.is_empty() && *s != name)
-                .collect();
-            Some(Place {
-                name: clip(&name, 256),
-                detail: clip(&detail.join(", "), 512),
-                kind: clip(&p.osm_value.unwrap_or_default(), 64),
-                lat,
-                lon,
-            })
-        })
-        .take(MAX_PLACES)
-        .collect()
+            street
+        });
+        let Some(name) = clean(p.name).or_else(|| street.clone()) else {
+            continue;
+        };
+        let town = clean(p.city)
+            .or_else(|| clean(p.district))
+            .or_else(|| clean(p.state));
+        let mut detail = String::new();
+        for part in [street, town, clean(p.country)].into_iter().flatten() {
+            if part != name && part != detail {
+                if !detail.is_empty() {
+                    detail.push_str(", ");
+                }
+                detail.push_str(&part);
+            }
+        }
+        let place = Place {
+            name: clip(&name, 256),
+            detail: clip(&detail, 512),
+            kind: clip(&p.osm_value.unwrap_or_default(), 64),
+            lat: *lat,
+            lon: *lon,
+        };
+        // At most ten visible rows. Keep the upstream order and distinct branches.
+        if !found.contains(&place) {
+            found.push(place);
+            if found.len() == MAX_PLACES {
+                break;
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl Places {
@@ -276,7 +296,7 @@ impl Places {
                 .await
                 .map_err(|_| ())?
                 .to_bytes();
-            Ok(places(&body))
+            checked_places(&body)
         };
         tokio::time::timeout(Duration::from_secs(self.settings.timeout_secs), fut)
             .await
@@ -350,6 +370,7 @@ mod tests {
             "q=a&lat=91&lon=0",
             "q=a&lat=1",
             "q=%ZZ",
+            "q=one&q=two",
             "q=a%0Ab",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
@@ -362,6 +383,36 @@ mod tests {
                 lang: None,
             }));
         assert_eq!(path, "/api?limit=10&q=a%26b%20c&lat=1.0&lon=2.0");
+    }
+
+    #[test]
+    fn search_limit_is_applied_to_the_decoded_query_before_whitespace_collapse() {
+        assert!(parse(&format!("q={}", "%C8%98".repeat(64))).is_some());
+        assert!(parse(&format!("q={}", "%C8%98".repeat(65))).is_none());
+        assert!(parse(&format!("q=x{}", "+".repeat(MAX_QUERY))).is_none());
+    }
+
+    #[test]
+    fn an_upstream_failure_is_distinct_from_no_matches() {
+        for malformed in [b"not json".as_slice(), br"{}", br#"{"features":null}"#] {
+            assert!(checked_places(malformed).is_err());
+        }
+        assert!(checked_places(br#"{"features":[]}"#).is_ok_and(|places| places.is_empty()));
+    }
+
+    #[test]
+    fn blank_labels_fall_back_to_the_address_and_duplicate_hits_keep_their_rank() {
+        let body = br#"{"features":[
+            {"geometry":{"coordinates":[1,2]},"properties":{"name":"   ","street":"Lane","housenumber":"9"}},
+            {"geometry":{"coordinates":[1,2]},"properties":{"name":"Lane 9"}},
+            {"geometry":{"coordinates":[2,1]},"properties":{"name":"Lane 9"}},
+            {"geometry":{"coordinates":[1,1]},"properties":{"name":" "}}
+        ]}"#;
+        let found = places(body);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].name, "Lane 9");
+        assert!((found[0].lon - 1.0).abs() < 1e-9);
+        assert!((found[1].lon - 2.0).abs() < 1e-9);
     }
 
     #[test]

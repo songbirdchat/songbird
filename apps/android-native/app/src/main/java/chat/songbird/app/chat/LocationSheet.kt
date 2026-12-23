@@ -57,6 +57,7 @@ import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -98,11 +99,13 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
     var dragging by remember { mutableStateOf(false) }
 
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<FoundPlace>?>(null) }
-    var searching by remember { mutableStateOf(false) }
-    var searchFailed by remember { mutableStateOf(false) }
-    var nearby by remember { mutableStateOf<List<FoundPlace>?>(null) }
-    var nearbyFailed by remember { mutableStateOf(false) }
+    val request = remember(query, zoom >= 8.0, moved, browsing, fix != null) {
+        PlaceQuery.of(query, zoom, moved, browsing, fix != null)
+    }
+    var results by remember(request) { mutableStateOf<List<FoundPlace>?>(null) }
+    var searchFailed by remember(request) { mutableStateOf(false) }
+    var nearby by remember(center) { mutableStateOf<List<FoundPlace>?>(null) }
+    var nearbyFailed by remember(center) { mutableStateOf(false) }
     var described by remember { mutableStateOf<Pair<GeoPoint, String>?>(null) }
 
     var choosingLive by remember { mutableStateOf(false) }
@@ -165,27 +168,18 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
         }
     }
 
-    // Search (at least 2 characters, ~350 ms after the last one typed), near the fix if known.
-    LaunchedEffect(query) {
-        val q = query.trim()
-        if (q.length < 2) {
-            results = null
-            searching = false
-            return@LaunchedEffect
-        }
-        results = null
+    // A selected map centre takes precedence over GPS, including when a fix arrives late.
+    LaunchedEffect(request) {
+        if (!request.active || !request.valid) return@LaunchedEffect
         delay(350)
-        searching = true
-        searchFailed = false
-        val core = AppModel.core
-        val near = here ?: if (moved && zoom >= 8) center else null
+        val near = if (request.near) center else null
         val lang = Locale.getDefault().language.take(2).ifEmpty { "en" }
         val found = runCatching {
-            core?.searchPlaces(q, near != null, near?.lat ?: 0.0, near?.lon ?: 0.0, lang)
+            AppModel.core?.searchPlaces(request.text, near != null, near?.lat ?: 0.0, near?.lon ?: 0.0, lang)
         }.getOrNull()
+        ensureActive()
         searchFailed = found == null
         results = found.orEmpty()
-        searching = false
     }
     // The places near the map's centre, from the tiles, once the map settles at street scale.
     val known = moved || here != null && !browsing
@@ -197,6 +191,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
         nearbyFailed = false
         val at = center
         val found = runCatching { AppModel.core?.nearbyPlaces(at.lat, at.lon) }.getOrNull()
+        ensureActive()
         nearbyFailed = found == null
         nearby = found.orEmpty()
     }
@@ -207,6 +202,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
         delay(350)
         val at = center
         val name = runCatching { AppModel.core?.describePlace(at.lat, at.lon) }.getOrNull() ?: ""
+        ensureActive()
         described = at to name
     }
 
@@ -254,16 +250,19 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
         ComposerTopBar("Location", onBack = onBack, insets = WindowInsets(0))
         SBSearchField(query, { query = it }, "Search places", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         val list = results
-        if (query.trim().length >= 2) {
+        if (request.active) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 when {
-                    list == null || searching && list.isEmpty() -> item { Waiting() }
+                    !request.valid -> item {
+                        EmptyState(Icon.Search, "Check your search", "Try a shorter name or address on one line.")
+                    }
+                    list == null -> item { Waiting() }
                     searchFailed -> item {
                         EmptyState(Icon.WifiOff, "Search isn't available", "Check your connection, or move the map to the place and send it.")
                     }
                     list.isEmpty() -> item { EmptyState(Icon.Search, "Nothing found", "Try another name or an address.") }
                     else -> {
-                        items(list, key = { "${it.lat},${it.lon},${it.name}" }) { p ->
+                        items(list) { p ->
                             PlaceRow(p, here?.let { WebMercator.distance(it, GeoPoint(p.lat, p.lon)) }) { sendPlace(p) }
                         }
                         item { Credit("Search by Photon, from OpenStreetMap data") }
@@ -402,7 +401,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
                             places == null -> item { Waiting() }
                             nearbyFailed -> item { Note("Places nearby couldn't be loaded. Move the map to try again.") }
                             places.isEmpty() -> item { Note("The map names no places near here.") }
-                            else -> items(places, key = { "${it.lat},${it.lon},${it.name}" }) { p ->
+                            else -> items(places) { p ->
                                 PlaceRow(p, p.distanceM.toDouble()) { sendPlace(p) }
                             }
                         }

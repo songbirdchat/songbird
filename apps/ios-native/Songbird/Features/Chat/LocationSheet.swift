@@ -54,19 +54,19 @@ struct LocationPicker: View {
     @State private var denied = false
     @State private var locating = true
     @State private var query = ""
-    @State private var results: [FoundPlace] = []
-    @State private var search = Search.idle
+    @State private var response: (query: PlaceQuery, places: [FoundPlace]?)?
     @State private var nearby: [FoundPlace] = []
     @State private var nearbyLoaded = false
+    @State private var nearbyFailed = false
     @State private var descriptionAt: GeoPoint?
     @State private var descriptionText = ""
     private var pinnedName: String { descriptionAt == center ? descriptionText : "" }
     @State private var askingLive = false
     @Environment(\.sb) private var sb
 
-    enum Search { case idle, searching, shown, failed }
-
-    private var trimmed: String { query.trimmingCharacters(in: .whitespaces) }
+    private var request: PlaceQuery {
+        PlaceQuery(query, zoom: zoom, moved: selectedPoint, browsing: browsing, hasFix: fix != nil)
+    }
     private var model: AppModel { AppModel.shared }
 
     /// Only a deliberate map move offers a pin separate from the current location.
@@ -79,7 +79,7 @@ struct LocationPicker: View {
     var body: some View {
         VStack(spacing: 0) {
             searchField
-            if trimmed.count >= 2 {
+            if request.active {
                 searchResults
             } else {
                 ScrollView {
@@ -95,7 +95,7 @@ struct LocationPicker: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await locate() }
         .task(id: Key(center, zoom)) { await settle() }
-        .task(id: trimmed) { await find() }
+        .task(id: request) { await find(request) }
         .onChange(of: phase) { _, next in
             if next == .active && !locating && denied { Task { await locate() } }
         }
@@ -117,9 +117,6 @@ struct LocationPicker: View {
                 .sbFont(.body)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
-                .onChange(of: query) { _, new in
-                    if new.utf8.count > 128 { query = String(new.prefix(100)) }
-                }
             if !query.isEmpty {
                 IconButton(.close, "Clear search", size: 16) { query = "" }
             }
@@ -133,14 +130,11 @@ struct LocationPicker: View {
     }
 
     @ViewBuilder private var searchResults: some View {
-        switch search {
-        case .idle, .searching:
+        if !request.valid {
+            EmptyState(icon: .search, title: "Check your search", message: "Try a shorter name or address on one line.")
+        } else if response?.query != request {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed:
-            EmptyState(icon: .wifiOff, title: "Search isn't available", message: "Check your connection, or move the map to the place and send it.")
-        case .shown where results.isEmpty:
-            EmptyState(icon: .search, title: "Nothing found", message: "Try another name or an address.")
-        case .shown:
+        } else if let results = response?.places, !results.isEmpty {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(results.enumerated()), id: \.offset) { _, place in
@@ -153,6 +147,10 @@ struct LocationPicker: View {
                     .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.immediately)
+        } else if response?.places == nil {
+            EmptyState(icon: .wifiOff, title: "Search isn't available", message: "Check your connection, or move the map to the place and send it.")
+        } else {
+            EmptyState(icon: .search, title: "Nothing found", message: "Try another name or an address.")
         }
     }
 
@@ -231,7 +229,7 @@ struct LocationPicker: View {
             if !nearbyLoaded {
                 ProgressView().padding(.vertical, 20)
             } else if nearby.isEmpty {
-                Text("The map names no places near here.")
+                Text(nearbyFailed ? "Places nearby couldn't be loaded. Move the map to try again." : "The map names no places near here.")
                     .sbFont(.small)
                     .foregroundStyle(sb.mutedFg)
                     .padding(.vertical, 16)
@@ -308,37 +306,38 @@ struct LocationPicker: View {
         nearbyLoaded = false
         guard selectedPoint || !browsing && fix != nil else { return }
         try? await Task.sleep(for: .milliseconds(350))
-        guard !Task.isCancelled, let core = model.core, zoom >= 10 else { return }
+        guard !Task.isCancelled, zoom >= 10 else { return }
+        guard let core = model.core else {
+            nearby = []
+            nearbyFailed = true
+            nearbyLoaded = true
+            return
+        }
         let at = center
         let name = (try? await core.describePlace(lat: at.lat, lon: at.lon)) ?? ""
         guard !Task.isCancelled else { return }
         descriptionAt = at
         descriptionText = name
         guard zoom >= 12 else { return }
-        let found = (try? await core.nearbyPlaces(lat: at.lat, lon: at.lon)) ?? []
+        let found = try? await core.nearbyPlaces(lat: at.lat, lon: at.lon)
         guard !Task.isCancelled else { return }
-        nearby = found
+        nearbyFailed = found == nil
+        nearby = found ?? []
         nearbyLoaded = true
     }
 
     /// A typed search, 350 ms after the typing stops, near the map's centre when it shows a
     /// town or closer.
-    private func find() async {
-        let q = trimmed
-        guard q.count >= 2, let core = model.core else { search = .idle; results = []; return }
-        search = .searching
+    private func find(_ input: PlaceQuery) async {
+        guard !Task.isCancelled, request == input else { return }
+        response = nil
+        guard input.active, input.valid else { return }
         try? await Task.sleep(for: .milliseconds(350))
-        guard !Task.isCancelled else { return }
-        let near = zoom >= 8 && (selectedPoint || !browsing && fix != nil)
-        do {
-            let found = try await core.searchPlaces(query: q, near: near, nearLat: center.lat, nearLon: center.lon, lang: placeLanguage)
-            guard !Task.isCancelled else { return }
-            results = found
-            search = .shown
-        } catch {
-            guard !Task.isCancelled else { return }
-            search = .failed
-        }
+        guard !Task.isCancelled, request == input else { return }
+        let found = try? await model.core?.searchPlaces(query: input.text, near: input.near,
+                                                        nearLat: center.lat, nearLon: center.lon, lang: placeLanguage)
+        guard !Task.isCancelled, request == input else { return }
+        response = (input, found)
     }
 
     private func coordinates(_ p: GeoPoint) -> String { String(format: "%.5f, %.5f", p.lat, p.lon) }
