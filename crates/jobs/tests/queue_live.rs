@@ -425,3 +425,52 @@ async fn a_saturated_worker_leaves_ready_jobs_for_a_second_replica() {
     assert_eq!(b.stats().done.load(Ordering::Relaxed), 15);
     assert_eq!(a.depth(Stream::Deletion).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn a_stopped_consumer_cannot_take_the_next_job() {
+    let Some(url) = url() else { return };
+    let _g = SERIAL.lock().await;
+    wipe(&url).await;
+    let q = Arc::new(queue(&url, "retiring", |_| {}).await);
+    let mut observer = redis::Client::open(url)
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let (tx, stop) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(consume(
+        Arc::clone(&q),
+        Stream::Push,
+        ConsumeConfig::default(),
+        |_| async { Outcome::Done },
+        stop,
+    ));
+    // A consumer is registered on its first XREADGROUP, even on an empty
+    // stream. Synchronize on the server rather than guessing a start delay.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let consumers: Vec<redis::Value> = redis::cmd("XINFO")
+                .arg("CONSUMERS")
+                .arg(Stream::Push.key())
+                .arg(songbird_jobs::queue::GROUP)
+                .query_async(&mut observer)
+                .await
+                .unwrap();
+            if !consumers.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    q.enqueue(&[push(7)]).await.unwrap();
+    let next = q.read(Stream::Push, 1).await.unwrap();
+    assert_eq!(next.len(), 1, "stopped worker stranded a pending job");
+    q.finish(&next[0], Outcome::Done).await.unwrap();
+}

@@ -113,11 +113,13 @@ pub async fn consume<H, F>(
         }
         // A reclaimed batch is ready now. Do not wait on a blocking read.
         if batch.is_empty() {
-            let read = tokio::select! {
-                r = queue.read(stream, count) => r,
-                _ = stop.changed() => break,
-            };
-            match read {
+            if *stop.borrow() || stop.has_changed().is_err() {
+                break;
+            }
+            // Dropping the future does not cancel XREADGROUP on the server.
+            // Let the bounded read finish and drain any deliveries it claims,
+            // or a stopped worker can strand the next ring until reclaim.
+            match queue.read(stream, count).await {
                 Ok(d) => batch = d,
                 Err(e) => {
                     tracing::warn!(stream = stream.name(), error = %e, "reading jobs failed");
