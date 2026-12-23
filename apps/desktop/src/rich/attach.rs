@@ -124,11 +124,32 @@ struct Stage {
     sending: bool,
 }
 
+/// Keep the file picker, switch and send path on the same eligibility rule.
+/// The session does not allow animated GIFs as view-once messages.
+fn eligible_once(picked: &[Picked]) -> bool {
+    matches!(picked, [p] if p.refused.is_none() && (p.is_video() || still(p)))
+}
+
+fn still(p: &Picked) -> bool {
+    p.is_picture() && p.mime != "image/gif"
+}
+
 fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, cx: &mut App) {
     let documents = kind == Kind::Documents;
     let most = if documents { MAX_DOCUMENTS } else { MAX_ALBUM };
     let left_out = paths.len().saturating_sub(most);
     let picked: Vec<Picked> = paths.into_iter().take(most).map(Picked::of).collect();
+    if kind == Kind::Once && !eligible_once(&picked) {
+        let detail = picked.first().and_then(|p| p.refused.as_ref()).map_or_else(
+            || {
+                "Choose one photo or video. GIFs and documents can't be sent with View once."
+                    .to_owned()
+            },
+            files::Refused::words,
+        );
+        overlay::tell("Can't send with View once", &detail, window, cx);
+        return;
+    }
     let hd = model(cx).read(cx).settings.hd_uploads;
     let title = model(cx)
         .read(cx)
@@ -186,7 +207,9 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
         format!("Send to {title}")
     };
     overlay::sheet_wide(heading, view.into(), 480., window, cx);
-    focus.update(cx, |state, cx| state.focus(window, cx));
+    if kind != Kind::Once {
+        focus.update(cx, |state, cx| state.focus(window, cx));
+    }
 }
 
 /// A picture on disk as a preview 96 pixels a side.
@@ -210,25 +233,23 @@ impl Stage {
     }
 
     fn pictures(&self) -> bool {
-        !self.documents && self.sendable().any(Picked::is_picture)
+        !self.documents && self.sendable().any(still)
     }
 
     /// One photo or video, the only thing that can be sent to be seen once.
     fn can_be_once(&self) -> bool {
-        !self.documents
-            && self.picked.len() == 1
-            && self.sendable().all(|p| p.is_picture() || p.is_video())
+        !self.documents && eligible_once(&self.picked)
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen: Vec<Picked> = self.sendable().cloned().collect();
-        if chosen.is_empty() || self.sending {
+        if chosen.is_empty() || self.sending || (self.once && !self.can_be_once()) {
             return;
         }
         self.sending = true;
         cx.notify();
         let (chat, hd, documents) = (self.chat, self.hd, self.documents);
-        let once = self.once && self.can_be_once();
+        let once = self.once;
         let caption = self.caption.read(cx).value().trim().to_owned();
         overlay::close_sheet(window, cx);
         cx.spawn(async move |_, cx| {
@@ -237,8 +258,9 @@ impl Stage {
                 .spawn(async move {
                     chosen
                         .iter()
-                        .filter_map(|p| files::outgoing(p, hd, documents))
-                        .collect()
+                        .map(|p| files::outgoing(p, hd, documents))
+                        .collect::<Option<Vec<_>>>()
+                        .unwrap_or_default()
                 })
                 .await;
             cx.update(|cx| {
@@ -319,6 +341,8 @@ impl Render for Stage {
                 None => {
                     let as_what = if self.documents {
                         "Document".to_owned()
+                    } else if p.mime == "image/gif" {
+                        "GIF".to_owned()
                     } else if p.is_picture() {
                         if self.hd {
                             "Photo, HD".to_owned()
@@ -366,7 +390,7 @@ impl Render for Stage {
                 .into_any_element()
         });
         let ready = self.sendable().count();
-        let send_label = match (ready, self.once && self.can_be_once()) {
+        let send_label = match (ready, self.once) {
             (_, true) => "Send to view once".to_owned(),
             (0, _) => "Nothing to send".to_owned(),
             (1, _) => "Send".to_owned(),
@@ -390,8 +414,13 @@ impl Render for Stage {
                 row("stage-once", "View once")
                     .subtitle("They can open it one time. It isn't kept on this computer.")
                     .switch(self.once)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.once = !this.once;
+                        if this.once {
+                            overlay::focus_sheet(window, cx);
+                        } else {
+                            this.caption.update(cx, |state, cx| state.focus(window, cx));
+                        }
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -446,9 +475,41 @@ impl Render for Stage {
                     .child(
                         button("stage-send", send_label)
                             .primary()
-                            .disabled(ready == 0 || self.sending)
+                            .disabled(
+                                ready == 0 || self.sending || (self.once && !self.can_be_once()),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picked(name: &str) -> Picked {
+        Picked {
+            path: name.into(),
+            name: name.into(),
+            size: 12,
+            mime: files::mime_of(name),
+            refused: None,
+        }
+    }
+
+    #[test]
+    fn view_once_requires_exactly_one_available_non_gif_visual() {
+        for name in ["photo.jpg", "still.PNG", "video.mov", "clip.mp4"] {
+            assert!(eligible_once(&[picked(name)]));
+        }
+        for name in ["animated.GIF", "notes.txt", "file.pdf", "song.mp3"] {
+            assert!(!eligible_once(&[picked(name)]));
+        }
+        let mut missing = picked("photo.jpg");
+        missing.refused = Some(files::Refused::Unreadable);
+        assert!(!eligible_once(&[missing]));
+        assert!(!eligible_once(&[]));
+        assert!(!eligible_once(&[picked("photo.png"), picked("other.jpg")]));
     }
 }

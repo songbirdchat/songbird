@@ -598,11 +598,9 @@ pub fn outgoing(picked: &Picked, hd: bool, as_document: bool) -> Option<Outgoing
     if bytes.is_empty() || bytes.len() > MAX_FILE {
         return None;
     }
-    if picked.is_picture()
-        && !as_document
-        && let Some(photo) = photo(&bytes, &picked.name, hd)
-    {
-        return Some(photo);
+    if picked.is_picture() && !as_document {
+        // Never send the original bytes as a fallback for a failed photo conversion.
+        return photo(&bytes, &picked.name, hd);
     }
     if picked.is_video() && !as_document {
         let (width, height, duration_ms) = video_facts(&bytes).unwrap_or((0, 0, 0));
@@ -840,6 +838,19 @@ mod tests {
         assert_eq!(size_label(640), "640 B");
         assert_eq!(size_label(12 * 1024), "12 KB");
         assert_eq!(size_label(1_258_291), "1.2 MB");
+    }
+
+    #[test]
+    fn failed_photo_conversion_does_not_send_raw_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.jpg");
+        std::fs::write(&path, b"not a photo").unwrap();
+        let file = Picked::of(path);
+        assert!(outgoing(&file, false, false).is_none());
+        assert!(outgoing(&file, true, false).is_none());
+        let explicit = outgoing(&file, false, true).unwrap();
+        assert_eq!(explicit.mime, "application/octet-stream");
+        assert_eq!(explicit.bytes, b"not a photo");
     }
 
     #[test]

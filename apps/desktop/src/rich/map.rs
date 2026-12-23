@@ -628,9 +628,27 @@ fn key_moves(key: &str, center: &mut Geo, zoom: &mut f64) -> bool {
     true
 }
 
+/// A preview is not a chosen pin. Zooming takes control of the camera
+/// without selecting the default centre as a destination.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum MapIntent {
+    Preview,
+    Browsing,
+    Pinned,
+}
+
+impl MapIntent {
+    fn zoom(&mut self) {
+        if *self == Self::Preview {
+            *self = Self::Browsing;
+        }
+    }
+}
+
 /// A map a person moves: drag it, turn the wheel, or with the keyboard on it use the arrows
 /// and plus and minus.
 pub(super) struct Moving {
+    pub(super) intent: MapIntent,
     pub(super) center: Geo,
     pub(super) zoom: f64,
     /// Where a drag began, and the centre then.
@@ -643,13 +661,17 @@ impl Moving {
         Self {
             center,
             zoom,
+            intent: MapIntent::Preview,
             drag: None,
             focus: cx.focus_handle(),
         }
     }
 
     fn zoom_by(&mut self, by: f64) {
-        self.zoom = (self.zoom + by).clamp(MIN_ZOOM, MAX_ZOOM);
+        if by != 0. {
+            self.intent.zoom();
+            self.zoom = (self.zoom + by).clamp(MIN_ZOOM, MAX_ZOOM);
+        }
     }
 }
 
@@ -689,6 +711,11 @@ pub(super) fn moving_map<V: 'static>(
             let m = get(this);
             let (mut center, mut zoom) = (m.center, m.zoom);
             if key_moves(event.keystroke.key.as_str(), &mut center, &mut zoom) {
+                if m.center == center {
+                    m.intent.zoom();
+                } else {
+                    m.intent = MapIntent::Pinned;
+                }
                 m.center = center;
                 m.zoom = zoom;
                 cx.stop_propagation();
@@ -712,7 +739,11 @@ pub(super) fn moving_map<V: 'static>(
             }
             if let Some((from, center)) = m.drag {
                 let by = event.position - from;
-                m.center = moved(center, f64::from(by.x), f64::from(by.y), m.zoom);
+                let next = moved(center, f64::from(by.x), f64::from(by.y), m.zoom);
+                if next != m.center && by != point(px(0.), px(0.)) {
+                    m.intent = MapIntent::Pinned;
+                }
+                m.center = next;
                 cx.notify();
             }
         }))
@@ -899,6 +930,16 @@ pub(super) fn typed_place(text: &str) -> Option<Geo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_takes_camera_control_without_creating_or_erasing_a_pin() {
+        let mut intent = MapIntent::Preview;
+        intent.zoom();
+        assert_eq!(intent, MapIntent::Browsing);
+        intent = MapIntent::Pinned;
+        intent.zoom();
+        assert_eq!(intent, MapIntent::Pinned);
+    }
 
     #[test]
     fn projection_round_trips() {

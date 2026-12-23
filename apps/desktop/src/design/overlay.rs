@@ -295,6 +295,18 @@ pub fn dismiss(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// Restore sheet keyboard handling when a focused field is hidden.
+pub fn focus_sheet(window: &mut Window, cx: &mut App) {
+    if let Some(focus) = state(window, cx)
+        .read(cx)
+        .sheet
+        .as_ref()
+        .map(|s| s.focus.clone())
+    {
+        window.focus(&focus, cx);
+    }
+}
+
 /// Closes the window's sheet (and any menu over it).
 pub fn close_sheet(window: &mut Window, cx: &mut App) {
     let closed = state(window, cx).update(cx, |layer, cx| {

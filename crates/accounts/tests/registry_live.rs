@@ -65,6 +65,20 @@ fn dev(b: u8) -> (DeviceId, [u8; 32]) {
 }
 
 #[tokio::test]
+async fn replicas_install_the_registry_together_on_a_fresh_database() {
+    let Some(cfg) = db_config("startup") else {
+        return;
+    };
+    let (a, b) = tokio::join!(Db::connect(cfg.clone()), Db::connect(cfg));
+    let (left, right) = tokio::join!(Registry::connect(a.unwrap()), Registry::connect(b.unwrap()));
+    let left = left.unwrap();
+    let right = right.unwrap();
+    let account = AccountId::random().unwrap();
+    left.create_account(&account, &[dev(1)]).await.unwrap();
+    assert_eq!(right.account_devices(&account).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn accounts_devices_and_the_directory() {
     let Some(r) = registry().await else { return };
     let v0 = r.directory_version().await.unwrap();

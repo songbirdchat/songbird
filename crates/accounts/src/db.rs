@@ -254,10 +254,14 @@ impl Db {
     /// # Errors
     /// Returns the original database failure for a non-conflict or exhausted retry budget.
     pub async fn install_schema(&self, schema: &'static str) -> Result<(), DbError> {
-        let mut backoff = crate::Backoff::new();
+        // A cold schema install can outlast the entire write retry budget.
+        // Start that budget on the first explicit conflict, so even a slow
+        // initial request gets a retry. Subsequent attempts share one clock.
+        let mut retries = None;
         loop {
             match self.exec(schema, Vec::new()).await {
                 Err(error) if crate::is_conflict(&error) => {
+                    let backoff = retries.get_or_insert_with(crate::Backoff::new);
                     if backoff.conflicted().await.is_err() {
                         return Err(error);
                     }
@@ -353,6 +357,24 @@ mod publication_tests {
         ));
         let lost = registry([DbError::Rpc(RpcError::Disconnected)]);
         assert!(lost.add_block(&owner, &pair).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_initial_schema_install_still_gets_a_conflict_retry() {
+        let db = registry([DbError::Statement(TRANSACTION_CONFLICT.into())]).db;
+        // Hold the first reply longer than the ordinary write retry window.
+        // Poll the installer first so the simulated delay is entirely in the
+        // initial request, before the first conflict is known.
+        let reply = db.failures.as_ref().unwrap().lock().await;
+        let (result, ()) = tokio::join!(
+            biased;
+            db.install_schema("DEFINE TABLE IF NOT EXISTS t"),
+            async move {
+                tokio::time::sleep(crate::CONFLICT_BUDGET).await;
+                drop(reply);
+            }
+        );
+        result.unwrap();
     }
 
     #[tokio::test]

@@ -19,7 +19,7 @@ use songbird_device::location::Failure;
 use songbird_session::{CoreError, Place, distance_m};
 
 use super::here;
-use super::map::{self, Geo, Moving, SHEET_W};
+use super::map::{self, Geo, MapIntent, Moving, SHEET_W};
 use super::store::store;
 use crate::core::model::{attempt, run};
 use crate::design::{
@@ -64,10 +64,8 @@ struct Sheet {
     /// Counts the keystrokes, so a search knows whether it is still the last.
     typed_turn: u64,
     fix: Fix,
-    /// Where the map was when the sheet opened: until it moves, a fix centres it.
-    opened_at: Geo,
-    /// The centre the settle timer watches, and its turn.
-    watched: Geo,
+    /// Includes the zoom threshold so zooming in without panning starts a lookup.
+    watched: Option<Geo>,
     settle_turn: u64,
     /// The centre the names below are for.
     named_at: Option<Geo>,
@@ -104,8 +102,7 @@ pub fn open(chat: [u8; 16], window: &mut Window, cx: &mut gpui_kit::App) {
             search: None,
             typed_turn: 0,
             fix: Fix::Asking,
-            opened_at: center,
-            watched: center,
+            watched: None,
             settle_turn: 0,
             named_at: None,
             nearby: None,
@@ -113,7 +110,6 @@ pub fn open(chat: [u8; 16], window: &mut Window, cx: &mut gpui_kit::App) {
             _subscription: subscription,
         };
         sheet.locate(cx);
-        sheet.name_centre(cx);
         sheet
     });
     let input = view.read(cx).input.clone();
@@ -166,6 +162,12 @@ fn coordinates(at: Geo) -> String {
     format!("{:.5}, {:.5}", at.lat, at.lon)
 }
 
+/// Only use a selected point or a confirmed position for nearby places.
+fn lookup_point(intent: MapIntent, center: Geo, zoom: f64, fix: Fix) -> Option<Geo> {
+    let confirmed = matches!(fix, Fix::Found { at, .. } if at == center);
+    (zoom >= NAMING_ZOOM && (intent == MapIntent::Pinned || confirmed)).then_some(center)
+}
+
 impl Sheet {
     /// Asks the system where this computer is, once.
     fn locate(&mut self, cx: &mut Context<Self>) {
@@ -192,7 +194,8 @@ impl Sheet {
                     Err(Failure::Unavailable) => Fix::Unavailable,
                 };
                 if let Fix::Found { at, .. } = this.fix
-                    && this.moving.center == this.opened_at
+                    && this.moving.intent == MapIntent::Preview
+                    && this.moving.drag.is_none()
                 {
                     this.centre_on(at);
                 }
@@ -203,6 +206,7 @@ impl Sheet {
     }
 
     fn centre_on(&mut self, at: Geo) {
+        self.moving.intent = MapIntent::Preview;
         self.moving.center = at;
         self.moving.zoom = self.moving.zoom.max(16.);
     }
@@ -218,9 +222,7 @@ impl Sheet {
             cx.notify();
             return;
         }
-        if self.search.is_none() {
-            self.search = Some((text.clone(), Search::Waiting));
-        }
+        self.search = Some((text.clone(), Search::Waiting));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
@@ -236,6 +238,7 @@ impl Sheet {
     fn search_for(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(place) = map::typed_place(&text) {
             self.search = None;
+            self.moving.intent = MapIntent::Pinned;
             self.moving.center = place;
             self.moving.zoom = self.moving.zoom.max(15.);
             cx.notify();
@@ -244,8 +247,8 @@ impl Sheet {
         let turn = self.typed_turn;
         // Places near the map's view rank first, else near the computer; the server rounds the
         // point to a tenth of a degree.
-        let near = if self.moving.zoom >= NAMING_ZOOM {
-            Some((self.moving.center.lat, self.moving.center.lon))
+        let near = if let Some(at) = self.lookup_point() {
+            Some((at.lat, at.lon))
         } else if let Fix::Found { at, .. } = self.fix {
             Some((at.lat, at.lon))
         } else {
@@ -275,14 +278,30 @@ impl Sheet {
         );
     }
 
+    fn lookup_point(&self) -> Option<Geo> {
+        lookup_point(
+            self.moving.intent,
+            self.moving.center,
+            self.moving.zoom,
+            self.fix,
+        )
+    }
+
     /// The map moved: once it rests, the places near its pin are read.
     fn watch(&mut self, cx: &mut Context<Self>) {
-        let at = self.moving.center;
+        let at = self.lookup_point();
         if at == self.watched {
             return;
         }
         self.watched = at;
         self.settle_turn += 1;
+        // Don't leave places from an old centre tappable while the map settles.
+        self.nearby = None;
+        self.named_at = None;
+        self.described = None;
+        if at.is_none() {
+            return;
+        }
         let turn = self.settle_turn;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
@@ -297,13 +316,10 @@ impl Sheet {
 
     /// Reads the places near the map's centre and its name, from the tiles on this computer.
     fn name_centre(&mut self, cx: &mut Context<Self>) {
-        let at = self.moving.center;
-        if self.named_at == Some(at) || self.moving.zoom < NAMING_ZOOM {
+        let Some(at) = self.lookup_point() else {
             return;
-        }
+        };
         self.named_at = Some(at);
-        self.nearby = None;
-        self.described = None;
         cx.notify();
         run(
             cx,
@@ -450,7 +466,7 @@ impl Sheet {
     fn rows(&self, l: Look, cx: &mut Context<Self>) -> AnyElement {
         let mut sends: Vec<AnyElement> = Vec::new();
         sends.push(self.current_row(cx));
-        if self.elsewhere() {
+        if self.moving.intent == MapIntent::Pinned && self.elsewhere() {
             let at = self.moving.center;
             let name = match (&self.described, self.named_at == Some(at)) {
                 (Some(name), true) if !name.is_empty() => name.clone(),
@@ -466,8 +482,8 @@ impl Sheet {
                     .into_any_element(),
             );
         }
-        let nearby = if self.moving.zoom < NAMING_ZOOM {
-            footnote("Zoom in to see the places near the pin.", l).into_any_element()
+        let nearby = if self.lookup_point().is_none() {
+            footnote("Move the map and zoom in to see nearby places.", l).into_any_element()
         } else {
             match &self.nearby {
                 None => div()
@@ -548,7 +564,12 @@ impl Sheet {
     #[allow(clippy::cast_possible_truncation, reason = "points on a screen")]
     fn map(&self, w: f32, h: f32, l: Look, cx: &mut Context<Self>) -> AnyElement {
         let at = self.moving.center;
-        let label = format!("Map. The pin is at {}", coordinates(at));
+        let pinned = self.moving.intent == MapIntent::Pinned && self.elsewhere();
+        let label = if pinned {
+            format!("Map. The pin is at {}", coordinates(at))
+        } else {
+            "Map. Move to choose a place".to_owned()
+        };
         let moving = map::moving_map(
             w,
             h,
@@ -590,7 +611,7 @@ impl Sheet {
             _ => None,
         };
         // The pin stays in the middle; the map moves under it.
-        let pin = self.elsewhere().then(|| {
+        let pin = pinned.then(|| {
             div()
                 .absolute()
                 .left(px(w / 2. - 17.))
@@ -598,7 +619,7 @@ impl Sheet {
                 .child(icon(Icon::MapPin, 34., l.p.primary))
         });
         let mine = match self.fix {
-            Fix::Found { at, .. } if self.elsewhere() => Some(
+            Fix::Found { at, .. } if self.elsewhere() || m.intent == MapIntent::Browsing => Some(
                 div().absolute().left(px(10.)).bottom(px(22.)).child(
                     button("location-mine", "My location")
                         .small()
@@ -660,6 +681,33 @@ impl Render for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_chosen_or_confirmed_centre_can_name_places() {
+        let center = Geo { lat: 48., lon: 12. };
+        for fix in [Fix::Asking, Fix::Denied, Fix::Unavailable] {
+            for intent in [MapIntent::Preview, MapIntent::Browsing] {
+                assert_eq!(lookup_point(intent, center, 16., fix), None);
+            }
+            assert_eq!(lookup_point(MapIntent::Pinned, center, 11., fix), None);
+            assert_eq!(
+                lookup_point(MapIntent::Pinned, center, 12., fix),
+                Some(center)
+            );
+        }
+        let fix = Fix::Found {
+            at: center,
+            accuracy_m: 5.,
+        };
+        assert_eq!(
+            lookup_point(MapIntent::Preview, center, 16., fix),
+            Some(center)
+        );
+        assert_eq!(
+            lookup_point(MapIntent::Browsing, Geo { lat: 50., lon: 8. }, 16., fix),
+            None
+        );
+    }
 
     #[test]
     fn distances_read_as_people_say_them() {
