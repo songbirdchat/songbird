@@ -705,15 +705,17 @@ internal object LocationFix {
 
 /**
  * Follows the device's location from GPS and the network (no Play services) until [stop]:
- * at most one fix each `minMs`, and only after `minMeters` moved. Main thread.
+ * at most one fix each `minMs`, and only after `minMeters` moved. Call start and stop serially.
+ * The initial cached fix runs on the caller's thread, updates on the main looper.
  */
 internal class LocationWatch(
     private val c: Context,
     private val minMs: Long,
     private val minMeters: Float,
+    private val picker: Boolean = false,
     private val onFix: (Location) -> Unit,
 ) {
-    private val lm = c.getSystemService(LocationManager::class.java)
+    private val lm by lazy { c.getSystemService(LocationManager::class.java) }
     private var running = false
 
     // Every method spelled out: before Android 11 the framework's interface has no defaults.
@@ -732,12 +734,23 @@ internal class LocationWatch(
         val lm = lm ?: return false
         if (!LocationFix.allowed(c)) return false
         val enabled = runCatching { lm.getProviders(true) }.getOrDefault(emptyList())
-        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { it in enabled }
-        // A recent fix the device already has, so the map needn't wait for the first new one.
-        providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
-            .filter { System.currentTimeMillis() - it.time < 120_000 }
-            .minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
-            ?.let { onFix(it) }
+        val providers = buildList {
+            // Some devices provide a cached fused fix but no recent raw GPS or network fix.
+            if (picker) {
+                val fused = LocationManager.FUSED_PROVIDER
+                if (fused in enabled || runCatching { lm.isProviderEnabled(fused) }.getOrDefault(false)) add(fused)
+            }
+            if (LocationManager.GPS_PROVIDER in enabled) add(LocationManager.GPS_PROVIDER)
+            if (LocationManager.NETWORK_PROVIDER in enabled) add(LocationManager.NETWORK_PROVIDER)
+        }
+        val cached = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+        fun accuracy(f: Location) = if (f.hasAccuracy()) f.accuracy else Float.MAX_VALUE
+        val recent = if (picker) {
+            LocationPicker.bestRecent(cached, SystemClock.elapsedRealtimeNanos(), { it.elapsedRealtimeNanos }, ::accuracy)
+        } else {
+            cached.filter { System.currentTimeMillis() - it.time < 120_000 }.minByOrNull(::accuracy)
+        }
+        recent?.let(onFix)
         for (p in providers) {
             runCatching { lm.requestLocationUpdates(p, minMs, minMeters, listener, Looper.getMainLooper()) }
                 .onSuccess { running = true }

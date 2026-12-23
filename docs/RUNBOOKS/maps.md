@@ -24,15 +24,34 @@ available (nearby places and naming a point still work, from the tiles).
 2. Load it into the api's media bucket (the stack's RustFS credentials):
 
    ```bash
-   deploy/dev-vps/deploy.sh maps /opt/songbird/maps-build/europe.pmtiles
+   deploy/dev-vps/deploy.sh "$SSH_TARGET" "$DOMAIN" "$IP" maps /opt/songbird/maps-build/europe.pmtiles
    ```
 
    Elsewhere: `songbird-maps-import --pmtiles <file> --s3 <host:port> --bucket <api media
    bucket>` with `SONGBIRD_S3_ACCESS_KEY`/`SONGBIRD_S3_SECRET_KEY`. It checks the header (v3,
    vector tiles, z ≤ 14) and uploads `maps/v2/tiles.pmtiles` in 256 MiB parts. The api picks the
    new archive up within 10 minutes; no restart.
-3. Check: `curl -s -o /dev/null -w '%{http_code}' https://api.<domain>/v1/maps/v1/0/0/0` answers
-   `200`. Then delete the build's PBF and temporary files.
+3. Verify regional coverage. An HTTP 200 on the world tile also passes on a
+   country-only extract. For the Europe archive compare the deployed object's
+   length and PMTiles bounds with the local file and check populated tiles in
+   multiple countries. Keep the prior archive available for rollback. During a
+   replacement, API processes can keep cached offsets for up to ten minutes.
+   Drain and restart readers in turn or wait for the refresh before verifying.
+
+   ```bash
+   set -eu
+   for tile in 4/7/5 4/8/5 12/2074/1409 12/2200/1343 14/9357/5920; do
+     code=$(curl -fsS --compressed -o /dev/null -w '%{http_code}' "https://api.$DOMAIN/v1/maps/v1/$tile")
+     test "$code" = 200 || { echo "Missing Europe tile $tile"; exit 1; }
+   done
+   ```
+
+   On phones, test opening Attach → Location with GPS unavailable and after a
+   delayed fix. The neutral overview must never enable sending a pin or biasing
+   a typed search by itself. A manual selection must survive GPS recovery.
+   A device may retain empty areas in memory until relaunch. On disk, empty
+   results older than an hour are retried on access. Populated tiles retain
+   their normal 30-day lifetime.
 
 ## Search: Photon
 

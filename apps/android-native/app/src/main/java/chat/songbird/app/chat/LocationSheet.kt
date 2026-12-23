@@ -24,7 +24,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -56,9 +55,13 @@ import chat.songbird.design.Spinner
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
 import chat.songbird.design.toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 // The location sheet, as WhatsApp has it: search places, a map on this device's
@@ -90,10 +93,10 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
     var attempt by remember { mutableIntStateOf(0) }
     var timedOut by remember { mutableStateOf(false) }
 
-    // This overview is only visible after "Choose on map". It isn't a selected point.
+    // The overview is only a backdrop until a fix arrives or the person chooses the map.
     var browsing by remember { mutableStateOf(false) }
-    var center by remember { mutableStateOf(GeoPoint(0.0, 0.0)) }
-    var zoom by remember { mutableDoubleStateOf(2.0) }
+    var center by remember { mutableStateOf(GeoPoint(LocationPicker.OVERVIEW_LAT, LocationPicker.OVERVIEW_LON)) }
+    var zoom by remember { mutableDoubleStateOf(LocationPicker.OVERVIEW_ZOOM) }
     /** The person moved the map themselves (it stops following the fix). */
     var moved by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
@@ -114,6 +117,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
     var liveSeconds by remember { mutableStateOf(3_600u) }
 
     val here = fix?.let { GeoPoint(it.latitude, it.longitude) }
+    val picker = LocationPicker(here != null, browsing, moved)
     val state = when {
         !allowed -> if (asked) Fix.NotAllowed else Fix.Finding
         switchedOff -> Fix.SwitchedOff
@@ -122,7 +126,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
         else -> Fix.Finding
     }
     /** The map shows somewhere other than the fix: the pinned point can be sent. */
-    val offFix = moved && (here == null || WebMercator.distance(center, here) > ON_FIX_METERS)
+    val offFix = picker.selected && (here == null || WebMercator.distance(center, here) > ON_FIX_METERS)
 
     // "When in use", asked the moment the sheet opens (precise or approximate, as they choose).
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
@@ -138,33 +142,44 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
             if (switchedOff && LocationFix.switchedOn(context)) switchedOff = false
         }
     }
-    // Follows the fix while the sheet is open, the better fix kept; the map follows it until moved.
-    DisposableEffect(allowed, switchedOff, attempt) {
-        val watch = if (allowed && !switchedOff) LocationWatch(context, 2_000L, 0f) { f ->
-            val age = android.os.SystemClock.elapsedRealtimeNanos() - f.elapsedRealtimeNanos
-            if (age !in 0L..30_000_000_000L || !LocationFix.better(f, fix)) return@LocationWatch
-            fix = f
-            val p = GeoPoint(f.latitude, f.longitude)
-            if (!browsing && !moved && (zoom < 15.0 || WebMercator.distance(center, p) > 25.0)) {
-                center = p
-                zoom = maxOf(zoom, 16.0)
-            }
-            if (wantsLive) {
-                wantsLive = false
-                choosingLive = true
-            }
-        } else null
-        if (watch != null && !watch.start()) switchedOff = !LocationFix.switchedOn(context)
-        onDispose { watch?.stop() }
-    }
-    // No fix in 30 s: the sheet says so rather than look forever; a tap looks again.
+    // Provider discovery, cached reads and registration all involve Binder. Keep them
+    // off the first frame and serialize teardown with startup, including cancellation.
     LaunchedEffect(allowed, switchedOff, attempt) {
         timedOut = false
         if (!allowed || switchedOff) return@LaunchedEffect
-        delay(FIX_TIMEOUT_MS)
-        if (fix == null) {
-            timedOut = true
-            wantsLive = false
+        val watch = LocationWatch(context, 2_000L, 0f, picker = true) { f ->
+            // The cache arrives from IO. A closed sheet must ignore even a queued callback.
+            launch {
+                if (!LocationPicker.fresh(android.os.SystemClock.elapsedRealtimeNanos(), f.elapsedRealtimeNanos) ||
+                    !LocationFix.better(f, fix)
+                ) return@launch
+                fix = f
+                val p = GeoPoint(f.latitude, f.longitude)
+                if (!browsing && !moved && (zoom < 15.0 || WebMercator.distance(center, p) > 25.0)) {
+                    center = p
+                    zoom = maxOf(zoom, 16.0)
+                }
+                if (wantsLive) {
+                    wantsLive = false
+                    choosingLive = true
+                }
+            }
+        }
+        try {
+            val started = withContext(Dispatchers.IO) { watch.start() }
+            if (started) {
+                delay(FIX_TIMEOUT_MS)
+            } else {
+                // No provider can call back. Offer recovery immediately.
+                switchedOff = withContext(Dispatchers.IO) { !LocationFix.switchedOn(context) }
+            }
+            if (fix == null) {
+                timedOut = true
+                wantsLive = false
+            }
+            if (started) awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { watch.stop() }
         }
     }
 
@@ -182,7 +197,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
         results = found.orEmpty()
     }
     // The places near the map's centre, from the tiles, once the map settles at street scale.
-    val known = moved || here != null && !browsing
+    val known = picker.known
     val streets = zoom >= 12
     LaunchedEffect(center, known, streets) {
         nearby = null
@@ -275,37 +290,40 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
             val mapHeight = maxHeight * 0.45f
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(mapHeight).clip(t.controlShape)) {
-                    if (here == null && !browsing) {
+                    SongbirdMap(
+                        center, zoom, Modifier.fillMaxSize(), interactive = picker.interactive,
+                        onCenter = { if (picker.interactive && it != center) { center = it; moved = true } },
+                        onZoom = { zoom = it },
+                        onMoving = { dragging = it },
+                        overlay = { view ->
+                            here?.let { p ->
+                                val (x, y) = view.at(p)
+                                val accuracy = fix?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble() ?: 0.0
+                                YouDot(x, y, accuracy / view.metersPerDp)
+                            }
+                            if (picker.interactive && (dragging || offFix)) PinMark(view.width / 2, view.height / 2)
+                        },
+                    )
+                    if (!picker.interactive) {
                         Column(
-                            Modifier.fillMaxSize().background(t.secondary),
-                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                            Modifier.align(Alignment.Center).padding(horizontal = 12.dp)
+                                .background(t.secondary.copy(alpha = 0.95f), t.controlShape)
+                                .padding(horizontal = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (state == Fix.Finding) CircularProgressIndicator(Modifier.size(24.dp))
-                            else DrawableGlyph(Icon.MapPin.res, 28.dp, t.mutedFg)
+                            if (state == Fix.Finding && mapHeight >= 150.dp) {
+                                CircularProgressIndicator(Modifier.padding(top = 12.dp).size(24.dp))
+                            }
                             val prompt = when (state) {
                                 Fix.Finding -> "Finding your location…"
                                 Fix.NotAllowed, Fix.SwitchedOff -> "Location access is off"
                                 else -> "Location unavailable"
                             }
-                            Text(prompt, Modifier.padding(top = 12.dp), color = t.fg)
+                            if (mapHeight >= 100.dp) {
+                                Text(prompt, Modifier.padding(top = 12.dp), color = t.fg, textAlign = TextAlign.Center)
+                            }
                             TextButton({ browsing = true }) { Text("Choose on map") }
                         }
-                    } else {
-                        SongbirdMap(
-                            center, zoom, Modifier.fillMaxSize(), interactive = true,
-                            onCenter = { if (it != center) { center = it; moved = true } },
-                            onZoom = { zoom = it },
-                            onMoving = { dragging = it },
-                            overlay = { view ->
-                                here?.let { p ->
-                                    val (x, y) = view.at(p)
-                                    val accuracy = fix?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble() ?: 0.0
-                                    YouDot(x, y, accuracy / view.metersPerDp)
-                                }
-                                if (dragging || offFix) PinMark(view.width / 2, view.height / 2)
-                            },
-                        )
                     }
                     if (here != null && (offFix || browsing)) {
                         IconButton(

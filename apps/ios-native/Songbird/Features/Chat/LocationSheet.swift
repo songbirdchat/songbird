@@ -43,13 +43,16 @@ private var placeLanguage: String { String((Locale.current.language.languageCode
 struct LocationPicker: View {
     let chatId: Data
     let done: () -> Void
-    // A world overview is only shown on explicit request. It is never a pin.
-    @State private var center = GeoPoint(lat: 0, lon: 0)
-    @State private var zoom = 2.0
+    // A fixed overview of our map coverage while the OS finds a location.
+    // The camera is neither a pin nor a source of search bias.
+    private static let overview = GeoPoint(lat: 50, lon: 10)
+    private static let overviewZoom = 4.0
+    @State private var center = overview
+    @State private var zoom = overviewZoom
     @State private var browsing = false
     @State private var selectedPoint = false
     @Environment(\.scenePhase) private var phase
-    @State private var finder = LocationFinder(accuracy: kCLLocationAccuracyNearestTenMeters)
+    @State private var finder: LocationFinder?
     @State private var fix: CLLocation?
     @State private var denied = false
     @State private var locating = true
@@ -94,7 +97,7 @@ struct LocationPicker: View {
         .navigationTitle("Location")
         .navigationBarTitleDisplayMode(.inline)
         .task { await locate() }
-        .task(id: Key(center, zoom)) { await settle() }
+        .task(id: Key(center, zoom, ready: selectedPoint || !browsing && fix != nil)) { await settle() }
         .task(id: request) { await find(request) }
         .onChange(of: phase) { _, next in
             if next == .active && !locating && denied { Task { await locate() } }
@@ -156,24 +159,27 @@ struct LocationPicker: View {
 
     private var map: some View {
         ZStack {
+            // Mount the map on the first frame. Permission, GPS, place names
+            // and nearby results can arrive independently of the tile renderer.
+            SongbirdMap(center: Binding(get: { center }, set: { point in
+                if point != center { selectedPoint = true; center = point }
+            }), zoom: $zoom, interactive: browsing || fix != nil, marks: you)
+            if moved { PinGlyph() }
             if fix == nil && !browsing {
-                sb.muted
-                VStack(spacing: 12) {
-                    if locating {
-                        ProgressView()
-                    } else {
-                        Glyph(.mapPin, size: 28).foregroundStyle(sb.mutedFg)
+                VStack(spacing: 4) {
+                    HStack(spacing: 8) {
+                        if locating { ProgressView().controlSize(.small) }
+                        else { Glyph(.mapPin, size: 18).foregroundStyle(sb.mutedFg) }
+                        Text(locating ? "Finding your location…" : denied ? "Location access is off" : "Location unavailable")
+                            .sbFont(.small).foregroundStyle(sb.fg)
                     }
-                    Text(locating ? "Finding your location…" : denied ? "Location access is off" : "Location unavailable")
-                        .sbFont(.body)
                     Button("Choose on map") { browsing = true }
-                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
                 }
-            } else {
-                SongbirdMap(center: Binding(get: { center }, set: { point in
-                    if point != center { selectedPoint = true; center = point }
-                }), zoom: $zoom, interactive: true, marks: you)
-                if moved { PinGlyph() }
+                .padding(.horizontal, 16).padding(.top, 12)
+                .background(sb.card, in: RoundedRectangle(cornerRadius: sb.r.control))
+                .padding(.horizontal, 10).padding(.bottom, 22)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
             if fix != nil, moved || browsing {
                 IconButton(.mapPin, "Back to my location", filled: true) {
@@ -274,7 +280,14 @@ struct LocationPicker: View {
         let lat: Int
         let lon: Int
         let zoom: Int
-        init(_ c: GeoPoint, _ z: Double) { lat = Int(c.lat * 10_000); lon = Int(c.lon * 10_000); zoom = Int(z) }
+        // A returned fix can be identical to the preview camera.
+        let ready: Bool
+        init(_ c: GeoPoint, _ z: Double, ready: Bool) {
+            lat = Int(c.lat * 10_000)
+            lon = Int(c.lon * 10_000)
+            zoom = Int(z)
+            self.ready = ready
+        }
     }
 
     /// One fix for the map, the "you" dot and the current location; the system asks permission
@@ -282,7 +295,21 @@ struct LocationPicker: View {
     private func locate(thenLive: Bool = false) async {
         locating = true
         defer { locating = false }
-        switch await finder.locate() {
+        // Construct one manager after navigation instead of one per body
+        // evaluation. The system may already have a fresh authorized reading.
+        let locator: LocationFinder
+        if let finder { locator = finder }
+        else {
+            locator = LocationFinder()
+            finder = locator
+        }
+        if !browsing, !selectedPoint, fix == nil, let hint = locator.preview {
+            center = GeoPoint(lat: hint.coordinate.latitude, lon: hint.coordinate.longitude)
+            zoom = 16
+        }
+        let answer = await locator.locate()
+        guard !Task.isCancelled else { return }
+        switch answer {
         case .found(let lat, let lon, let accuracy):
             denied = false
             fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: Date())
@@ -297,6 +324,10 @@ struct LocationPicker: View {
         default:
             denied = false
             fix = nil
+        }
+        if fix == nil && !browsing {
+            center = Self.overview
+            zoom = Self.overviewZoom
         }
     }
 

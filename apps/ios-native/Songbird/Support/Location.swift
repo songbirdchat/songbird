@@ -18,6 +18,20 @@ final class LocationFinder: NSObject, CLLocationManagerDelegate {
         manager.desiredAccuracy = accuracy
     }
 
+    /// Only a viewport hint. Current-location actions still require locate().
+    /// Ask Core Location directly, without persisting or sharing a last fix.
+    var preview: CLLocation? {
+        Self.preview(manager.location, authorization: manager.authorizationStatus, now: Date())
+    }
+
+    static func preview(_ reading: @autoclosure () -> CLLocation?, authorization: CLAuthorizationStatus, now: Date) -> CLLocation? {
+        guard authorization == .authorizedWhenInUse || authorization == .authorizedAlways,
+              let value = reading(), CLLocationCoordinate2DIsValid(value.coordinate),
+              (0...100).contains(value.horizontalAccuracy),
+              (0...30).contains(now.timeIntervalSince(value.timestamp)) else { return nil }
+        return value
+    }
+
     func find() {
         state = .finding
         switch manager.authorizationStatus {
@@ -38,8 +52,9 @@ final class LocationFinder: NSObject, CLLocationManagerDelegate {
     }
 
     private func request() {
+        // The initial authorization callback can race the explicit request.
+        guard deadline == nil else { return }
         manager.requestLocation()
-        deadline?.cancel()
         deadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(30))
             guard !Task.isCancelled, let self, self.state == .finding else { return }
@@ -75,7 +90,7 @@ final class LocationFinder: NSObject, CLLocationManagerDelegate {
             return
         }
         let found = State.found(lat: l.coordinate.latitude, lon: l.coordinate.longitude, accuracy: l.horizontalAccuracy)
-        MainActor.assumeIsolated { settle(found) }
+        MainActor.assumeIsolated { if state == .finding { settle(found) } }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

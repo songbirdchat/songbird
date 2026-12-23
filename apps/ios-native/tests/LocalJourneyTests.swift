@@ -234,3 +234,31 @@ final class DeniedJourneys: LocalCase {
         XCTAssertNil(model.call)
     }
 }
+
+@MainActor final class LocationPreviewTests: XCTestCase {
+    func testOnlyRecentAccurateAuthorizedPreviews() {
+        let now = Date()
+        func reading(age: TimeInterval = 0, accuracy: Double = 10, latitude: Double = 45) -> CLLocation {
+            CLLocation(coordinate: .init(latitude: latitude, longitude: 25), altitude: 0,
+                       horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: now.addingTimeInterval(-age))
+        }
+        func preview(_ location: CLLocation?) -> CLLocation? {
+            LocationFinder.preview(location, authorization: .authorizedWhenInUse, now: now)
+        }
+        XCTAssertNil(preview(nil))
+        XCTAssertNil(preview(reading(age: -1)))
+        XCTAssertNil(preview(reading(age: 30.01)))
+        XCTAssertNil(preview(reading(accuracy: -1)))
+        XCTAssertNil(preview(reading(accuracy: 101)))
+        XCTAssertNil(preview(reading(latitude: 91)))
+        XCTAssertNotNil(preview(reading(age: 30, accuracy: 100)))
+        XCTAssertNotNil(LocationFinder.preview(reading(), authorization: .authorizedAlways, now: now))
+        func unexpectedRead() -> CLLocation? {
+            XCTFail("Read a location before authorization")
+            return nil
+        }
+        for status in [CLAuthorizationStatus.denied, .restricted, .notDetermined] {
+            XCTAssertNil(LocationFinder.preview(unexpectedRead(), authorization: status, now: now))
+        }
+    }
+}

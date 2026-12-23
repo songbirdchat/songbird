@@ -243,3 +243,30 @@ extension LocalInteractionTests {
         XCTAssertTrue(app.buttons["Attach"].firstMatch.waitForExistence(timeout: 5))
     }
 }
+
+// Use the disposable Morning light chat with location authorized but no simulated GPS fix.
+extension LocalInteractionTests {
+    @MainActor func testLocationDialogWithoutFix() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Morning light'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let attach = app.buttons["Attach"].firstMatch
+        XCTAssertTrue(attach.waitForExistence(timeout: 5))
+        attach.tap()
+        let location = app.buttons["Location"].firstMatch
+        XCTAssertTrue(location.waitForExistence(timeout: 5))
+        location.tap()
+        let map = app.staticTexts["© OpenStreetMap contributors"].firstMatch
+        XCTAssertTrue(map.waitForExistence(timeout: 3))
+        let choose = app.buttons["Choose on map"].firstMatch
+        XCTAssertTrue(choose.isHittable)
+        choose.tap()
+        let zoom = app.buttons["Zoom in"].firstMatch
+        XCTAssertTrue(zoom.waitForExistence(timeout: 3))
+        zoom.tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Send this location'")).firstMatch.exists)
+    }
+}

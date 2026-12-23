@@ -263,7 +263,6 @@ struct Composer: View {
                 pendingReview = draft
                 attaching = false
             }) { attaching = false }
-                .presentationDetents([.medium, .large])
         }
     }
 
@@ -1182,6 +1181,8 @@ struct AttachSheet: View {
                 }
             }
         }
+        // The medium sheet clips the map and hides the actions underneath.
+        .presentationDetents(page == .location ? [.large] : [.medium, .large])
         .photosPicker(isPresented: $pickingPhotos, selection: $photos, maxSelectionCount: 30, matching: .any(of: [.images, .videos]))
         .photosPicker(isPresented: $pickingViewOnce, selection: $viewOnce, matching: .any(of: [.images, .videos]))
         .task(id: viewOnce) {

@@ -1894,7 +1894,8 @@ impl Store {
 
     /// The kept map tiles among `keys` fetched since `fresh_from_ms`, each marked used at
     /// `now_ms`: `None` for one not kept (or too old), else whether the server has it and its
-    /// body as the server sent it.
+    /// body as the server sent it. Empty or missing tiles can also mean coverage
+    /// has yet to be loaded. Recheck those after an hour on the next disk read.
     pub fn map_tiles(
         &self,
         keys: &[MapTileKey],
@@ -1902,16 +1903,18 @@ impl Store {
         now_ms: u64,
     ) -> Result<Vec<Option<MapTileRow>>> {
         let mut read = db(self.db.prepare_cached(
-            "SELECT known, body FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3 AND fetched_ms >= ?4",
+            "SELECT known, body FROM map_tiles WHERE z = ?1 AND x = ?2 AND y = ?3 AND fetched_ms >= ?4
+             AND (fetched_ms >= ?5 OR (known = 1 AND length(body) > 0))",
         ))?;
         let mut used = db(self.db.prepare_cached(
             "UPDATE map_tiles SET used_ms = ?4 WHERE z = ?1 AND x = ?2 AND y = ?3",
         ))?;
         let fresh = sql_ms(fresh_from_ms);
+        let empty_fresh = sql_ms(now_ms.saturating_sub(3_600_000));
         let mut out = Vec::with_capacity(keys.len());
         for &(z, x, y) in keys {
             let row = db(read
-                .query_row(params![z, x, y, fresh], |r| {
+                .query_row(params![z, x, y, fresh, empty_fresh], |r| {
                     Ok(MapTileRow {
                         known: r.get::<_, bool>(0)?,
                         body: r.get(1)?,
@@ -3675,6 +3678,45 @@ mod tests {
         s.react(&author, &id, &ana, "😂", 10).unwrap();
         s.react(&author, &id, &bo, "😮", 4).unwrap();
         assert_eq!(order(&s), vec![bo, cy, ana]);
+    }
+
+    #[test]
+    fn previously_uncovered_tiles_refresh_before_offline_map_data() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let keys = [(14, 1, 1), (14, 1, 2), (14, 2, 1)];
+        let rows = [
+            (
+                keys[0],
+                MapTileRow {
+                    known: true,
+                    body: vec![1],
+                },
+            ),
+            (
+                keys[1],
+                MapTileRow {
+                    known: true,
+                    body: Vec::new(),
+                },
+            ),
+            (
+                keys[2],
+                MapTileRow {
+                    known: false,
+                    body: Vec::new(),
+                },
+            ),
+        ];
+        s.put_map_tiles(&rows, 1_000, 10_000).unwrap();
+        let look = |now| {
+            s.map_tiles(&keys, 0, now)
+                .unwrap()
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(look(1_000 + 3_600_000), [true, true, true]);
+        assert_eq!(look(1_001 + 3_600_000), [true, false, false]);
     }
 
     #[test]
