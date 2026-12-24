@@ -237,6 +237,7 @@ pub struct Conversation {
     pub(super) turn: u64,
     /// Counts the composer's changes, so a timer knows whether they are still the last.
     pub(super) written_turn: u64,
+    pub(super) pending_send: super::composer::PendingSend,
     pub(super) typing_sent: bool,
     /// When "started" was last sent: said again while the typing goes on, so the others
     /// don't stop showing it 15 seconds in.
@@ -418,6 +419,7 @@ impl Conversation {
             enter_sends,
             turn: 0,
             written_turn: 0,
+            pending_send: Default::default(),
             typing_sent: false,
             typing_said: None,
             mention: None,

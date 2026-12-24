@@ -81,6 +81,25 @@ pub(super) fn editable(message: &MessageItem) -> bool {
         && now_ms().saturating_sub(message.sent_ms) < EDIT_WINDOW_MS
 }
 
+/// Only the last submission may replace the empty field on rejection.
+/// Pressing Enter can emit an extra Change when the field is cleared.
+#[derive(Default)]
+pub(super) struct PendingSend(Option<u64>);
+
+impl PendingSend {
+    fn changed(&mut self, text: &str) -> bool {
+        if self.0.is_some() && text.is_empty() {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+
+    fn finish(&mut self, turn: u64) -> bool {
+        self.0.take_if(|pending| *pending == turn).is_some()
+    }
+}
+
 impl Conversation {
     /// What is written in the composer.
     fn written(&self, cx: &Context<Self>) -> String {
@@ -90,9 +109,12 @@ impl Conversation {
     /// Something was typed: the others see "typing…" (where the setting allows), the draft is
     /// saved once the keys rest, and a mention's choices follow what is written.
     pub(super) fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.written(cx);
+        if !self.pending_send.changed(&text) {
+            return;
+        }
         self.written_turn += 1;
         let turn = self.written_turn;
-        let text = self.written(cx);
         let chat = self.chat;
         if self.editing.is_none() {
             if text.trim().is_empty() {
@@ -173,8 +195,13 @@ impl Conversation {
 
     /// Sends what is written, or saves the edit.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let written = self.written(cx).trim().to_owned();
+        let original = self.written(cx);
+        let written = original.trim().to_owned();
         if written.is_empty() || !self.can_send(cx) {
+            return;
+        }
+        if written.chars().count() > songbird_session::MAX_TEXT_CHARS {
+            toast::show("That message is too long", cx);
             return;
         }
         let chat = self.chat;
@@ -197,26 +224,67 @@ impl Conversation {
                 );
             }
         } else {
-            let reply = self.reply.take().map(|m| name(&m));
+            let reply = self.reply.take();
+            let target = reply.as_ref().map(name);
             self.text_submitted_ms = crate::design::time::now_ms();
-            let emoticons = self.with_emoticons(&written);
+            let (text, put) = self
+                .with_emoticons(&written)
+                .unwrap_or((written, Vec::new()));
+            let emoticons = std::mem::take(&mut self.emoticons);
+            let submitted = self.written_turn;
+            self.pending_send = PendingSend(Some(submitted));
             self.write("", window, cx);
             self.unread = None;
-            if let Some((text, put)) = emoticons {
-                self.send_with_emoticons(text, put, reply, cx);
-                self.jump_to_latest(cx);
-                return;
-            }
-            self.act(
-                None,
-                "Couldn't send the message",
-                cx,
-                move |core| async move {
-                    let sent = core.send_text(chat, written, reply).await;
-                    let _saved = core.set_draft(chat, String::new()).await;
-                    sent
-                },
-            );
+            let core = core(cx);
+            let task = core.clone().spawn(async move {
+                let pictures = super::suggest::pictures(&core, put).await?;
+                core.send_text_with_pictures(chat, text, pictures, target)
+                    .await
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(answer) = task.await else {
+                    return;
+                };
+                let _gone = this.update_in(cx, |this, window, cx| {
+                    // A preview fetch or an inline attachment can take longer
+                    // than the next draft's save. Never clear or replace it.
+                    let untouched = this.pending_send.finish(submitted)
+                        && this.editing.is_none()
+                        && this.composer.read(cx).value().is_empty();
+                    match answer {
+                        Ok(_) => {
+                            if untouched {
+                                attempt(cx, "Couldn't clear the draft", move |core| async move {
+                                    core.set_draft(chat, String::new()).await
+                                });
+                            }
+                            if this.paged {
+                                this.read_latest(cx);
+                            }
+                        }
+                        Err(e) => {
+                            if untouched && this.reply.is_none() {
+                                this.reply = reply;
+                                this.emoticons = emoticons;
+                                this.composer.update(cx, |state, cx| {
+                                    let end = original.len();
+                                    state.set_value(original.clone(), window, cx);
+                                    state.set_selected_range(end..end, cx);
+                                });
+                                attempt(cx, "Couldn't save the draft", move |core| async move {
+                                    core.set_draft(chat, original).await
+                                });
+                            }
+                            match e {
+                                CoreError::Refused(why) => toast::show(why, cx),
+                                _ => toast::show("Couldn't send the message", cx),
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
             // A new message goes to the end; an edit keeps the reader where they were.
             self.jump_to_latest(cx);
         }
@@ -871,4 +939,26 @@ fn said_line(id: &'static str, words: &str, l: Look) -> gpui_kit::Stateful<gpui_
         .line_height(px(18.))
         .text_color(c(l.p.muted_foreground))
         .child(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PendingSend;
+
+    #[test]
+    fn rejection_restores_after_enter_but_never_over_a_new_draft() {
+        let mut enter = PendingSend(Some(8));
+        assert!(!enter.changed(""));
+        assert!(enter.finish(8));
+        assert!(!enter.finish(8));
+
+        let mut mouse = PendingSend(Some(9));
+        assert!(!mouse.finish(8));
+        assert!(mouse.finish(9));
+
+        let mut next = PendingSend(Some(10));
+        assert!(next.changed("a"));
+        assert!(next.changed(""));
+        assert!(!next.finish(10));
+    }
 }

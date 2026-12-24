@@ -105,7 +105,7 @@ private fun presenceLine(p: ContactPresence): String = when (p.state) {
 }
 
 /**
- * The conversation (..41): the header, the messages, and the composer or what replaces it
+ * The conversation: the header, the messages, and the composer or what replaces it
  * (a request's answers, a blocked chat, a channel only admins write in).
  */
 @Composable
@@ -245,8 +245,12 @@ fun ConversationScreen(chatId: ByteArray) {
         }
     }
 
-    LaunchedEffect(Id.of(chatId)) {
-        runCatching { AppModel.core?.openChat(chatId, 80u) }
+    // A replacement core has no open conversation, even if the restart
+    // finished between frames and the screen stayed mounted.
+    LaunchedEffect(state, AppModel.storeGeneration) {
+        if (!AppModel.ready) return@LaunchedEffect
+        val core = AppModel.core ?: return@LaunchedEffect
+        runCatching { core.openChat(chatId, 80u) }.getOrElse { return@LaunchedEffect }
         state.refreshDetails(group)
         // Opened from its info's Search, or at a message (Starred messages).
         if (Nav.takeSearch(chatId)) state.searching = true
@@ -257,11 +261,16 @@ fun ConversationScreen(chatId: ByteArray) {
         }
         opening = false
     }
+    LaunchedEffect(state, live.firstOrNull()?.let { Id.of(it.id) }, AppModel.historyRevision, AppModel.inFront) {
+        if (AppModel.inFront) state.refreshHistory()
+    }
     DisposableEffect(Id.of(chatId)) {
         onDispose {
             if (VoiceNotes.playing != null) VoiceNotes.stop()
             // Another chat may have opened meanwhile (pushed from this one): only close this one.
-            if (AppModel.conversation.chat?.contentEquals(chatId) != false) runCatching { AppModel.core?.closeChat() }
+            AppModel.core?.let { core ->
+                if (core.conversation().chat?.contentEquals(chatId) == true) runCatching { core.closeChat() }
+            }
         }
     }
     LaunchedEffect(Id.of(chatId)) {

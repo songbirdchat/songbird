@@ -43,7 +43,7 @@ final class ConversationState {
         while !shown(), !noMoreOlder, pages < 40 {
             let live = AppModel.shared.conversation.chat == chatId ? AppModel.shared.conversation.messages : []
             guard let first = messages(live).first else { break }
-            await loadOlder(before: first.sentMs)
+            guard await loadOlder(before: first.sentMs) else { break }
             pages += 1
         }
         if shown() {
@@ -85,13 +85,48 @@ final class ConversationState {
         return older.filter { !liveIds.contains($0.id) } + live
     }
 
-    func loadOlder(before: UInt64) async {
-        guard !loadingOlder, !noMoreOlder, let core = AppModel.shared.core else { return }
+    @discardableResult
+    func loadOlder(before: UInt64) async -> Bool {
+        guard !loadingOlder, !noMoreOlder, let anchor = older.first ?? AppModel.shared.conversation.messages.first,
+              anchor.sentMs == before else { return false }
         loadingOlder = true
         defer { loadingOlder = false }
-        let page = (try? await core.messages(chat: chatId, beforeMs: before, limit: 60)) ?? []
-        if page.count < 60 { noMoreOlder = true }
-        older = page + older
+        return await readPage(anchor, refreshing: false)
+    }
+
+    /// The live window slid, or a companion edited a message outside it.
+    func refreshHistory() async {
+        let model = AppModel.shared
+        guard (!older.isEmpty || noMoreOlder), model.ready, model.conversation.chat == chatId else { return }
+        let live = model.conversation.messages
+        guard live.count >= 80, let anchor = live.first else {
+            older = []
+            noMoreOlder = false
+            return
+        }
+        await readPage(anchor, refreshing: true)
+    }
+
+    @discardableResult
+    private func readPage(_ anchor: MessageEntry, refreshing: Bool) async -> Bool {
+        let model = AppModel.shared
+        guard let core = model.core, model.conversation.chat == chatId else { return false }
+        let request = HistoryPage(refreshing: refreshing)
+        let snapshot = older
+        let before = anchor.sentMs == UInt64.max ? nil : anchor.sentMs + 1
+        // A parked or restarting store does not mean history is exhausted.
+        guard let rows = try? await core.messages(chat: chatId, beforeMs: before, limit: UInt32(request.limit)),
+              !Task.isCancelled, model.core === core, model.conversation.chat == chatId,
+              snapshot == older else { return false }
+        let first = model.conversation.messages.first
+        let current = refreshing ? first : (older.first ?? first)
+        guard current?.id == anchor.id, current?.author == anchor.author,
+              let result = request.merge(rows: rows, anchor: anchor, existing: snapshot, same: {
+                  $0.id == $1.id && $0.author == $1.author
+              }) else { return false }
+        older = result.items
+        noMoreOlder = result.exhausted
+        return true
     }
 
     func refreshDetails(group: Bool) async {
@@ -105,7 +140,7 @@ final class ConversationState {
     }
 }
 
-/// The conversation (..40): the header, the messages, and the composer or what replaces
+/// The conversation: the header, the messages, and the composer or what replaces
 /// it (a request's answers, a blocked chat, a channel only admins write in).
 struct ConversationScreen: View {
     let chatId: Data
@@ -137,6 +172,12 @@ struct ConversationScreen: View {
         _state = State(initialValue: ConversationState(chatId: chatId))
     }
 
+    private struct HistoryRefresh: Equatable {
+        let first: Data?
+        let revision: Int
+        let generation: Int
+    }
+    @Environment(\.scenePhase) private var chatPhase
     private var model: AppModel { AppModel.shared }
     private var chat: ChatEntry? { model.chat(chatId) }
 
@@ -222,6 +263,10 @@ struct ConversationScreen: View {
         // Only while it is still this chat: a chat opened over it (a notification, a link)
         // may already be in the view, and closing would empty its screen.
         .onDisappear { model.closeChat(chatId) }
+        .task(id: chatPhase == .active ? HistoryRefresh(first: live.first?.id, revision: model.historyRevision, generation: model.storeGeneration) : nil) {
+            guard chatPhase == .active else { return }
+            await state.refreshHistory()
+        }
         .modifier(Shake(amount: shaking ? 1 : 0))
         .onChange(of: chat?.leftGroup) { previous, left in
             guard let left else { return }
@@ -379,7 +424,7 @@ struct ConversationScreen: View {
                             }
                         }
                     }
-                    // Its own pill, as NSH drew it (the owner's pick): the name reads as the
+                    // Separate label: the name reads as the
                     // way into the chat's info, beside the round back, call and More.
                     .padding(.leading, 5).padding(.trailing, 16).padding(.vertical, 5)
                     .contentShape(Capsule())
@@ -830,6 +875,9 @@ struct MessageList: View {
     var body: some View {
         let items = Self.items(messages)
         let latest = messages.last?.id
+        let canRead = phase == .active && AppModel.shared.ready && !AppModel.shared.keptConversation &&
+            !Shield.shared.showing && !Shield.shared.checking && !state.searching &&
+            state.jumpTo == nil && Nav.shared.sheet == nil
         let latestMine = messages.last(where: \.mine)?.id
         // Calls older than the loaded messages wait until those are loaded, unless the chat's
         // start is shown.
@@ -841,7 +889,9 @@ struct MessageList: View {
                     if !state.noMoreOlder && messages.count >= 40 {
                         ProgressView()
                             .padding(12)
-                            .onAppear { if settled, let first = messages.first { Task { await state.loadOlder(before: first.sentMs) } } }
+                            .task(id: settled ? messages.first?.id : nil) {
+                                if settled, let first = messages.first { await state.loadOlder(before: first.sentMs) }
+                            }
                     } else {
                         // The chat's start.
                         EncryptionNote(onTap: onSafety).padding(.top, 24).padding(.bottom, 8)
@@ -908,9 +958,14 @@ struct MessageList: View {
             }
             // Only acknowledge the newest message once its layout is at the
             // visible end. A new row or reactivation can leave the end Y unchanged.
-            .task(id: phase == .active ? visibleLatest : nil) {
-                guard phase == .active, let latest, visibleLatest == latest else { return }
-                try? await AppModel.shared.core?.markRead(chat: state.chatId)
+            .task(id: canRead ? visibleLatest : nil) {
+                guard canRead, let latest, visibleLatest == latest, !Task.isCancelled,
+                      let core = AppModel.shared.core else { return }
+                // A linked send can reach the core one frame ahead of the visible list.
+                let current = core.conversation()
+                guard current.chat == state.chatId, current.messages.last?.id == latest,
+                      current.messages.last?.author == messages.last?.author else { return }
+                try? await core.markRead(chat: state.chatId)
             }
             .onReceive(state.composerWillFocus) {
                 // A few points of drift disable the system's bottom anchoring.
@@ -1015,8 +1070,8 @@ struct MessageList: View {
         .animation(.easeOut(duration: 0.3), value: state.highlight)
     }
 
-    /// Runs (one sender, under ten minutes apart), day breaks, pauses of an hour, and albums
-    ///: photos and videos tagged as one album of two or more make one row at the first
+    /// Runs (one sender, under ten minutes apart), day breaks, pauses of an hour, and albums:
+    /// photos and videos tagged as one album of two or more make one row at the first
     /// of them, in album order (an incoming one keeps places for items still on their way for
     /// five minutes). Older, untagged ones are grouped by time: four or more from one sender, a
     /// minute apart at most.
@@ -1241,7 +1296,7 @@ struct EncryptionNote: View {
     @Environment(\.sb) private var sb
 
     var body: some View {
-        // Quiet, as the other notices (NSH's): centred text on the canvas, no card.
+        // Quiet, as the other notices: centred text on the canvas, no card.
         let note = HStack(alignment: .firstTextBaseline, spacing: 6) {
             Glyph(.lock, size: 13).foregroundStyle(sb.mutedFg).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
             Text("Messages and calls are end-to-end encrypted. Only the people in this chat can read or listen to them.")

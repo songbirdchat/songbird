@@ -107,6 +107,10 @@ object AppModel {
     /** A call going on on another of this account's devices, which this one may carry on. */
     var elsewhere by mutableStateOf<CallElsewhere?>(null); private set
     var chats by mutableStateOf<List<ChatEntry>>(emptyList()); private set
+    // The shell can survive a full restart between two frames.
+    var storeGeneration by mutableIntStateOf(0); private set
+    // Edits outside the current 80 rows do not change the live conversation.
+    var historyRevision by mutableIntStateOf(0); private set
     // A group commit can change roles without adding a chat message.
     var chatDetailsRevision by mutableIntStateOf(0); private set
     var conversation by mutableStateOf(ConversationView(null, emptyList(), emptyList())); private set
@@ -254,6 +258,7 @@ object AppModel {
                 if (openedAccount == null && prefs.getBoolean("onboarded", false)) onboarded = false
                 if (!restarting && !onboarded) chat.songbird.app.onboarding.Onboarding.current.resumeRegistration(core)
                 link = core.link()
+                storeGeneration++
                 adopt(core.settings())
                 plan = core.plan()
             }
@@ -403,9 +408,14 @@ object AppModel {
             is CoreEvent.ChatChanged, CoreEvent.Lagged -> {
                 GroupPhotos.invalidate((event as? CoreEvent.ChatChanged)?.chat)
                 chatDetailsRevision++
+                historyRevision++
                 LiveLocation.changed()
             }
-            CoreEvent.Changed -> LiveLocation.changed()
+            is CoreEvent.Status -> if (conversation.chat != null && conversation.messages.none { it.id.contentEquals(event.id) }) historyRevision++
+            CoreEvent.Changed -> {
+                historyRevision++
+                LiveLocation.changed()
+            }
             is CoreEvent.Notice -> Notices.show(event.notice)
             is CoreEvent.Security -> securityAlert = event.alert
             is CoreEvent.SaveToPhotos -> scope.launch {

@@ -43,8 +43,32 @@ struct Stories {
     _watch: Vec<Subscription>,
 }
 
-fn available(c: &ChatItem) -> bool {
-    c.kind == ChatKind::Direct && !c.blocked && !c.locked && !c.request
+fn available(c: &ChatItem, me: Option<[u8; 16]>) -> bool {
+    me.is_some_and(|id| id != c.id)
+        && c.kind == ChatKind::Direct
+        && !c.blocked
+        && !c.locked
+        && !c.request
+}
+
+impl Item {
+    /// Our own frames come from the account store, without a corresponding chat.
+    /// This exception belongs only to the feed, never to the audience picker.
+    fn label<'a>(
+        &self,
+        me: Option<[u8; 16]>,
+        chat: Option<&'a ChatItem>,
+        now: u64,
+    ) -> Option<&'a str> {
+        if self.end <= now {
+            return None;
+        }
+        if self.author == me? {
+            return Some("You");
+        }
+        chat.filter(|c| c.id == self.author && available(c, me))
+            .map(|c| c.title.as_str())
+    }
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -93,8 +117,10 @@ impl Stories {
     fn expire(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         let before = self.frames.len();
+        let app = self.model.read(cx);
+        let me = app.account.map(|a| a.id);
         self.frames
-            .retain(|f| f.end > now && self.model.read(cx).chat(f.author).is_some_and(available));
+            .retain(|f| f.label(me, app.chat(f.author), now).is_some());
         if self.frames.len() != before {
             if !self
                 .frames
@@ -280,6 +306,7 @@ impl Stories {
                         this.chosen.clear();
                         this.preview = None;
                         this.draft.clear();
+                        this.refresh(cx);
                         toast::show(format!("Shared with {sent} of {count} for 24 hours"), cx);
                     }
                     _ => toast::show(
@@ -310,22 +337,20 @@ impl Render for Stories {
         if !ready {
             return body;
         }
-        let chats = self
-            .model
-            .read(cx)
+        let app = self.model.read(cx);
+        let me = app.account.map(|a| a.id);
+        let now = now_ms();
+        let chats = app
             .chats
             .iter()
-            .filter(|c| available(c))
+            .filter(|c| available(c, me))
             .map(|c| (c.id, c.title.clone()))
             .collect::<Vec<_>>();
         for (i, f) in self.frames.iter().enumerate().rev() {
             let (author, id) = (f.author, f.id);
-            let Some((_, name)) = chats.iter().find(|(a, _)| *a == author) else {
+            let Some(name) = f.label(me, app.chat(author), now) else {
                 continue;
             };
-            if f.end <= now_ms() {
-                continue;
-            }
             let mime = f.mime.clone();
             let open = self.viewing == Some((author, id));
             body = body.child(
@@ -396,12 +421,11 @@ impl Render for Stories {
         body = body.child(swatches).child(section_title("Audience", l));
         let visible: BTreeSet<_> = chats.iter().map(|(id, _)| *id).collect();
         self.chosen.retain(|id| visible.contains(id));
-        let app = self.model.read(cx);
         let mut lists = vec![(
             "★ Favourites".to_string(),
             app.chats
                 .iter()
-                .filter(|c| available(c) && c.state.favourite)
+                .filter(|c| available(c, me) && c.state.favourite)
                 .map(|c| c.id)
                 .collect::<BTreeSet<_>>(),
         )];
@@ -409,7 +433,7 @@ impl Render for Stories {
             let ids = app
                 .chats
                 .iter()
-                .filter(|c| available(c) && c.state.lists.contains(name))
+                .filter(|c| available(c, me) && c.state.lists.contains(name))
                 .map(|c| c.id)
                 .collect();
             lists.push((format!("▤ {name}"), ids));
@@ -527,7 +551,10 @@ impl Render for Stories {
                                     if !this.busy
                                         && this.chosen == selected
                                         && selected.iter().all(|id| {
-                                            this.model.read(cx).chat(*id).is_some_and(available)
+                                            let model = this.model.read(cx);
+                                            model.chat(*id).is_some_and(|c| {
+                                                available(c, model.account.map(|a| a.id))
+                                            })
                                         })
                                     {
                                         this.share(cx);
@@ -562,4 +589,75 @@ fn frame(palette: usize, text: &str, photo: Option<Arc<Image>>) -> gpui_kit::Div
             )
         })
         .child(text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn my_story_does_not_require_a_chat_with_myself() {
+        let own = Item {
+            id: [2; 16],
+            author: [3; 16],
+            text: String::new(),
+            palette: 0,
+            end: 100,
+            mime: String::new(),
+        };
+        assert_eq!(own.label(Some(own.author), None, 99), Some("You"));
+        assert_eq!(own.label(Some(own.author), None, 100), None);
+        assert_eq!(own.label(None, None, 99), None);
+        assert_eq!(own.label(Some([4; 16]), None, 99), None);
+    }
+
+    #[test]
+    fn unavailable_contacts_do_not_appear_as_story_authors_or_in_the_audience() {
+        use songbird_session::ChatState;
+        let me = Some([5; 16]);
+        let frame = Item {
+            id: [2; 16],
+            author: [3; 16],
+            text: String::new(),
+            palette: 0,
+            end: 100,
+            mime: String::new(),
+        };
+        let mut chat = ChatItem {
+            id: frame.author,
+            kind: ChatKind::Direct,
+            left_group: false,
+            title: "River".into(),
+            last_ms: 0,
+            preview: String::new(),
+            last_mine: false,
+            last_status: None,
+            unread: 0,
+            request: false,
+            blocked: false,
+            state: ChatState::default(),
+            muted: false,
+            locked: false,
+            draft: String::new(),
+            timer_secs: 0,
+            verified: false,
+            mentions: 0,
+            last_author: String::new(),
+            last_voice: false,
+        };
+        assert_eq!(frame.label(me, Some(&chat), 99), Some("River"));
+        assert_eq!(frame.label(me, Some(&chat), 100), None);
+        assert!(!available(&chat, Some(chat.id)));
+        assert!(!available(&chat, None));
+        for mode in 0..4 {
+            chat.request = mode == 0;
+            chat.locked = mode == 1;
+            chat.blocked = mode == 2;
+            if mode == 3 {
+                chat.kind = ChatKind::Group;
+            }
+            assert_eq!(frame.label(me, Some(&chat), 99), None);
+            assert!(!available(&chat, me));
+        }
+    }
 }

@@ -389,15 +389,30 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let model = model(cx);
         let nav = nav::state(cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search settings")
+                .clean_on_escape()
+        });
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe(&nav, |_, _, cx| cx.notify()),
-            cx.subscribe(&search, |_: &mut List, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this: &mut List, search, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => {
+                        let query = search.read(cx).value();
+                        if !query.trim().is_empty()
+                            && let Some(&first) = found(&query).first()
+                        {
+                            this.go(first, window, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            ),
         ];
         let core = core(cx);
         let now = core.presence().get();

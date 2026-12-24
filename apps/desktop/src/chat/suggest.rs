@@ -383,37 +383,23 @@ impl Conversation {
                 .into_any_element(),
         )
     }
+}
 
-    /// Sends `written` with its emoticons as pictures inside it.
-    pub(super) fn send_with_emoticons(
-        &mut self,
-        text: String,
-        put: Vec<Put>,
-        reply: Option<([u8; 16], [u8; 16])>,
-        cx: &mut Context<Self>,
-    ) {
-        let chat = self.chat;
-        self.act(
-            None,
-            "Couldn't send the message",
-            cx,
-            move |core| async move {
-                let mut pictures = Vec::with_capacity(put.len());
-                for p in put {
-                    let bytes = core.pack_item(p.pack, p.object).await?;
-                    pictures.push(OutgoingPicture {
-                        bytes,
-                        description: p.shortcode,
-                    });
-                }
-                let sent = core
-                    .send_text_with_pictures(chat, text, pictures, reply)
-                    .await;
-                let _saved = core.set_draft(chat, String::new()).await;
-                sent
-            },
-        );
+/// Resolve inline pictures on the core runtime. A missing pack is a send
+/// failure too, so let the same composer recovery path handle it.
+pub(super) async fn pictures(
+    core: &songbird_session::Core,
+    put: Vec<Put>,
+) -> Result<Vec<OutgoingPicture>, songbird_session::CoreError> {
+    let mut pictures = Vec::with_capacity(put.len());
+    for p in put {
+        let bytes = core.pack_item(p.pack, p.object).await?;
+        pictures.push(OutgoingPicture {
+            bytes,
+            description: p.shortcode,
+        });
     }
+    Ok(pictures)
 }
 
 #[cfg(test)]

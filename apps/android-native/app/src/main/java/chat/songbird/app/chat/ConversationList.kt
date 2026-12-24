@@ -266,7 +266,7 @@ private sealed interface ListRow {
 }
 
 /**
- * The messages (..12), newest at the bottom of a reversed list: day and pause labels, runs,
+ * The messages, newest at the bottom of a reversed list: day and pause labels, runs,
  * security lines, member changes and calls placed by time; following the newest message while at
  * the end, else counting it on Jump to latest; older pages loaded on the way up.
  */
@@ -400,7 +400,8 @@ fun MessageList(
         // Never acknowledge a newer core snapshot before its rows have reached Compose.
         val current = core.conversation()
         if (!current.chat.contentEquals(state.chatId) ||
-            !current.messages.lastOrNull()?.id.contentEquals(last?.id)) return@LaunchedEffect
+            !current.messages.lastOrNull()?.id.contentEquals(last?.id) ||
+            !current.messages.lastOrNull()?.author.contentEquals(last?.author)) return@LaunchedEffect
         unseen = 0
         runCatching { core.markRead(state.chatId) }
     }
@@ -721,7 +722,7 @@ private fun MenuRow(title: String, icon: Icon?, danger: Boolean = false, onClick
 @Composable
 fun EncryptionNote(onTap: (() -> Unit)?, modifier: Modifier = Modifier) {
     val t = sb
-    // Quiet, as the other notices (NSH's): centred text on the canvas, no card.
+    // Quiet, as the other notices: centred text on the canvas, no card.
     Box(modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
         Row(
             Modifier.widthIn(max = 360.dp).clip(RoundedCornerShape(8.dp))

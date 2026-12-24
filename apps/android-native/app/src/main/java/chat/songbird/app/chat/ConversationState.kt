@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import chat.songbird.app.core.AppModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import chat.songbird.design.toast
 import chat.songbird.core.GroupChange
 import chat.songbird.core.GroupDetails
@@ -50,7 +53,7 @@ class ConversationState(val chatId: ByteArray) {
         var pages = 0
         while (!shown() && !noMoreOlder && pages < 40) {
             val first = messages(live()).firstOrNull() ?: break
-            loadOlder(first.sentMs)
+            if (!loadOlder(first.sentMs)) break
             pages++
         }
         if (shown()) jumpTo = id else toast("That message is no longer in this chat.")
@@ -91,17 +94,55 @@ class ConversationState(val chatId: ByteArray) {
         return older.filter { o -> ids.none { it.second.contentEquals(o.id) } } + live
     }
 
-    suspend fun loadOlder(before: ULong) {
-        val core = AppModel.core ?: return
-        if (loadingOlder || noMoreOlder) return
+    suspend fun loadOlder(before: ULong): Boolean {
+        if (loadingOlder || noMoreOlder) return false
+        val anchor = older.firstOrNull() ?: live().firstOrNull() ?: return false
+        if (anchor.sentMs != before) return false
         loadingOlder = true
-        try {
-            val page = runCatching { core.messages(chatId, before, 60u) }.getOrDefault(emptyList())
-            if (page.size < 60) noMoreOlder = true
-            older = page + older
+        return try {
+            readPage(anchor, refreshing = false)
         } finally {
             loadingOlder = false
         }
+    }
+
+    /** The first live row has advanced, or another device changed an older message. */
+    suspend fun refreshHistory() {
+        if (older.isEmpty() && !noMoreOlder) return
+        if (!AppModel.ready || AppModel.conversation.chat?.contentEquals(chatId) != true) return
+        val latest = live()
+        if (latest.size < 80) {
+            older = emptyList()
+            noMoreOlder = false
+            return
+        }
+        readPage(latest.first(), refreshing = true)
+    }
+
+    private suspend fun readPage(anchor: MessageEntry, refreshing: Boolean): Boolean {
+        val core = AppModel.core ?: return false
+        val request = HistoryPage(refreshing)
+        val snapshot = older
+        val before = anchor.sentMs.takeUnless { it == ULong.MAX_VALUE }?.plus(1uL)
+        val rows = try {
+            core.messages(chatId, before, request.limit.toUInt())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A parked or restarting store does not mean history is exhausted.
+            return false
+        }
+        currentCoroutineContext().ensureActive()
+        if (AppModel.core !== core || AppModel.conversation.chat?.contentEquals(chatId) != true) return false
+        if (snapshot !== older) return false
+        val current = if (refreshing) live().firstOrNull() else older.firstOrNull() ?: live().firstOrNull()
+        if (current == null || !current.id.contentEquals(anchor.id) || !current.author.contentEquals(anchor.author)) return false
+        val result = request.merge(rows, anchor, snapshot) { a, b ->
+            a.id.contentEquals(b.id) && a.author.contentEquals(b.author)
+        } ?: return false
+        older = result.items
+        noMoreOlder = result.exhausted
+        return true
     }
 
     suspend fun refreshDetails(group: Boolean) {

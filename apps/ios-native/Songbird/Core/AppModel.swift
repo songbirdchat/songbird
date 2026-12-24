@@ -38,13 +38,15 @@ final class AppModel {
     private(set) var restarting = false
     /// SwiftUI can coalesce a fast restart into one redraw while the app is away.
     private(set) var storeGeneration = 0
+    /// An edit outside the current 80 rows leaves the live conversation unchanged.
+    private(set) var historyRevision = 0
     private(set) var account: AccountInfo? {
         didSet { if oldValue?.id != account?.id { gifShelf = GifShelf() } }
     }
     private(set) var link: LinkState = .off
     private(set) var call: CallInfo?
-    /// A call going on on another of this account's devices, which this phone may carry on
-    ///: "On a call with Mara on Radu's MacBook · Switch here".
+    /// A call going on on another of this account's devices, which this phone may carry on:
+    /// "On a call with Mara on Radu's MacBook · Switch here".
     private(set) var elsewhere: CallElsewhere?
     private(set) var chats: [ChatEntry] = []
     private(set) var conversation = ConversationView(chat: nil, messages: [], security: [])
@@ -101,7 +103,7 @@ final class AppModel {
     @ObservationIgnored private var fetchingPhoto: Set<Data> = []
     @ObservationIgnored private var path = NWPathMonitor()
     /// The conversation shown before the core started again, kept until it is open again.
-    @ObservationIgnored private(set) var keptConversation = false
+    private(set) var keptConversation = false
 
     private init() {}
 
@@ -324,7 +326,7 @@ final class AppModel {
         guard conversation.chat == nil || conversation.chat == id else { return }
         keptConversation = false
         if !ready { conversation = ConversationView(chat: nil, messages: [], security: []) }
-        try? core?.closeChat()
+        if let core, core.conversation().chat == id { try? core.closeChat() }
     }
 
     /// This phone's name as the person set it in Settings → General → About. Without Apple's
@@ -404,10 +406,18 @@ final class AppModel {
         case .profileRefreshed(let account):
             refreshPerson(account)
         case .chatChanged(let chat):
+            historyRevision &+= 1
             NotificationCenter.default.post(name: Self.chatDetailsChanged, object: chat)
         case .lagged:
+            historyRevision &+= 1
             NotificationCenter.default.post(name: Self.chatDetailsChanged, object: nil)
-        case .changed, .status, .published:
+        case .status(let id, _):
+            if conversation.chat != nil, !conversation.messages.contains(where: { $0.id == id }) {
+                historyRevision &+= 1
+            }
+        case .changed:
+            historyRevision &+= 1
+        case .published:
             break
         }
     }
