@@ -1,0 +1,31 @@
+id	journey	expected
+REG	Create with invite, reject invalid code, retry and claim username	Duplicate submissions create one account. Back never repeats registration
+REC	Set PIN and passkey, save recovery material, restore, cancel, re-register	Mismatched credentials fail safely. Only the selected account opens
+ID	Edit profile, About, username and temporary status, remove avatar	Audience and expiry hold after reload and on a second device
+FIND	Discover by name and QR, invite, accept or refuse request, block then unblock	No unsolicited playback receipt. Unblock never replays withheld content
+CHAT	Send text, RTL, emoji and long Unicode. Reply, edit, forward, select, react, delete	Stable ordering, single delivery, attribution, and appropriate confirmation
+SIGNAL	Typing, presence, read, played and group receipts, nudges	Respect recipients, preference changes, request state and blocks at send and display
+TEMP	View once and disappearing text and media	Expiry removes visible and persisted access even during viewing
+MEDIA	Pick, capture, record, edit, caption, upload, download, play and save media, document and album	Retry interrupted work once. Preserve ordering, clean temporary files
+GIF	Search and trend, page, switch category, tap, hold, trim, edit a copy, favorite, clear recents	Correct result and animation, local isolation, bounded provider failure
+ART	Emoji search, custom reactions, stickers, pack import, trim sound, send animation	Preview matches receipt. No wrong-account favorites
+MAP	Share current or live location, request and revoke, pan and zoom	Accuracy and duration honored. Stop sharing also stops updates
+POLL	Create poll and quiz, change vote concurrently and inspect voters	Counts and voter visibility match options and group membership
+GROUP	Create, rename, add, approve, remove, promote, demote, leave or delete	Server enforces roles, removed members receive no future messages
+SPACE	Create Space, attach group, administer announcements, broadcast and channel	Posting and member permissions survive reconnect
+STUDIO	Create Story with text, stickers, crop, rotate, flip, straighten, audio, photo or clip	Pinch, drag, undo, discard and preview agree with final post
+AUDIENCE	Edit Close friends, folder and individual selection, search, cancel, share	Only reviewed eligible accounts receive a frame. Block and opt-out purge
+VIEW	Watch, pause, skip, swipe, inspect viewers, expire or delete one post	No rail receipt. Deduplicate consented views. Retain unaffected posts
+CALL	Voice and video, group, screen share, links, lobby, handoff and interruption	One active session, verified participants, route restored and media stopped
+PUSH	Wake, foreground alert, lock, mute, sound import, per-chat override and delete	Respect preview, lock and mute choices. Missing file uses safe default
+LIST	Search chats and settings, archive, pin, mute, filter, folder, star, return via tab	Restore focus, scroll and selection without stale rows or draft loss
+THEME	Light, dark, dynamic text, wallpaper, scenes, bubble colors and alternate icon	Legible full controls and retained appearance after relaunch
+LOCK	Biometric lock, privacy cover, screen share, deep link into locked chat	No app switcher snapshot, notification or deep-link disclosure
+LINK	Link, transfer history, receive sync, revoke, attempt further delivery	Only approved devices receive ordered updates. Revocation persists
+VAULT	Local and remote backup, cancel, resume, restore, change account	Recover exact chosen content, preserve previous snapshot through interruption
+PLAN	Sandbox purchase, restore, redeem twice, revoke, family invitation	No duplicate entitlement, private support and accurate expiry
+CARE	Parental linking, supervision, reporting and sealed support	Correct roles, explicit consent and minimal reports
+DATA	Manage cache, auto-download, storage limits and account deletion	No orphaned readable data. Local erasure survives restart
+ROUTE	Proxy setup, change server, failover, invalid certificate, reconnect	Fail closed, preserve pending work and disclose degraded state
+STORE	ACK, repeated send, reconnect, concurrent takeover, lost mailbox and replay	Store before confirmation, no gaps or duplicate app delivery, bounded retention
+OBS	Inspect service startup, health, metrics and failure logs	No identifiers, secrets, addresses, text or media in telemetry
