@@ -273,6 +273,8 @@ struct SceneCanvas: View {
                                 LoopingVideo(url: movie.url).id(ObjectIdentifier(movie))
                             }
                         }
+                        // Apply scene opacity once, after the video covers its fallback poster.
+                        .compositingGroup()
                         .frame(width: rect.width, height: rect.height)
                         .offset(x: rect.minX, y: rect.minY)
                 }

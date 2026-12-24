@@ -53,6 +53,59 @@ final class SceneTests: XCTestCase {
         return url
     }
 
+    /// A red fallback makes even a faint copy behind the grayscale movie detectable.
+    @MainActor func testDimmedMovieReplacesPoster() async throws {
+        let url = try await Self.clip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let size = CGSize(width: 96, height: 64)
+        let poster = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let art = SceneArt.video(SceneMovie(installed: url), poster: poster, size: size)
+        func canvas(_ strength: UInt16, live: Bool = true) -> some View {
+            let frame = SceneFrame(x: 500, y: 500, zoom: 100, strength: strength)
+            return SceneCanvas(art: art, frame: frame, live: live)
+                .opacity(frame.opacity).background(.black).environment(\.scenePhase, .active)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: canvas(100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<100 where players(in: host.view).first?.playerLayer.isReadyForDisplay != true {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(players(in: host.view).first?.playerLayer.isReadyForDisplay == true)
+        let original = try XCTUnwrap(player(in: host.view))
+        func sample() async throws -> (red: Int, green: Int) {
+            try await Task.sleep(for: .milliseconds(200))
+            let bounds = host.view.bounds
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                                  bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            UIGraphicsPushContext(context)
+            defer { UIGraphicsPopContext() }
+            let rect = bounds.offsetBy(dx: -bounds.midX, dy: -bounds.midY)
+            XCTAssertTrue(host.view.drawHierarchy(in: rect, afterScreenUpdates: true))
+            let pixel = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            return (Int(pixel[0]), Int(pixel[1]))
+        }
+        for strength: UInt16 in [50, 14] {
+            host.rootView = canvas(strength)
+            let color = try await sample()
+            XCTAssertTrue(player(in: host.view) === original)
+            XCTAssertGreaterThan(color.green, 0)
+            XCTAssertLessThanOrEqual(color.green, Int(strength) * 255 / 100 + 1)
+            XCTAssertEqual(color.red, color.green, accuracy: 5)
+        }
+        host.rootView = canvas(50, live: false)
+        let still = try await sample()
+        XCTAssertEqual(still.red, 128, accuracy: 3)
+        XCTAssertEqual(still.green, 0)
+    }
+
     @MainActor func testLoopOnlyInActiveVisibleScenes() async throws {
         let url = try await Self.clip()
         defer { try? FileManager.default.removeItem(at: url) }
