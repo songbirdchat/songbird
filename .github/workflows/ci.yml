@@ -30,6 +30,23 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  places:
+    name: native geocoder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: crates/places
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+        working-directory: .
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+
   checks:
     name: quality bar (cargo xtask ci fast)
     runs-on: ubuntu-24.04
@@ -287,7 +304,7 @@ jobs:
             https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
           echo "cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  $RUNNER_TEMP/age.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP" age/age age/age-keygen
-      - name: invariants on Iggy; mailbox on Iggy and SurrealDB; cluster mode and routing on Valkey; SurrealDB RPC client; S3 client on RustFS; jobs, registry, api, push and gate (no skipping)
+      - name: Run live integration tests against the local service stack
         run: |
           set -a; . ./.env; set +a
           export SONGBIRD_TEST_SURREALDB="127.0.0.1:${SB_PORT_SURREALDB:-47800}"
@@ -312,7 +329,7 @@ jobs:
           export SONGBIRD_TEST_LIVEKIT="http://127.0.0.1:${SB_PORT_LIVEKIT:-47880}"
           export SONGBIRD_TEST_LIVEKIT_KEY="$LIVEKIT_API_KEY"
           export SONGBIRD_TEST_LIVEKIT_SECRET="$LIVEKIT_API_SECRET"
-          # Jobs on valkey-jobs (persistent); the whole stack for api and integration tests.
+          # Jobs on valkey-jobs (persistent); the whole stack for api and the integration suite.
           export SONGBIRD_TEST_VALKEY_JOBS="redis://:${VALKEY_JOBS_PASSWORD}@127.0.0.1:${SB_PORT_VALKEY_JOBS:-47380}/"
           export SONGBIRD_REQUIRE_STACK=1
           # Backups: restore against tampering on RustFS and SurrealDB with the age tool.
@@ -466,6 +483,10 @@ jobs:
         with:
           tofu_version: 1.13.9
           tofu_wrapper: false
+      - name: private Photon index import and rollback
+        run: |
+          bash -n deploy/dev-vps/deploy.sh
+          python3 -B deploy/dev-vps/photon/test_install.py
       - name: tofu fmt and validate (both providers)
         run: deploy/bin/validate-iac tofu
       - name: ansible syntax and lint

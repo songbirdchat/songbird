@@ -51,6 +51,7 @@ members = [
 # Fuzz targets need nightly and libFuzzer; they live outside the workspace (see fuzz/README.md).
 # The phones' core links call media (libwebrtc): its own workspace, as apps/calls-media.
 exclude = [
+    "crates/places",
     "fuzz",
     "tools/libsignal-vectors",
     "tools/openmls-vectors",
@@ -67,7 +68,7 @@ license = "LicenseRef-Proprietary"
 repository = "https://github.com/songbirdchat/songbird"
 
 [workspace.dependencies]
-#. Upstream OpenMLS, using the same stable release across clients.
+# Upstream OpenMLS, using the same stable release across clients.
 openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
 # Stickers made on the device: decoding with limits, resizing and lossless WebP, in pure
 # Rust (no libwebp or libpng in the core). The desktop app already used this version. `gif` reads

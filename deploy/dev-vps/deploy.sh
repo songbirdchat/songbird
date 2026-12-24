@@ -75,25 +75,9 @@ maps)
        --pmtiles /tiles.pmtiles --s3 rustfs:9000 --bucket songbird-attachments"
   exit 0 ;;
 photon)
-  # GraphHopper's Photon 1.x database for Europe (OpenStreetMap, ODbL), streamed and unpacked
-  # (no archive kept on disk), checked against its published MD5 by a second read of the
-  # stream; then the service starts.
+  # Stage and verify the full multi-stream archive before touching the live mount.
   r "cd $remote/deploy && docker build -q -t songbird-photon:dev photon" >/dev/null
-  r "set -eu
-     url=https://download1.graphhopper.com/public/europe/photon-db-europe-1.0-latest.tar.bz2
-     want=\$(curl -fsSL \$url.md5 | cut -d' ' -f1)
-     rm -rf $remote/photon.new && install -d -m 0755 $remote/photon.new
-     curl -fsSL --retry 5 \$url | tee >(md5sum | cut -d' ' -f1 > $remote/photon.new.md5) \
-       | bzip2 -dc | tar -x -C $remote/photon.new
-     for _ in \$(seq 1 120); do [ -s $remote/photon.new.md5 ] && break; sleep 1; done
-     got=\$(cat $remote/photon.new.md5); rm -f $remote/photon.new.md5
-     [ \"\$got\" = \"\$want\" ] || { echo \"photon: MD5 \$got, want \$want\" >&2; rm -rf $remote/photon.new; exit 1; }
-     [ -d $remote/photon.new/photon_data ] || { echo 'photon: no photon_data in the archive' >&2; exit 1; }
-     chown -R 65532:65532 $remote/photon.new
-     $compose --profile places stop photon 2>/dev/null || true
-     rm -rf $remote/photon && mv $remote/photon.new $remote/photon
-     echo '  photon index loaded'"
-  r "$compose --profile places up -d --wait photon"
+  r "python3 -I -" < deploy/dev-vps/photon/install.py
   exit 0 ;;
 up) ;;
 *) echo "unknown command $cmd" >&2; exit 1 ;;
@@ -102,7 +86,7 @@ esac
 echo "== source"
 r "install -d -m 0755 $remote/src $remote/deploy"
 # Sync the server workspace without local settings or auxiliary worktrees.
-rsync -az --delete --exclude target --exclude .git --exclude '.env*' --include '/.cargo/' --exclude '/.*' \
+rsync -az --delete --exclude target --exclude .git --exclude '.env*' --include '/.cargo/' --include '/.config/' --include '/.github/' --include '/.semgrep/' --exclude '/.*/' \
   --exclude /apps --exclude 'fuzz/corpus' --exclude 'fuzz/artifacts' --exclude '*.key' --exclude '*.pem' \
   ./ "$target:$remote/src/"
 rsync -az deploy/dev-vps/ deploy/compose/iggy-seccomp.json "$target:$remote/deploy/"

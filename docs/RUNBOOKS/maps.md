@@ -1,10 +1,15 @@
 # Maps and place search
 
-Songbird serves OpenStreetMap vector tiles (`GET /v1/maps/v1/<z>/<x>/<y>`) from one PMTiles
-archive in its own storage, and place search (`GET /v1/places/search`) from its own Photon, so
-no map company learns where users look or what they look for. Until the tiles are loaded, maps
-in the app show only the background and the attribution; until Photon runs, search says it isn't
-available (nearby places and naming a point still work, from the tiles).
+Check the failing route first. Songbird hosts both services and reads vector
+tiles from a PMTiles archive.
+
+| Symptom | Route | Check |
+| --- | --- | --- |
+| Background and attribution appear without streets | `GET /v1/maps/v1/<z>/<x>/<y>` | Archive availability and object storage access |
+| Text search is unavailable | `GET /v1/places/search` | Photon readiness and index status |
+
+Nearby features and point labels can still work from cached or available
+tiles during a search outage.
 
 ## Tiles: build and load (once, then about yearly)
 
@@ -59,7 +64,17 @@ available (nearby places and naming a point still work, from the tiles).
 checked while it streams) to `/opt/songbird/photon` and starts the `photon`
 service (profile `places`, private network only, 6 GB memory limit). The api reaches it at
 `[api.media.places] base_url` (`http://photon:2322`). To update, run the command again: it
-unpacks beside the old index and swaps.
+unpacks beside the old index and swaps. Use a host with Python 3.12 or later and
+space for both indexes plus 35 GB of free space. The importer supports concatenated
+bzip2 streams. It checks the publisher's MD5 for transfer errors and rejects unexpected
+paths, links and missing node data. Run only one update at a time.
+
+The new container must answer a private Bucharest query. On startup or query failure
+the installer attempts to restore the prior directory and restart it. After success
+the previous directory stays at `/opt/songbird/photon.previous`. Verify search from
+the app, then archive that directory before running another update. For a first
+install there is no previous directory. Check `docker compose --profile places ps`
+from `/opt/songbird/deploy` if a deployment was interrupted.
 
 ## Licence
 
