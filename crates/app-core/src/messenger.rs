@@ -1586,6 +1586,33 @@ impl<N: Net> Messenger<N> {
             .map(|_| ())
     }
 
+    /// Reserve a download for each recipient of the pointer, including sent copies.
+    /// A newly linked sender may have no own list yet. Refresh both signed lists before
+    /// upload: by the time delivery detects stale membership the grant is already fixed.
+    pub(crate) async fn attachment_fetches(
+        &mut self,
+        chat: &[u8; 16],
+        is_group: bool,
+    ) -> Result<usize> {
+        if is_group {
+            return Ok(self.group_devices(chat)?.len().saturating_sub(1).max(1));
+        }
+        let me = self.local.account;
+        let this = self.local.device;
+        let siblings = self
+            .devices_of(&me, true)
+            .await?
+            .iter()
+            .filter(|(d, _)| *d != this)
+            .count();
+        let peers = if chat == &me {
+            0
+        } else {
+            self.devices_of(chat, true).await?.len()
+        };
+        Ok((siblings + peers).max(1))
+    }
+
     /// The next file of pending message `id` still to upload, encrypted and ready to go
     /// without this `Messenger`; `None` once every file is uploaded or nothing is
     /// pending. The only network here is learning, once, how many devices will fetch it.
@@ -1617,12 +1644,7 @@ impl<N: Net> Messenger<N> {
         let Some((index, p)) = all.iter().enumerate().find(|(_, p)| p.object_id.is_empty()) else {
             return Ok(None);
         };
-        let fetches = if is_group {
-            self.group_devices(&chat)?.len().saturating_sub(1).max(1)
-        } else {
-            let theirs = self.devices_of(&chat, false).await?.len();
-            theirs + self.store.devices(&me)?.len().saturating_sub(1)
-        };
+        let fetches = self.attachment_fetches(&chat, is_group).await?;
         let idx = u32::try_from(index).map_err(|_| Error::Malformed)?;
         let plain = self.store.file(&me, id, idx)?.ok_or(Error::Malformed)?;
         let meta = crate::attachments::FileMeta {
@@ -1879,13 +1901,7 @@ impl<N: Net> Messenger<N> {
             height,
             ..Default::default()
         };
-        let fetches = if self.is_group(chat) {
-            self.group_devices(chat)?.len().saturating_sub(1).max(1)
-        } else {
-            let me = self.local.account;
-            self.devices_of(chat, false).await?.len()
-                + self.store.devices(&me)?.len().saturating_sub(1)
-        };
+        let fetches = self.attachment_fetches(chat, self.is_group(chat)).await?;
         let (mut pointer, ct) = crate::attachments::encrypt(art, &meta)?;
         let object = crate::attachments::upload(&self.net, &ct, fetches).await?;
         pointer.object_id = object.to_vec();
@@ -3804,13 +3820,7 @@ impl<N: Net> Messenger<N> {
         bytes: &[u8],
         meta: &crate::attachments::FileMeta,
     ) -> Result<[u8; 16]> {
-        let fetches = if self.is_group(chat) {
-            self.group_devices(chat)?.len().saturating_sub(1).max(1)
-        } else {
-            let me = self.local.account;
-            self.devices_of(chat, false).await?.len()
-                + self.store.devices(&me)?.len().saturating_sub(1)
-        };
+        let fetches = self.attachment_fetches(chat, self.is_group(chat)).await?;
         let (mut p, ct) = crate::attachments::encrypt(bytes, meta)?;
         let id = crate::attachments::upload(&self.net, &ct, fetches).await?;
         p.object_id = id.to_vec();

@@ -615,13 +615,7 @@ impl<N: Net> Messenger<N> {
             flags: 2, // FLAG_BORDERLESS
             ..Default::default()
         };
-        let fetches = if self.is_group(chat) {
-            self.group_devices(chat)?.len().saturating_sub(1).max(1)
-        } else {
-            let me = self.local.account;
-            self.devices_of(chat, false).await?.len()
-                + self.store.devices(&me)?.len().saturating_sub(1)
-        };
+        let fetches = self.attachment_fetches(chat, self.is_group(chat)).await?;
         let (mut ptr, ct) = crate::attachments::encrypt(art.bytes, &meta)?;
         let up = crate::attachments::upload(&self.net, &ct, fetches).await?;
         ptr.object_id = up.to_vec();
