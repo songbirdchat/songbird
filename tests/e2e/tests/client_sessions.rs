@@ -3595,6 +3595,58 @@ async fn receive_invite(p: &mut Person, gid: [u8; 16]) {
     .expect("verified invitation did not arrive");
 }
 
+/// A receipt can meet a lagging directory while another reply is already in transit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn receipt_mismatch_keeps_in_flight_replies_and_reschedules_delivery() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    alice.core.send_text(&bob.account, "hello").await.unwrap();
+    let _ = next_message(&mut bob).await;
+    bob.core.accept_request(&alice.account).await.unwrap();
+    bob.core
+        .send_text(&alice.account, "accepted")
+        .await
+        .unwrap();
+    let _ = next_message(&mut alice).await;
+
+    let first = bob.core.send_text(&alice.account, "one").await.unwrap();
+    let second = bob.core.send_text(&alice.account, "two").await.unwrap();
+    // Receive the first message without pumping its receipt yet.
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), alice.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Event::Deliver { seq, envelope } = ev {
+            let r = alice.core.receive(&envelope).await.unwrap();
+            alice.core.net().ws.ack(seq).await.unwrap();
+            if matches!(r, Received::Message(m) if m.id == first) {
+                break;
+            }
+        }
+    }
+
+    let delay = Arc::new(AtomicU32::new(0));
+    let heard = Arc::clone(&delay);
+    alice
+        .core
+        .on_outbox_waiting(move |ms| heard.store(ms, SeqCst));
+    // Both the initial receipt and its refresh encounter the same stale snapshot.
+    alice.core.net().mismatch_silent.store(2, SeqCst);
+    assert_eq!(
+        alice.core.flush_receipts().await,
+        Err(songbird_app_core::Error::Server(409))
+    );
+    assert!(alice.core.receipts_waiting().unwrap());
+    assert_eq!(alice.core.net().mismatch_silent.load(SeqCst), 0);
+    assert_eq!(next_message(&mut alice).await.id, second);
+    assert!(!alice.core.receipts_waiting().unwrap());
+    assert!(delay.load(SeqCst) > 0);
+    assert_eq!(alice.core.net().unsealed.load(SeqCst), 0);
+}
+
 /// A delivery snapshot can lag the signed list. Retain the verified session
 /// for in-flight replies and retry the original outbox item after catch-up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

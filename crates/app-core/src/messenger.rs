@@ -3158,7 +3158,13 @@ impl<N: Net> Messenger<N> {
                     }
                     refreshed = Some(fresh);
                 }
-                SendStatus::DeviceMismatch(m) => {
+                SendStatus::DeviceMismatch(mut m) => {
+                    // A sending replica can temporarily report a current device as
+                    // extra. For receipts, let the signed list refresh remove actual
+                    // departures. Discarding a current session loses replies in flight.
+                    if matches!(&content.body, Some(Body::Receipt(_))) {
+                        m.extra.clear();
+                    }
                     if !accepting {
                         self.on_mismatch(to, &m)?;
                     }
@@ -4193,7 +4199,7 @@ impl<N: Net> Messenger<N> {
         }
         let mut kept = Vec::new();
         let mut first_error = None;
-        let mut keys_pending = false;
+        let mut retry_soon = false;
         for (author, ids) in receipts::by_author(&pending) {
             let result = self
                 .send_receipt(&author, &ids, receipt_message::Kind::Delivered)
@@ -4205,7 +4211,7 @@ impl<N: Net> Messenger<N> {
                     log::info!("a delivered receipt was dropped: its author is gone");
                 }
                 Err(e) => {
-                    keys_pending |= e == Error::KeysPending;
+                    retry_soon |= matches!(e, Error::KeysPending | Error::Server(409));
                     kept.extend(ids.iter().map(|id| (author, *id)));
                     first_error.get_or_insert(e);
                 }
@@ -4213,9 +4219,9 @@ impl<N: Net> Messenger<N> {
         }
         self.store
             .put_secret(receipts::KEY, &receipts::encode(&kept))?;
-        // An author's device with no keys yet: tried again shortly with the outbox, not at the
-        // next tick a minute away.
-        if keys_pending {
+        // A newly linked device may still be publishing keys or waiting for the
+        // send replica to catch up. Use the existing outbox timer.
+        if retry_soon {
             self.left_waiting(KEYS_RETRY_MS);
         }
         first_error.map_or(Ok(()), Err)
