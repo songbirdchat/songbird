@@ -1,0 +1,32 @@
+Songbird desktop video tools
+
+ffmpeg and ffprobe are separate command-line programs from FFmpeg 9.1
+(https://ffmpeg.org). They include the x264 H.264 encoder from VideoLAN
+(https://www.videolan.org/developers/x264.html), revision
+b35605ace3ddf7c1a5d67a2eb553f034aef41d55.
+
+Copyright belongs to the respective FFmpeg and x264 authors. See the
+copyright notices in the enclosed sources and x264-AUTHORS. These tools
+use the GNU General Public License, version 2 or any later version, and
+are provided WITHOUT ANY WARRANTY, including merchantability or fitness
+for a particular purpose. See COPYING.GPLv2, LICENSE.md and x264-COPYING.
+
+This directory contains the complete upstream source archives used
+without patches, the build-only pkgconf source and the build script.
+To rebuild offline on your target platform, copy this directory somewhere
+writable, install Bash, GNU Make, tar with xz/gzip, a C compiler and
+sha256sum or shasum. Use NASM on x86-64. Use Xcode Command Line Tools on
+Apple silicon, GCC on Linux or a native MSYS2 UCRT64 shell with MinGW GCC
+on Windows. Pick an empty output path without spaces and run
+
+    bash ./build-media-tools.sh /absolute/path/to/output
+
+To cross-build Windows ARM64 from Apple silicon, also put the official
+llvm-mingw-20261215-ucrt-macos-universal.tar.xz from the LLVM-MinGW
+20261215 release in the output's download directory. Use the same command
+with SONGBIRD_MEDIA_TARGET=windows-arm64 and SONGBIRD_MEDIA_OFFLINE=1.
+The cross-build checks the pinned compiler digest before extraction.
+
+The two rebuilt programs are in the output's bin directory. The script
+checks the pinned hashes before extracting the archives. The programs
+run locally and do not require any download at runtime.

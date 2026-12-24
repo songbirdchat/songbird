@@ -311,7 +311,15 @@ impl Stories {
         self.frames.iter().any(|f| {
             self.viewing == Some((f.author, f.id))
                 && f.label(app.me(), app.chat(f.author), now_ms()).is_some()
-                && f.reportable(app.me(), self.photo.is_some() || self.playing.is_some())
+                && f.reportable(
+                    app.me(),
+                    self.photo.is_some()
+                        || self.playing.is_some()
+                        || self
+                            .motion
+                            .as_ref()
+                            .is_some_and(|motion| motion.read(cx).advanced),
+                )
         })
     }
 
@@ -328,21 +336,41 @@ impl Stories {
         let index = sequence(&self.frames, author, now).position(|item| item.id == id)?;
         let count = sequence(&self.frames, author, now).count();
         let pending = self.busy;
+        let motion = self.motion.as_ref().map(|m| m.read(cx));
         let status = if f.mime.is_empty() || self.photo.is_some() {
             None
         } else if pending {
             Some("Loading story…")
         } else if self.playing.is_some() {
             Some("Playing audio")
-        } else if f.mime == "video/mp4" {
-            Some("Open this video on your phone")
+        } else if let Some(m) = motion {
+            Some(if m.failed {
+                "Video preview unavailable"
+            } else {
+                "Silent preview"
+            })
         } else {
             Some("Media unavailable")
         };
         let w = (f32::from(window.viewport_size().width) - 90.)
             .clamp(120., 348.)
-            .min(((f32::from(window.viewport_size().height) - 225.) * 9. / 16.).max(156.));
-        let content = canvas(w, f.palette, f.font, &f.text, self.photo.clone());
+            .min(
+                ((f32::from(window.viewport_size().height)
+                    - if motion.is_some() { 278. } else { 225. })
+                    * 9.
+                    / 16.)
+                    .max(124.),
+            );
+        let content = canvas(
+            w,
+            f.palette,
+            f.font,
+            &f.text,
+            motion
+                .map(|m| m.frame.clone())
+                .or_else(|| self.photo.clone()),
+        );
+        let playing = motion.map(|m| m.playing);
         // A click alone is insufficient. Re-check the active window, lock,
         // frame and contact once the ready artwork has had a frame to draw.
         if self.ready_to_view(window, cx) {
@@ -399,6 +427,21 @@ impl Stories {
                         }),
                 )
                 .child(content)
+                .when_some(playing, |el, playing| {
+                    el.child(
+                        button(
+                            "story-play",
+                            if playing { "Pause video" } else { "Play video" },
+                        )
+                        .small()
+                        .icon(if playing { Icon::Pause } else { Icon::Play })
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(m) = &v.motion {
+                                m.update(cx, |m, cx| m.toggle(cx));
+                            }
+                        })),
+                    )
+                })
                 .when_some(status, |el, s| el.child(caption(s, l)))
                 .child(
                     button("close-story", "Back to stories")
@@ -414,7 +457,7 @@ impl Stories {
 
     fn create(&self, l: Look, compact: bool, cx: &mut Context<Self>) -> Div {
         let s = self.words.read(cx).value();
-        let has_photo = self.preview.is_some();
+        let has_photo = self.preview.is_some() && !self.video_draft;
         let mut swatches = div().flex().flex_wrap().gap_1();
         for (i, (name, _, _)) in THEMES.iter().enumerate() {
             let selected = self.palette == i;
@@ -479,14 +522,46 @@ impl Stories {
             .disabled(self.busy)
             .on_click(cx.listener(|v, _, _, cx| v.choose(cx))),
         );
-        if has_photo {
+        media = media.child(
+            button(
+                "story-video",
+                if self.video_draft {
+                    "Replace video"
+                } else {
+                    "Add video"
+                },
+            )
+            .icon(Icon::Video)
+            .small()
+            .outline()
+            .disabled(self.busy)
+            .on_click(cx.listener(|v, _, window, cx| v.choose_video(window, cx))),
+        );
+        if self.video_draft {
             media = media.child(
-                icon_btn("remove-photo", Icon::Trash, "Remove photo")
+                icon_btn("edit-video-story", Icon::Edit, "Edit video")
                     .disabled(self.busy)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.remove_photo();
-                        cx.notify();
-                    })),
+                    .on_click(
+                        cx.listener(|v, _, window, cx| v.edit_video(v.draft.clone(), window, cx)),
+                    ),
+            );
+        }
+        if self.preview.is_some() {
+            media = media.child(
+                icon_btn(
+                    "remove-photo",
+                    Icon::Trash,
+                    if self.video_draft {
+                        "Remove video"
+                    } else {
+                        "Remove photo"
+                    },
+                )
+                .disabled(self.busy)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.remove_media();
+                    cx.notify();
+                })),
             );
         }
         let mut additions = div().flex().flex_wrap().items_center().gap_1();
@@ -623,7 +698,7 @@ impl Stories {
                     .primary()
                     .full()
                     .icon(Icon::Users)
-                    .disabled(self.busy || !fits(&s, has_photo))
+                    .disabled(self.busy || !fits(&s, self.preview.is_some()))
                     .on_click(cx.listener(|v, _, window, cx| v.go(Step::Audience, window, cx))),
             )
             .child(
@@ -853,7 +928,26 @@ impl Stories {
             .flex()
             .flex_col()
             .gap_3()
-            .child(title("Preview", l))
+            .child(title(
+                if self.video_draft {
+                    "Video preview"
+                } else {
+                    "Preview"
+                },
+                l,
+            ))
+            .when(self.video_draft, |el| {
+                el.child(
+                    button("review-video", "Review video")
+                        .icon(Icon::Play)
+                        .outline()
+                        .full()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            v.edit_video(v.draft.clone(), window, cx)
+                        })),
+                )
+            })
             .child(caption("Visible for 24 hours to", l))
             .child(
                 div()
@@ -933,7 +1027,7 @@ impl Render for Stories {
         if std::mem::take(&mut self.reset) {
             self.step = Step::Create;
             self.chosen.clear();
-            self.remove_photo();
+            self.remove_media();
             self.words
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.search
@@ -971,6 +1065,9 @@ impl Render for Stories {
                     cx.notify();
                 }
             }));
+        if let Some(editor) = &self.video_editor {
+            return body.child(editor.clone());
+        }
         if ready && let Some(view) = self.opened(window, l, cx) {
             return body.child(view);
         }

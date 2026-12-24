@@ -4,9 +4,12 @@
 //! videos, Document, View once, Location, Contact, Poll, Event, Sticker. Files come from the
 //! system's own dialog, a drop or a paste, and every way leads to the same sheet: what will be
 //! sent (each file's name, kind and size, or why it can't go), a caption, "HD" for photos and
-//! "View once" for a single photo or video, then Send. Nothing is read before Send, and a
+//! "View once" for a single photo or video, then Send. Previews and edits stay local. A
 //! photo is turned upright, scaled (unless HD) and written again, so no camera metadata leaves.
 
+mod clips;
+
+use super::video_editor;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -122,6 +125,10 @@ struct Stage {
     /// More files were chosen than go at once; the rest are left out.
     left_out: usize,
     sending: bool,
+    opening: bool,
+    editor: Option<Entity<video_editor::Editor>>,
+    // The order of the file list is fixed for the lifetime of the sheet.
+    edited: HashMap<usize, Arc<Vec<u8>>>,
 }
 
 /// Keep the file picker, switch and send path on the same eligibility rule.
@@ -156,6 +163,11 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
         .chat(chat)
         .map(|c| c.title.clone())
         .unwrap_or_default();
+    let width = if picked.iter().any(|p| clips::editable(p, documents)) {
+        624.
+    } else {
+        480.
+    };
     let view = cx.new(|cx| {
         let caption = cx.new(|cx| InputState::new(window, cx).placeholder("Add a caption"));
         cx.subscribe_in(
@@ -198,6 +210,9 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
             documents,
             left_out,
             sending: false,
+            opening: false,
+            editor: None,
+            edited: HashMap::new(),
         }
     });
     let focus = view.read(cx).caption.clone();
@@ -206,7 +221,7 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
     } else {
         format!("Send to {title}")
     };
-    overlay::sheet_wide(heading, view.into(), 480., window, cx);
+    overlay::sheet_wide(heading, view.into(), width, window, cx);
     if kind != Kind::Once {
         focus.update(cx, |state, cx| state.focus(window, cx));
     }
@@ -219,7 +234,10 @@ fn thumbnail(path: &std::path::Path) -> Option<Arc<RenderImage>> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let picture = files::upright(&bytes)?.thumbnail(96, 96);
+    small_preview(&bytes)
+}
+fn small_preview(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let picture = files::upright(bytes)?.thumbnail(96, 96);
     let mut pixels = picture.into_rgba8();
     for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
@@ -242,7 +260,16 @@ impl Stage {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen: Vec<Picked> = self.sendable().cloned().collect();
+        if self.editor.is_some() || self.opening {
+            return;
+        }
+        let chosen: Vec<_> = self
+            .picked
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.refused.is_none())
+            .map(|(i, p)| (p.clone(), self.edited.get(&i).cloned()))
+            .collect();
         if chosen.is_empty() || self.sending || (self.once && !self.can_be_once()) {
             return;
         }
@@ -257,8 +284,8 @@ impl Stage {
                 .background_executor()
                 .spawn(async move {
                     chosen
-                        .iter()
-                        .map(|p| files::outgoing(p, hd, documents))
+                        .into_iter()
+                        .map(|(p, clip)| clips::prepare(&p, clip, hd, documents))
                         .collect::<Option<Vec<_>>>()
                         .unwrap_or_default()
                 })
@@ -301,6 +328,9 @@ impl Stage {
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = look(window, cx);
+        if let Some(editor) = &self.editor {
+            return div().px_4().child(editor.clone());
+        }
         let count = self.picked.len();
         let rows = self.picked.iter().enumerate().map(|(i, p)| {
             let lead = match self.previews.get(&i) {
@@ -341,6 +371,8 @@ impl Render for Stage {
                 None => {
                     let as_what = if self.documents {
                         "Document".to_owned()
+                    } else if self.edited.contains_key(&i) {
+                        "Edited video".to_owned()
                     } else if p.mime == "image/gif" {
                         "GIF".to_owned()
                     } else if p.is_picture() {
@@ -370,6 +402,7 @@ impl Render for Stage {
                 .child(
                     div()
                         .min_w_0()
+                        .flex_1()
                         .flex()
                         .flex_col()
                         .child(
@@ -387,6 +420,18 @@ impl Render for Stage {
                             },
                         )),
                 )
+                .when(clips::editable(p, self.documents), |row| {
+                    row.child(
+                        button(("edit-video", i), "Edit video")
+                            .small()
+                            .outline()
+                            .spoken(format!("Edit video {}", p.name))
+                            .disabled(self.opening || self.sending)
+                            .on_click(
+                                cx.listener(move |v, _, window, cx| v.edit_video(i, window, cx)),
+                            ),
+                    )
+                })
                 .into_any_element()
         });
         let ready = self.sendable().count();
@@ -476,7 +521,10 @@ impl Render for Stage {
                         button("stage-send", send_label)
                             .primary()
                             .disabled(
-                                ready == 0 || self.sending || (self.once && !self.can_be_once()),
+                                ready == 0
+                                    || self.opening
+                                    || self.sending
+                                    || (self.once && !self.can_be_once()),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),

@@ -331,5 +331,7 @@ pub(crate) mod sound;
 mod stickers;
 mod store;
 mod text;
+pub(crate) mod video;
+pub(crate) mod video_editor;
 mod viewer;
 mod voice;

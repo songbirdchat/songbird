@@ -9508,6 +9508,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "resvg",
+ "serde_json",
  "songbird-calls-media",
  "songbird-design-tokens",
  "songbird-device",

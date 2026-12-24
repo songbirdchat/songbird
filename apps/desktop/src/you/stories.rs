@@ -6,7 +6,7 @@ mod studio;
 use self::refresh::{Load, Reader};
 use crate::core::model::{AppModel, EventsMissed, model, run};
 use crate::design::{overlay, time::now_ms, toast};
-use crate::rich::sound;
+use crate::rich::{sound, video_editor};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
     App, Context, Entity, PathPromptOptions, RenderImage, Subscription, Window, prelude::*,
@@ -47,6 +47,10 @@ struct Stories {
     frames: Vec<Item>,
     photo: Option<Arc<RenderImage>>,
     playing: Option<sound::Player>,
+    video_editor: Option<Entity<video_editor::Editor>>,
+    motion: Option<Entity<video_editor::Motion>>,
+    motion_watch: Option<Subscription>,
+    video_draft: bool,
     chosen: BTreeSet<[u8; 16]>,
     friends: BTreeSet<[u8; 16]>,
     palette: usize,
@@ -99,7 +103,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find someone"));
         let watch = vec![
-            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |v, window, cx| {
+                if !window.is_window_active()
+                    && let Some(motion) = &v.motion
+                {
+                    motion.update(cx, |m, cx| m.pause(cx));
+                }
+                cx.notify();
+            }),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&model, |v, _, event: &CoreEvent, cx| {
@@ -132,6 +143,10 @@ pub fn open(window: &mut Window, cx: &mut App) {
             frames: vec![],
             photo: None,
             playing: None,
+            video_editor: None,
+            motion: None,
+            motion_watch: None,
+            video_draft: false,
             chosen: BTreeSet::new(),
             friends: BTreeSet::new(),
             palette: 0,
@@ -176,6 +191,8 @@ impl Stories {
         self.viewing = None;
         self.receipt_pending = false;
         self.playing = None;
+        self.motion = None;
+        self.motion_watch = None;
         self.photo = None;
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -262,7 +279,8 @@ impl Stories {
             },
         );
     }
-    fn remove_photo(&mut self) {
+    fn remove_media(&mut self) {
+        self.video_draft = false;
         self.original = Arc::default();
         self.draft = Arc::default();
         self.stamp = None;
@@ -358,6 +376,7 @@ impl Stories {
                 v.busy = false;
                 if v.enabled == Some(true) {
                     if let Some((data, preview)) = jpeg {
+                        v.video_draft = false;
                         v.preview = Some(preview);
                         v.original = data.clone();
                         v.stamp = None;
@@ -372,6 +391,91 @@ impl Stories {
         })
         .detach();
     }
+    fn choose_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose MP4 or MOV".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = paths
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|mut paths| paths.pop());
+            let bytes = if let Some(path) = path {
+                Some(
+                    cx.background_executor()
+                        .spawn(async move { crate::rich::video::load_video(&path) })
+                        .await,
+                )
+            } else {
+                None
+            };
+            let _gone = this.update_in(cx, |v, window, cx| {
+                v.busy = false;
+                if v.enabled == Some(true) && !crate::lock::is_locked(cx) {
+                    match bytes {
+                        Some(Some(data)) => v.edit_video(data, window, cx),
+                        Some(None) => toast::show("Choose a video up to 100 MB", cx),
+                        None => {}
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn edit_video(&mut self, source: Arc<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let editor = video_editor::editor(
+            source,
+            true,
+            16 << 20,
+            window,
+            cx,
+            move |result, window, cx| {
+                let _gone = weak.update(cx, |v, cx| {
+                    v.video_editor = None;
+                    window.focus(&v.focus, cx);
+                    cx.notify();
+                    let Some((bytes, poster)) = result else {
+                        return;
+                    };
+                    // Keep the existing photo or video until both export and
+                    // cover decoding succeed. The caption and list stay intact.
+                    v.busy = true;
+                    let task = cx
+                        .background_executor()
+                        .spawn(async move { photo::texture(&poster) });
+                    cx.spawn(async move |this, cx| {
+                        let preview = task.await;
+                        let _gone = this.update(cx, |v, cx| {
+                            v.busy = false;
+                            if let Some(frame) = preview {
+                                v.remove_media();
+                                v.draft = Arc::new(bytes);
+                                v.video_draft = true;
+                                v.preview = Some(frame);
+                            } else {
+                                toast::show("Couldn’t open this video cover", cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+            },
+        );
+        self.video_editor = Some(editor);
+        cx.notify();
+    }
+
     fn play(&mut self, author: [u8; 16], id: [u8; 16], mime: &str, cx: &mut Context<Self>) {
         self.clear();
         self.viewing = Some((author, id));
@@ -380,35 +484,42 @@ impl Stories {
             cx.notify();
             return;
         }
-        if mime == "video/mp4" {
-            toast::show("Open video stories on your phone", cx);
-            cx.notify();
-            return;
-        }
+        let video = mime == "video/mp4";
         self.busy = true;
         let photo = mime == "image/jpeg";
         run(
             cx,
             move |core| async move {
                 let bytes = core.story_media(author, id).await.ok()?;
-                if photo {
+                if video {
+                    let motion =
+                        tokio::task::spawn_blocking(move || video_editor::Motion::story(bytes))
+                            .await
+                            .ok()??;
+                    Some((None, None, Some(motion)))
+                } else if photo {
                     let picture = tokio::task::spawn_blocking(move || photo::texture(&bytes))
                         .await
                         .ok()??;
-                    Some((Some(picture), None))
+                    Some((Some(picture), None, None))
                 } else {
-                    Some((None, sound::decode(bytes)))
+                    Some((None, sound::decode(bytes), None))
                 }
             },
             move |this, result, cx| {
                 this.busy = false;
                 this.expire(cx);
                 if this.viewing == Some((author, id)) {
-                    if let Some((picture, audio)) = result {
+                    if let Some((picture, audio, motion)) = result {
+                        if let Some(motion) = motion {
+                            let motion = cx.new(|_| motion);
+                            this.motion_watch = Some(cx.observe(&motion, |_, _, cx| cx.notify()));
+                            this.motion = Some(motion);
+                        }
                         this.photo = picture;
                         this.playing = audio.and_then(|clip| sound::Player::start(clip, 0.));
                     }
-                    if this.photo.is_none() && this.playing.is_none() {
+                    if this.motion.is_none() && this.photo.is_none() && this.playing.is_none() {
                         toast::show("Story media unavailable", cx);
                     }
                 }
@@ -424,6 +535,8 @@ impl Stories {
         let data = self.draft.clone();
         let mime = if data.is_empty() {
             String::new()
+        } else if self.video_draft {
+            "video/mp4".to_owned()
         } else {
             "image/jpeg".to_owned()
         };
