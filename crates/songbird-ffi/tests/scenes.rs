@@ -181,3 +181,135 @@ async fn a_scene_set_for_both_shows_on_the_other_phone_and_can_be_put_back() {
         "an unused photo is dropped"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_tablet_keeps_the_phones_scene_while_editing_other_chat_settings() {
+    use common::until;
+    use songbird_session::{Link, LinkStep};
+    let Some(stack) = servers().await else {
+        eprintln!("skipped: the compose stack's settings aren't in the environment");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut phone = Phone::start("phone", data.path().join("phone"), ep).await;
+    let tablet = Phone::start("tablet", data.path().join("tablet"), ep).await;
+    let mut peer = Phone::start("peer", data.path().join("peer"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    let a = phone.register(&format!("scenea{suffix}")).await;
+    let b = peer.register(&format!("sceneb{suffix}")).await;
+    let code = tablet.core.link_code().await.unwrap();
+    let (accepted, linked) = tokio::join!(tablet.core.accept_link(), phone.core.link_device(code));
+    linked.unwrap();
+    assert!(matches!(accepted.unwrap(), LinkStep::Linked(_)));
+    until(&mut tablet.core.link().changes(), 60, |l| {
+        (*l == Link::Connected).then_some(())
+    })
+    .await;
+    peer.core
+        .send_text(a.id, "hello".into(), None)
+        .await
+        .unwrap();
+    phone.receives(b.id).await;
+    tablet
+        .chats_until(|c| c.iter().any(|c| c.id == b.id).then_some(()))
+        .await;
+    phone.core.accept_request(b.id).await.unwrap();
+    tablet.core.go_offline().unwrap();
+    until(&mut tablet.core.link().changes(), 30, |l| {
+        (*l == Link::Off).then_some(())
+    })
+    .await;
+    let frame = SceneFrame {
+        x: 200,
+        y: 450,
+        zoom: 175,
+        strength: 90,
+    };
+    let pack = phone
+        .core
+        .scene_from_photo(b.id, picture("sea"), frame, true)
+        .await
+        .unwrap();
+    // The tablet edits the same chat before seeing the phone's scene.
+    tablet.core.set_favourite(b.id, true).unwrap();
+    tablet.core.reconnect().unwrap();
+    until(&mut tablet.core.link().changes(), 30, |l| {
+        (*l == Link::Connected).then_some(())
+    })
+    .await;
+    for _ in 0..30 {
+        phone.core.sync_now();
+        tablet.core.sync_now();
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        if [&phone, &tablet].iter().all(|p| {
+            p.core
+                .chats()
+                .get()
+                .iter()
+                .any(|c| c.id == b.id && c.state.favourite && c.state.scene == Some(pack.id))
+        }) {
+            break;
+        }
+    }
+    for p in [&tablet, &phone] {
+        let st = p
+            .core
+            .chats()
+            .get()
+            .into_iter()
+            .find(|c| c.id == b.id)
+            .unwrap()
+            .state;
+        assert!(st.favourite, "lost the favourite");
+        assert_eq!(st.scene, Some(pack.id), "lost the scene");
+        assert!(st.scene_shared && !st.scene_by_them);
+        assert_eq!(st.scene_frame, frame);
+        assert_eq!(
+            p.core.pack_item(pack.id, st.scene_object).await.unwrap(),
+            picture("sea").bytes
+        );
+    }
+
+    // A private choice on the tablet reaches the phone, never the other account.
+    let own = tablet
+        .core
+        .scene_from_photo(b.id, picture("private"), frame, false)
+        .await
+        .unwrap();
+    for _ in 0..30 {
+        phone.core.sync_now();
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        if phone.core.chats().get().iter().any(|c| {
+            c.id == b.id
+                && c.state.scene == Some(own.id)
+                && !c.state.scene_shared
+                && c.state.favourite
+        }) {
+            break;
+        }
+    }
+    assert_eq!(
+        phone.core.pack_item(own.id, 1).await.unwrap(),
+        picture("private").bytes
+    );
+    assert!(phone.core.chats().get().iter().any(|c| c.id == b.id
+        && c.state.scene == Some(own.id)
+        && !c.state.scene_shared
+        && c.state.favourite));
+    assert!(
+        !peer
+            .core
+            .packs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.id == own.id)
+    );
+    tablet.stop().await;
+    peer.stop().await;
+    phone.stop().await;
+}

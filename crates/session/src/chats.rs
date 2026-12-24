@@ -1,9 +1,11 @@
-//! The chat list (..): every chat, built from the store on the actor, with the state
+//! The chat list: every chat, built from the store on the actor, with the state
 //! that follows the user across devices (PROTOCOL §10.2) and what stays on this device.
 //!
-//! - Synced, last writer wins, one record per chat: `c/<account or group, hex>/state` holding
+//! - Synced, last writer wins: `c/<account or group, hex>/state` holding
 //!   `a=;p=;m=;u=;f=;t=;b=;n=;r=;l=` (archived, pinned, muted until, marked unread, favourite, theme,
 //!   bubble colour, notification tone and lists).
+//! - A separate `c/<id>/wallpaper` keeps a chat-list edit from clobbering the scene another
+//!   device just set. A missing record falls back to the original inline scene.
 //! - This device's own: locks (a lock is about who holds the device) and drafts.
 //! - Rebuilt after anything that may change it, coalesced ([`crate::views`]).
 
@@ -115,8 +117,13 @@ impl ChatState {
                 .map(|l| l.replace([';', ','], " "))
                 .collect::<Vec<_>>()
                 .join(",")
-        ) + &self
-            .scene
+        ) + &self.wallpaper()
+    }
+
+    /// The original inline fields. An empty value is an explicit reset, so that
+    /// the pre-migration scene cannot reappear when the wallpaper is removed.
+    pub(crate) fn wallpaper(&self) -> String {
+        self.scene
             .map(|p| {
                 // `so` and `sf` are; an older app reads `s` and shows the first picture.
                 use std::fmt::Write as _;
@@ -139,6 +146,17 @@ impl ChatState {
                 s
             })
             .unwrap_or_default()
+    }
+
+    fn apply_wallpaper(&mut self, value: &str) {
+        let mut scene = Self::default();
+        scene.apply(value);
+        self.scene = scene.scene;
+        self.scene_object = scene.scene_object;
+        self.scene_frame = scene.scene_frame;
+        self.scene_shared = scene.scene_shared;
+        self.scene_by_them = scene.scene_by_them;
+        self.scene_before = scene.scene_before;
     }
 
     /// Applies a record's value; unknown or bad fields are left alone.
@@ -224,6 +242,36 @@ fn state_key(chat: &[u8; 16]) -> String {
     format!("c/{}/state", wire::hex(chat))
 }
 
+pub(crate) fn wallpaper_key(chat: &[u8; 16]) -> String {
+    format!("c/{}/wallpaper", wire::hex(chat))
+}
+
+fn forget_state(records: &Records, chat: &[u8; 16]) {
+    records.put_many(vec![(state_key(chat), None), (wallpaper_key(chat), None)]);
+}
+
+/// Only touch the scene record. The original state remains readable until the
+/// first wallpaper edit. This also covers a chat with no other custom settings.
+pub(crate) fn edit_wallpaper(
+    records: &Records,
+    chat: &[u8; 16],
+    change: impl FnOnce(&mut ChatState),
+) -> bool {
+    let key = wallpaper_key(chat);
+    let mut state = ChatState::default();
+    if let Some(value) = records.get(&key).or_else(|| records.get(&state_key(chat))) {
+        state.apply_wallpaper(&value);
+    }
+    let before = state.wallpaper();
+    change(&mut state);
+    let after = state.wallpaper();
+    if after == before {
+        return false;
+    }
+    records.put(&key, Some(after));
+    true
+}
+
 /// Changes `chat`'s synced state with `change`, writing its record when it changed (then
 /// `true`).
 pub(crate) fn edit_state(
@@ -248,17 +296,26 @@ pub(crate) fn edit_state(
 
 /// Every chat's synced state, by chat.
 pub(crate) fn states(records: &Records) -> HashMap<[u8; 16], ChatState> {
-    records
-        .under("c/")
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let hex = k.strip_prefix("c/")?.strip_suffix("/state")?;
-            let id = wire::unhex_array::<16>(hex)?;
-            let mut s = ChatState::default();
-            s.apply(&v);
-            Some((id, s))
-        })
-        .collect()
+    let mut out = HashMap::<_, ChatState>::new();
+    // Records::under returns one sorted snapshot, including queued edits.
+    // For a given chat, /state precedes /wallpaper.
+    for (key, value) in records.under("c/") {
+        let Some((hex, name @ ("state" | "wallpaper"))) =
+            key.strip_prefix("c/").and_then(|k| k.split_once('/'))
+        else {
+            continue;
+        };
+        let Some(id) = wire::unhex_array::<16>(hex) else {
+            continue;
+        };
+        let state = out.entry(id).or_default();
+        if name == "wallpaper" {
+            state.apply_wallpaper(&value);
+        } else {
+            state.apply(&value);
+        }
+    }
+    out
 }
 
 /// A chat as the list shows it.
@@ -440,7 +497,8 @@ pub(crate) async fn refresh(
     records: &Records,
     view: &Observable<Vec<ChatItem>>,
 ) {
-    let states = states(records);
+    let mut states = states(records);
+    records.pending_scenes.mask(&mut states);
     let now = now_ms();
     if let Ok(Ok(list)) = actor.with(move |m| build(m, &states, now)).await {
         actor.publish(view, |v| {
@@ -753,7 +811,7 @@ impl Core {
             }
         }
         s.actor.with(move |m| m.delete_chat(&chat)).await??;
-        s.records.put(&state_key(&chat), None);
+        forget_state(&s.records, &chat);
         self.set_draft(chat, String::new()).await?;
         self.shared().views.touch();
         Ok(())
@@ -819,8 +877,8 @@ impl Core {
         Ok(())
     }
 
-    /// `chat`'s messages on this device as plain text, oldest first, for "Export chat"
-    ///: a heading, then `[YYYY-MM-DD HH:MM] Name: message` lines in the phone's time
+    /// `chat`'s messages on this device as plain text, oldest first, for "Export chat":
+    /// a heading, then `[YYYY-MM-DD HH:MM] Name: message` lines in the phone's time
     /// (`utc_offset_min` east of UTC). The text leaves Songbird's protection once the user
     /// shares it; the screen says so.
     ///
@@ -919,7 +977,7 @@ impl Core {
         s.actor
             .run(move |m| Box::pin(async move { m.delete_request(&from).await }))
             .await??;
-        s.records.put(&state_key(&from), None);
+        forget_state(&s.records, &from);
         self.shared().views.touch();
         Ok(())
     }
@@ -1036,6 +1094,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn wallpaper_overlays_old_inline_scenes_without_reviving_old_frames_or_flags() {
+        let old = ChatState {
+            favourite: true,
+            scene: Some([1; 16]),
+            scene_object: 3,
+            scene_frame: crate::scenes::SceneFrame {
+                zoom: 200,
+                ..Default::default()
+            },
+            scene_shared: true,
+            scene_by_them: true,
+            scene_before: Some(crate::scenes::SceneChoice {
+                pack: [2; 16],
+                object: 1,
+                frame: crate::scenes::SceneFrame::default(),
+            }),
+            ..ChatState::default()
+        };
+        let mut read = ChatState::default();
+        read.apply(&old.encode());
+        assert_eq!(read, old);
+        let new = ChatState {
+            scene: Some([3; 16]),
+            ..ChatState::default()
+        };
+        read.apply_wallpaper(&new.wallpaper());
+        assert_eq!(
+            read,
+            ChatState {
+                favourite: true,
+                ..new
+            }
+        );
+        let mut clear = old;
+        clear.apply_wallpaper(&ChatState::default().wallpaper());
+        assert_eq!(
+            clear,
+            ChatState {
+                favourite: true,
+                ..ChatState::default()
+            }
+        );
+    }
 
     #[test]
     fn personal_sounds_are_separate_and_old_chat_records_still_work() {

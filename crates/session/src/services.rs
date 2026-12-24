@@ -45,8 +45,8 @@ pub(crate) async fn apply_synced(
     {
         crate::sticker_shelf::apply_synced(actor, records, net, &views.stickers, keys).await;
     }
-    if keys.iter().any(|k| k.starts_with("sp/")) {
-        crate::scenes::adopt(actor, records).await;
+    if keys.iter().any(|k| k.starts_with("sp/")) || records.pending_scenes.needs_retry() {
+        crate::scenes::adopt(actor, records, net).await;
     }
     views.touch();
 }
@@ -89,7 +89,7 @@ pub(crate) async fn start(
         share_profile_once(actor, records, &views).await;
     }
     if !shared.headless {
-        adopt_scenes(shared, actor, records, &views);
+        adopt_scenes(shared, actor, records, &views, net);
         // The chat list too, before the core is ready: an app starting its core again finds
         // the chats it shows, never an empty list that says an open chat is gone.
         chats::refresh(actor, records, &views.chats).await;
@@ -191,13 +191,20 @@ fn follow_records(shared: &Shared, actor: &Actor, net: &CoreNet, records: &Arc<R
 
 /// The scene packs this account's records name, on a device that lacks them, and
 /// the scenes set for both that a notification pass kept for the app.
-fn adopt_scenes(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, views: &Arc<Views>) {
+fn adopt_scenes(
+    shared: &Arc<Shared>,
+    actor: &Actor,
+    records: &Arc<Records>,
+    views: &Arc<Views>,
+    net: &CoreNet,
+) {
+    let net = net.clone();
     let weak_actor = actor.downgrade();
     let weak_records = Arc::downgrade(records);
     let views = Arc::clone(views);
     shared.handle.spawn(async move {
         if let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade()) {
-            crate::scenes::adopt(&actor, &records).await;
+            crate::scenes::adopt(&actor, &records, &net).await;
             let deferred = actor.with(|m| m.take_deferred_scenes()).await;
             for (chat, by, scene) in deferred.ok().and_then(Result::ok).unwrap_or_default() {
                 crate::scenes::take_shared(&actor, &records, chat, by, scene).await;

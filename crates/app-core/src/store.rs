@@ -26,6 +26,7 @@ use crate::session::{Local, Prekeys, Session, Sessions};
 use crate::{Error, Result};
 
 mod emoji_use;
+mod linked_reads;
 mod stories;
 pub use stories::Frame;
 mod stickers;
@@ -530,7 +531,13 @@ impl Store {
         let mut s = Self { db };
         s.migrate()?;
         s.db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pg1_retired(
+            "CREATE TABLE IF NOT EXISTS linked_reads(
+             seq INTEGER PRIMARY KEY AUTOINCREMENT, message INTEGER UNIQUE NOT NULL
+             REFERENCES messages(rowid) ON DELETE CASCADE, at_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS early_receipts(
+             chat BLOB NOT NULL,id BLOB NOT NULL,level INTEGER NOT NULL,at_ms INTEGER NOT NULL,
+             UNIQUE(chat,id,level));
+             CREATE TABLE IF NOT EXISTS pg1_retired(
             g BLOB NOT NULL,account BLOB NOT NULL,device BLOB NOT NULL,
             identity BLOB NOT NULL,owner BLOB NOT NULL,PRIMARY KEY(g,device));",
         )
@@ -1027,6 +1034,7 @@ impl Store {
             "DELETE FROM story_removed WHERE expires<=?1",
             [sql_ms(now_ms)],
         ))?;
+        self.prune_early_receipts(now_ms)?;
         let gone: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = {
             let mut st = db(self.db.prepare(
                 "SELECT chat, author, id FROM messages WHERE expires_ms > 0 AND expires_ms <= ?1",
@@ -1378,6 +1386,7 @@ impl Store {
             "outbox",
             "pending_media",
             "chat_notices",
+            "early_receipts",
         ] {
             db(tx.execute(&format!("DELETE FROM {table} WHERE chat = ?1"), [&chat[..]]))?;
         }
@@ -2988,6 +2997,19 @@ impl Store {
 
     /// Marks a chat read: unread to zero; answers the incoming messages to send read receipts for.
     pub fn mark_read(&self, chat: &[u8; 16], me: &[u8; 16]) -> Result<Vec<([u8; 16], [u8; 16])>> {
+        self.read_and_queue(chat, me, None)
+    }
+
+    pub(crate) fn read_and_queue(
+        &self,
+        chat: &[u8; 16],
+        me: &[u8; 16],
+        sync_at: Option<u64>,
+    ) -> Result<Vec<([u8; 16], [u8; 16])>> {
+        let tx = db(self.db.unchecked_transaction())?;
+        if let Some(now) = sync_at {
+            self.enqueue_reads(chat, me, now)?;
+        }
         db(self
             .db
             .execute("UPDATE chats SET unread = 0 WHERE id = ?1", [&chat[..]]))?;
@@ -2997,15 +3019,16 @@ impl Store {
         let out: Vec<_> = db(st.query_map(params![&chat[..], &me[..]], |r| {
             Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
         }))?
-        .filter_map(|r| {
-            r.ok()
-                .and_then(|(a, i)| Some((arr16(&a).ok()?, arr16(&i).ok()?)))
+        .map(|r| {
+            let (author, id) = db(r)?;
+            Ok((arr16(&author)?, arr16(&id)?))
         })
-        .collect();
+        .collect::<Result<_>>()?;
         db(self.db.execute(
             "UPDATE messages SET status = 3 WHERE chat = ?1 AND author != ?2 AND status < 3",
             params![&chat[..], &me[..]],
         ))?;
+        db(tx.commit())?;
         Ok(out)
     }
 
@@ -3845,6 +3868,124 @@ mod tests {
         assert!(s.advance(&f.author, &f.id, Status::Sending).unwrap());
         assert!(s.advance(&f.author, &f.id, Status::Sent).unwrap());
         assert!(!s.advance(&f.author, &f.id, Status::Failed).unwrap());
+    }
+
+    #[test]
+    fn early_receipts_require_a_linked_account_and_matching_direct_chat() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let me = [8; 16];
+        let peer = [1; 16];
+        let wrong = [9; 16];
+        assert!(s.pin_account(&me, &[2; 32]).unwrap());
+        s.set_devices(&me, 1, &[([4; 16], [5; 32])]).unwrap();
+        s.direct_receipts(&me, &peer, &[vec![1; 16]], Status::Read, 1)
+            .unwrap();
+        s.set_devices(&me, 2, &[([4; 16], [5; 32]), ([6; 16], [7; 32])])
+            .unwrap();
+        s.direct_receipts(&me, &wrong, &[vec![2; 16]], Status::Read, 2)
+            .unwrap();
+        s.direct_receipts(
+            &me,
+            &peer,
+            &[vec![3; 16], vec![4; 16]],
+            Status::Delivered,
+            3,
+        )
+        .unwrap();
+        s.direct_receipts(&me, &peer, &[vec![3; 16]], Status::Read, 4)
+            .unwrap();
+        for (id, now, expected) in [
+            (1, 5, Status::Sent),
+            (2, 5, Status::Sent),
+            (3, 5, Status::Read),
+            (4, 60_004, Status::Sent),
+        ] {
+            let mut row = msg(1, 8, id, now, "test");
+            row.status = Status::Sent;
+            assert!(s.insert_transcript(&mut row).unwrap());
+            assert!(!s.insert_transcript(&mut row).unwrap());
+            assert_eq!(row.status, expected);
+            assert_eq!(s.message(&me, &row.id).unwrap().unwrap().status, expected);
+        }
+        let times = s.receipt_times(&me, &[3; 16]).unwrap();
+        assert_eq!(times.len(), 1);
+        assert_eq!(times[0].delivered_ms, Some(3));
+        assert_eq!(times[0].read_ms, Some(4));
+        assert!(
+            s.direct_receipts(&me, &wrong, &[vec![1; 16]], Status::Read, 6)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unmatched_receipts_are_bounded_and_expire_with_other_temporary_rows() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let me = [8; 16];
+        assert!(s.pin_account(&me, &[2; 32]).unwrap());
+        s.set_devices(&me, 2, &[([4; 16], [5; 32]), ([6; 16], [7; 32])])
+            .unwrap();
+        let count = |s: &Store| -> usize {
+            s.db.query_row("SELECT count(*) FROM early_receipts", [], |r| r.get(0))
+                .unwrap()
+        };
+        let ids: Vec<_> = (0..512_u128).map(|id| id.to_be_bytes().to_vec()).collect();
+        for peer in 1..=4 {
+            s.direct_receipts(&me, &[peer; 16], &ids, Status::Read, 1)
+                .unwrap();
+        }
+        assert_eq!(count(&s), 1536);
+        s.delete_chat(&[4; 16]).unwrap();
+        assert_eq!(count(&s), 1024);
+        s.purge_expired(60_002).unwrap();
+        assert_eq!(count(&s), 0);
+    }
+
+    #[test]
+    fn read_sync_is_exact_once_and_cannot_promote_our_own_messages() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let me = [8; 16];
+        let mut source = Store::memory(&[2; 32]).unwrap();
+        for row in [
+            msg(1, 9, 1, 1, "first"),
+            msg(1, 8, 2, 2, "own"),
+            msg(1, 7, 3, 3, "missing"),
+        ] {
+            source.insert_message(&row, true).unwrap();
+            if row.author != [7; 16] {
+                s.insert_message(&row, row.author != me).unwrap();
+            }
+        }
+        source.read_and_queue(&[1; 16], &[0; 16], Some(4)).unwrap();
+        let (_, batch) = source.next_reads().unwrap().unwrap();
+        assert_eq!(batch.marks.len(), 3);
+        s.insert_message(&msg(1, 9, 4, 5, "later"), true).unwrap();
+        assert!(s.apply_reads(&me, &batch).unwrap());
+        assert!(!s.apply_reads(&me, &batch).unwrap());
+        assert_eq!(s.chats().unwrap()[0].unread, 1);
+        assert_eq!(
+            s.message(&me, &[2; 16]).unwrap().unwrap().status,
+            Status::Sending
+        );
+        assert!(!s.reads_waiting().unwrap());
+    }
+
+    #[test]
+    fn read_queue_is_batched_replayable_and_follows_local_deletion() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        for i in 0..513u64 {
+            let mut row = msg(1, 9, 1, i, "batch");
+            row.id[..8].copy_from_slice(&i.to_be_bytes());
+            s.insert_message(&row, true).unwrap();
+        }
+        s.read_and_queue(&[1; 16], &[0; 16], Some(999)).unwrap();
+        let (end, batch) = s.next_reads().unwrap().unwrap();
+        assert_eq!(batch.marks.len(), 512);
+        assert_eq!(s.next_reads().unwrap().unwrap().1, batch);
+        s.finish_reads(end).unwrap();
+        assert_eq!(s.next_reads().unwrap().unwrap().1.marks.len(), 1);
+        s.delete_chat(&[1; 16]).unwrap();
+        assert!(!s.reads_waiting().unwrap());
     }
 
     #[test]

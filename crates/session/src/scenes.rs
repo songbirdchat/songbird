@@ -22,10 +22,11 @@
 //!   so this account's other devices install it and show the same scene; removed on one, it
 //!   goes from the others.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use songbird_app_core::packs::NewAsset;
+use songbird_app_core::packs::{self, InstallProgress, NewAsset};
 use songbird_content::pack::{Kind, MAX_ITEMS};
 
 use songbird_app_core::messenger::SharedScene;
@@ -269,7 +270,7 @@ pub(crate) struct Kept {
 impl Kept {
     fn of_link(id: &[u8; 16], key: &[u8; 32]) -> Self {
         Self {
-            link: songbird_app_core::packs::link_of(id, key),
+            link: packs::link_of(id, key),
             own: false,
             photo: false,
             borrowed: false,
@@ -305,11 +306,60 @@ fn keep(records: &Records, pack: &[u8; 16], kept: Option<&Kept>) {
     );
 }
 
+/// Per account, shared by startup and the records loop. Only the installer
+/// waits for another installer. Chat refreshes never wait for the network.
+#[derive(Default)]
+pub(crate) struct Pending {
+    installer: tokio::sync::Mutex<()>,
+    missing: Mutex<HashSet<[u8; 16]>>,
+}
+
+impl Pending {
+    fn replace(&self, ids: HashSet<[u8; 16]>) {
+        *self.missing.lock().unwrap_or_else(PoisonError::into_inner) = ids;
+    }
+
+    pub(crate) fn needs_retry(&self) -> bool {
+        !self
+            .missing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// Mask only the display snapshot. When a retry succeeds, observers must
+    /// see a change even if their first attempt to load the artwork timed out.
+    pub(crate) fn mask(&self, states: &mut HashMap<[u8; 16], ChatState>) {
+        let missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+        if missing.is_empty() {
+            return;
+        }
+        for state in states.values_mut() {
+            if state.scene.is_some_and(|id| missing.contains(&id)) {
+                state.scene = None;
+            }
+        }
+    }
+}
+
+fn retryable(error: &songbird_app_core::Error) -> bool {
+    use songbird_app_core::Error;
+    matches!(
+        error,
+        Error::Network | Error::Server(408 | 425 | 429 | 500..=599)
+    )
+}
+
 /// Installs the scene packs this account's records name and this device lacks, and drops
 /// those the records no longer name (after a sync, and at start). The first time, the scene
 /// packs this device installed before go into the records instead. One failure doesn't
 /// stop the rest; the next sync tries again.
-pub(crate) async fn adopt(actor: &crate::actor::Actor, records: &Records) {
+pub(crate) async fn adopt(
+    actor: &crate::actor::Actor,
+    records: &Records,
+    net: &crate::net::CoreNet,
+) {
+    let _one = records.pending_scenes.installer.lock().await;
     let Ok(Ok(have)) = actor.with(|m| m.packs()).await else {
         return;
     };
@@ -329,22 +379,41 @@ pub(crate) async fn adopt(actor: &crate::actor::Actor, records: &Records) {
             .await;
     }
     let wanted = kept(records);
+    let mut retry = HashSet::new();
     for (id, k) in &wanted {
         if have.iter().any(|p| p.id == *id) {
             continue;
         }
-        let link = k.link.clone();
-        let got = actor
-            .run(move |m| Box::pin(async move { m.install_pack(&link).await }))
-            .await;
-        if !matches!(got, Ok(Ok(_))) {
-            log::info!("a scene pack of this account wasn't installed yet");
+        let Some((pack, key)) = packs::parse_link(&k.link) else {
+            continue;
+        };
+        if pack != *id {
+            continue;
+        }
+        // Fetch away from the session actor, as for synced sticker packs. A
+        // live wallpaper can take seconds while chat reads must keep working.
+        match packs::fetch(net, id, key, &InstallProgress::default()).await {
+            Ok(Some(fetched)) if fetched.pack.kind == Kind::Scene => {
+                if records.get(&record_key(id)).is_some()
+                    && !matches!(actor.with(move |m| m.keep_pack(&fetched)).await, Ok(Ok(_)))
+                {
+                    retry.insert(*id);
+                }
+            }
+            Err(error) if retryable(&error) => {
+                retry.insert(*id);
+            }
+            _ => log::info!("a scene pack of this account couldn't be installed"),
         }
     }
+    records.pending_scenes.replace(retry);
     // Removed on another device (a photo no chat shows, an older version of a pack, one
     // taken away).
     for p in have {
-        if p.kind == Kind::Scene && !wanted.contains_key(&p.id) {
+        if p.kind == Kind::Scene
+            && !wanted.contains_key(&p.id)
+            && records.get(&record_key(&p.id)).is_none()
+        {
             let id = p.id;
             let _ = actor.with(move |m| m.remove_pack(&id)).await;
         }
@@ -399,7 +468,7 @@ pub(crate) async fn take_shared(
                 .with(move |m| m.packs().map(|ps| ps.iter().any(|p| p.id == id)))
                 .await;
             if !matches!(have, Ok(Ok(true))) {
-                let link = songbird_app_core::packs::link_of(&id, &key);
+                let link = packs::link_of(&id, &key);
                 let got = actor
                     .run(move |m| Box::pin(async move { m.install_pack(&link).await }))
                     .await;
@@ -433,7 +502,7 @@ pub(crate) async fn take_shared(
         }
         None => None,
     };
-    let edited = crate::chats::edit_state(records, &chat, |st| {
+    crate::chats::edit_wallpaper(records, &chat, |st| {
         match choice {
             Some(c) => {
                 if !st.scene_by_them {
@@ -454,11 +523,7 @@ pub(crate) async fn take_shared(
             // stays this account's own.
             None => st.scene_shared = false,
         }
-        Ok(())
     });
-    if edited.is_err() {
-        return;
-    }
     let set = choice.is_some();
     let _ = actor
         .with(move |m| crate::security::keep_scene(m, &chat, &by, set))
@@ -485,7 +550,7 @@ fn repoint(records: &Records, from: &[u8; 16], to: &[u8; 16], map: &HashMap<u32,
         }
         if st.scene != Some(*from) {
             if before_moves {
-                edits.push((format!("c/{}/state", wire::hex(&chat)), Some(st.encode())));
+                edits.push((crate::chats::wallpaper_key(&chat), Some(st.wallpaper())));
             }
             continue;
         }
@@ -500,7 +565,7 @@ fn repoint(records: &Records, from: &[u8; 16], to: &[u8; 16], map: &HashMap<u32,
         } else {
             SceneChoice::put(None, &mut st);
         }
-        edits.push((format!("c/{}/state", wire::hex(&chat)), Some(st.encode())));
+        edits.push((crate::chats::wallpaper_key(&chat), Some(st.wallpaper())));
     }
     if !edits.is_empty() {
         records.put_many(edits);
@@ -595,13 +660,12 @@ impl Core {
                 .with(move |m| crate::security::keep_scene(m, &chat, &me, set))
                 .await??;
         }
-        if crate::chats::edit_state(&s.records, &chat, |st| {
+        if crate::chats::edit_wallpaper(&s.records, &chat, |st| {
             SceneChoice::put(choice, st);
             st.scene_by_them = false;
             st.scene_before = None;
             st.scene_shared = for_both && choice.is_some();
-            Ok(())
-        })? {
+        }) {
             self.shared().views.touch();
         }
         self.sweep_scene_photos().await;
@@ -615,15 +679,14 @@ impl Core {
     /// [`CoreError`].
     pub async fn use_own_scene(&self, chat: [u8; 16]) -> Result<(), CoreError> {
         let s = self.session()?;
-        if crate::chats::edit_state(&s.records, &chat, |st| {
+        if crate::chats::edit_wallpaper(&s.records, &chat, |st| {
             if st.scene_by_them {
                 let before = st.scene_before.take();
                 SceneChoice::put(before, st);
                 st.scene_by_them = false;
                 st.scene_shared = false;
             }
-            Ok(())
-        })? {
+        }) {
             self.shared().views.touch();
         }
         self.sweep_scene_photos().await;
@@ -797,6 +860,49 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_scene_installs_wait_for_sync_and_reappear_when_ready() {
+        let pending = Pending::default();
+        let wanted = ChatState {
+            scene: Some([1; 16]),
+            favourite: true,
+            ..Default::default()
+        };
+        let other = ChatState {
+            scene: Some([2; 16]),
+            ..Default::default()
+        };
+        let states = HashMap::from([([3; 16], wanted), ([4; 16], other)]);
+        assert!(!pending.needs_retry());
+        pending.replace(HashSet::from([[1; 16]]));
+        assert!(pending.needs_retry());
+        let mut displayed = states.clone();
+        pending.mask(&mut displayed);
+        assert!(displayed[&[3; 16]].favourite);
+        assert_eq!(displayed[&[3; 16]].scene, None);
+        assert_eq!(displayed[&[4; 16]], states[&[4; 16]]);
+        pending.replace(HashSet::new());
+        assert!(!pending.needs_retry());
+        let mut ready = states.clone();
+        pending.mask(&mut ready);
+        assert_eq!(ready, states);
+        assert_ne!(
+            displayed, ready,
+            "the native chat watchers get a new snapshot"
+        );
+    }
+
+    #[test]
+    fn only_transient_pack_failures_retry() {
+        use songbird_app_core::Error;
+        for error in [Error::Network, Error::Server(503), Error::Server(429)] {
+            assert!(retryable(&error));
+        }
+        for error in [Error::Malformed, Error::Verify, Error::Server(404)] {
+            assert!(!retryable(&error));
+        }
+    }
 
     #[test]
     fn a_frame_reads_back_and_out_of_bounds_is_refused() {

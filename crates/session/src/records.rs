@@ -1,7 +1,6 @@
 //! The account's record store (PROTOCOL §10): settings, chat-list state, saved
 //! contacts, stars and the account's groups, as encrypted records the server sees only as padded
-//! ciphertext. Merged last writer wins on a hybrid logical clock (`songbird-sync`). Carried over
-//! from the NSH app's `records.rs` engine.
+//! ciphertext. Merged last writer wins on a hybrid logical clock (`songbird-sync`).
 //!
 //! The replica is saved in the store after every change, so an edit survives a restart before
 //! any server sees it; a sync runs soon after each edit and every 30 s while connected. Edits
@@ -86,6 +85,8 @@ pub(crate) struct Records {
     handle: tokio::runtime::Handle,
     actor: Actor,
     net: CoreNet,
+    /// Retry incomplete scene installs even if the next sync has no new keys.
+    pub(crate) pending_scenes: crate::scenes::Pending,
     /// Wakes the sync loop.
     wake: Notify,
     /// One sync (or rotation) at a time.
@@ -133,6 +134,7 @@ impl Records {
             handle,
             actor,
             net,
+            pending_scenes: crate::scenes::Pending::default(),
             wake: Notify::new(),
             syncing: tokio::sync::Mutex::new(()),
         });
@@ -390,7 +392,7 @@ impl Records {
                         if failures.succeeded() {
                             problem(None);
                         }
-                        if !keys.is_empty() {
+                        if !keys.is_empty() || this.pending_scenes.needs_retry() {
                             changed(keys);
                         }
                     }

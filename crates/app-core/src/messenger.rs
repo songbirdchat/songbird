@@ -257,6 +257,9 @@ impl SharedScene {
 pub enum Received {
     /// A new message in a chat (1:1: the chat is the other account).
     Message(MessageRow),
+    /// Another device on this account read incoming messages. Refresh badges
+    /// without emitting a recipient receipt, a notification or another read sync.
+    ReadSynced,
     /// A status change of one of our messages.
     Status {
         /// The message.
@@ -1976,7 +1979,13 @@ impl<N: Net> Messenger<N> {
     pub async fn delete_for_everyone(&mut self, chat: &[u8; 16], id: &[u8; 16]) -> Result<()> {
         let me = self.local.account;
         // Only this account's own messages (the recipient checks it too).
-        self.store.message(&me, id)?.ok_or(Error::Malformed)?;
+        if self
+            .store
+            .message(&me, id)?
+            .is_none_or(|row| row.chat != *chat)
+        {
+            return Err(Error::Malformed);
+        }
         self.store.mark_deleted(&me, id)?;
         let d = schema::Delete {
             target: Some(schema::MessageRef {
@@ -2014,7 +2023,7 @@ impl<N: Net> Messenger<N> {
         let Some(row) = self.store.message(&author, &id)? else {
             return nothing;
         };
-        if author != *account && !(row.chat == *chat && self.moderates(chat, account)) {
+        if row.chat != *chat || (author != *account && !self.moderates(chat, account)) {
             return nothing;
         }
         self.store.mark_deleted(&author, &id)?;
@@ -2724,7 +2733,7 @@ impl<N: Net> Messenger<N> {
     }
 
     async fn mirror_accepted(&mut self, to: &[u8; 16], content: &Content, franking: &[u8; 32]) {
-        // Edits and poll events have no row for the deferred worker. Flush the message
+        // Events have no row for the deferred worker. Flush the message
         // created in this same burst before its events.
         if self.net.delay_transcripts() && Box::pin(self.flush_transcripts()).await.is_err() {
             log::warn!("could not flush prior linked-device messages");
@@ -2739,8 +2748,7 @@ impl<N: Net> Messenger<N> {
         content: &Content,
         franking: &[u8; 32],
     ) {
-        // This reference queue only accepts messages. Edits and poll events travel
-        // directly, and other events are not mirrored here.
+        // This reference queue only accepts messages. Mirrored events travel directly.
         if !matches!(
             &content.body,
             Some(Body::Data(DataMessage {
@@ -3324,6 +3332,15 @@ impl<N: Net> Messenger<N> {
                 let Some((author, id)) = target(r.target.as_ref()) else {
                     return nothing;
                 };
+                // A direct peer can react before the sent copy reaches us.
+                // Preserve that ordering, but never apply across known chats.
+                if self
+                    .store
+                    .message(&author, &id)?
+                    .is_some_and(|m| m.chat != *chat)
+                {
+                    return nothing;
+                }
                 self.apply_reaction(&author, &id, account, r)
             }
             Some(data_message::Kind::Edit(e)) => {
@@ -3371,7 +3388,14 @@ impl<N: Net> Messenger<N> {
                 let until = if p.unpin {
                     0
                 } else {
-                    now_ms().saturating_add(u64::from(p.duration_s) * 1000)
+                    // Replaying a pin on another of our devices must not extend it.
+                    let now = now_ms();
+                    let from = if *account == self.local.account {
+                        sent_ms.min(now)
+                    } else {
+                        now
+                    };
+                    from.saturating_add(u64::from(p.duration_s) * 1000)
                 };
                 self.store.set_pin(chat, &author, &id, until)?;
                 Ok(Some(Received::Pinned {
@@ -4041,7 +4065,7 @@ impl<N: Net> Messenger<N> {
             .put_secret(receipts::KEY, &receipts::encode(&pending))
     }
 
-    /// Whether receipts wait to go (1:1 delivered ones, or any in a group).
+    /// Whether receipts or private read marks wait to go.
     pub fn receipts_waiting(&self) -> Result<bool> {
         Ok(!receipts::decode(
             self.store
@@ -4050,7 +4074,8 @@ impl<N: Net> Messenger<N> {
                 .map(|v| v.as_slice()),
         )
         .is_empty()
-            || self.group_receipts_waiting()?)
+            || self.group_receipts_waiting()?
+            || self.store.reads_waiting()?)
     }
 
     /// Sends the receipts waiting: in groups one group message each, else one
@@ -4059,7 +4084,24 @@ impl<N: Net> Messenger<N> {
     pub async fn flush_receipts(&mut self) -> Result<()> {
         let groups = self.flush_group_receipts().await;
         let direct = self.flush_direct_receipts().await;
-        groups.and(direct)
+        let linked = self.flush_linked_reads().await;
+        groups.and(direct).and(linked)
+    }
+
+    async fn flush_linked_reads(&mut self) -> Result<()> {
+        while let Some((end, read)) = self.store.next_reads()? {
+            let body = Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::Read(read)),
+            });
+            if let Err(error) = self.send_own(body).await {
+                // A just-restored connection can precede directory readiness.
+                // Use the outbox's bounded backoff instead of waiting a minute.
+                self.left_waiting(NETWORK_RETRY_MS);
+                return Err(error);
+            }
+            self.store.finish_reads(end)?;
+        }
+        Ok(())
     }
 
     async fn flush_direct_receipts(&mut self) -> Result<()> {
@@ -4076,13 +4118,9 @@ impl<N: Net> Messenger<N> {
         let mut first_error = None;
         let mut keys_pending = false;
         for (author, ids) in receipts::by_author(&pending) {
-            let result = match self
+            let result = self
                 .send_receipt(&author, &ids, receipt_message::Kind::Delivered)
-                .await
-            {
-                Err(Error::Server(409)) => self.send_receipt_fresh(&author, &ids).await,
-                r => r,
-            };
+                .await;
             match result {
                 Ok(()) => {}
                 // An account that is gone, or this device no longer may write to: dropped.
@@ -4106,19 +4144,6 @@ impl<N: Net> Messenger<N> {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// A delivered receipt after a 409: the author's devices fetched again first.
-    async fn send_receipt_fresh(&mut self, author: &[u8; 16], ids: &[[u8; 16]]) -> Result<()> {
-        let devices = self.devices_of(author, true).await?;
-        let receipt = ReceiptMessage {
-            kind: receipt_message::Kind::Delivered.into(),
-            group_id: Vec::new(),
-            message_ids: ids.iter().map(|i| i.to_vec()).collect(),
-            up_to: Vec::new(),
-        };
-        self.send_silent(author, &devices, Body::Receipt(receipt))
-            .await
-    }
-
     /// Sends receipts for `ids` (messages by `author`) at `kind`.
     pub async fn send_receipt(
         &mut self,
@@ -4134,22 +4159,44 @@ impl<N: Net> Messenger<N> {
         {
             return Ok(());
         }
-        let devices = self.devices_of(author, false).await?;
-        let receipt = ReceiptMessage {
-            kind: kind.into(),
-            group_id: Vec::new(),
-            message_ids: ids.iter().map(|i| i.to_vec()).collect(),
-            up_to: Vec::new(),
-        };
-        self.send_silent(author, &devices, Body::Receipt(receipt))
-            .await
+        let mut devices = self.devices_of(author, false).await?;
+        for batch in ids.chunks(songbird_content::validate::MAX_BATCH) {
+            let body = || {
+                Body::Receipt(ReceiptMessage {
+                    kind: kind.into(),
+                    group_id: Vec::new(),
+                    message_ids: batch.iter().map(|i| i.to_vec()).collect(),
+                    up_to: Vec::new(),
+                })
+            };
+            // The sender might have linked another device since the
+            // message arrived. A stale list must not lose a read receipt.
+            match self.send_silent(author, &devices, body()).await {
+                Err(Error::Server(409)) => {
+                    devices = self.devices_of(author, true).await?;
+                    self.send_silent(author, &devices, body()).await?;
+                }
+                other => other?,
+            }
+        }
+        Ok(())
     }
 
     /// Marks a chat read and tells the authors. A message request is read here only: its
     /// sender learns nothing until it is accepted, as the request's screen promises (PROTOCOL
     /// §5.10).
     pub async fn mark_read(&mut self, chat: &[u8; 16]) -> Result<()> {
-        let unread = self.store.mark_read(chat, &self.local.account)?;
+        // Own-device read state is private even with external receipts disabled
+        // or a pending request. Never send these marks to another account.
+        let devices = self.store.devices(&self.local.account)?;
+        let sync = !matches!(devices.as_slice(), [(only, _)] if *only == self.local.device);
+        let unread = self
+            .store
+            .read_and_queue(chat, &self.local.account, sync.then(now_ms))?;
+        if sync && !unread.is_empty() && self.flush_linked_reads().await.is_err() {
+            // The queue is durable. Reconnect or the next receipt flush retries.
+            log::info!("linked read marks are waiting");
+        }
         if !self.read_receipts {
             return Ok(());
         }
@@ -4393,29 +4440,28 @@ impl<N: Net> Messenger<N> {
                     Ok(receipt_message::Kind::Played) => Status::Played,
                     _ => return Ok(Received::Nothing),
                 };
-                let mut last = Received::Nothing;
-                for id in &r.message_ids {
-                    let Ok(id) = <[u8; 16]>::try_from(id.as_slice()) else {
-                        continue;
-                    };
-                    // Only for a message in their own chat: a group's come inside the group.
-                    let chat = self
-                        .store
-                        .message(&self.local.account, &id)?
-                        .map(|m| m.chat);
-                    if chat != Some(account) {
-                        continue;
-                    }
-                    self.store
-                        .receipt(&self.local.account, &id, &account, status, now_ms(), 1)?;
-                    if let Some(m) = self.store.message(&self.local.account, &id)? {
-                        last = Received::Status {
-                            id,
-                            status: self.visible_status(m.status),
-                        };
-                    }
+                let last = self.store.direct_receipts(
+                    &self.local.account,
+                    &account,
+                    &r.message_ids,
+                    status,
+                    now_ms(),
+                )?;
+                Ok(
+                    last.map_or(Received::Nothing, |(id, status)| Received::Status {
+                        id,
+                        status: self.visible_status(status),
+                    }),
+                )
+            }
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::Read(read)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                if self.store.apply_reads(&account, read)? {
+                    Ok(Received::ReadSynced)
+                } else {
+                    Ok(Received::Nothing)
                 }
-                Ok(last)
             }
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::Sent(t)),
@@ -4453,8 +4499,9 @@ impl<N: Net> Messenger<N> {
                 if chat != self.local.account {
                     self.store.set_accepted(&chat)?;
                 }
-                let row = data_row(&c, data, chat, account, Status::Sent)?;
-                if self.store.insert_message(&row, false)? {
+                let mut row = data_row(&c, data, chat, account, Status::Sent)?;
+                if self.store.insert_transcript(&mut row)? {
+                    row.status = self.visible_status(row.status);
                     Ok(Received::Message(row))
                 } else {
                     Ok(Received::Nothing)
@@ -5111,7 +5158,14 @@ fn mirrored_event(content: &Content) -> bool {
         &content.body,
         Some(Body::Data(DataMessage {
             kind: Some(
-                data_message::Kind::PollVote(_)
+                data_message::Kind::Reaction(_)
+                    | data_message::Kind::Delete(_)
+                    | data_message::Kind::LiveLocation(_)
+                    | data_message::Kind::LocationDecline(_)
+                    | data_message::Kind::TimerChange(_)
+                    | data_message::Kind::Pin(_)
+                    | data_message::Kind::Rsvp(_)
+                    | data_message::Kind::PollVote(_)
                     | data_message::Kind::PollClose(_)
                     | data_message::Kind::Edit(_)
             ),
