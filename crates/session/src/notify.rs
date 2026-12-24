@@ -1,12 +1,12 @@
-//! What deserves a notification, decided on the device (the NSH app's `features/notify.rs`,
-//!). The server never learns which chats are muted or what the user turned off; it only
+//! What deserves a notification, decided on the device.
+//! The server never learns which chats are muted or what the user turned off; it only
 //! wakes the device. The core decides and hands the app a [`Notice`] on the event broadcast; the
 //! app shows it with the system (and the iOS extension, which can't run the core, mirrors the
 //! same rules from the App Group preferences).
 //!
 //! The rules: a message notifies when its kind is on (direct or group), the chat isn't muted and
 //! the user isn't reading it; a reaction to one of the user's own messages likewise, under its
-//! own switches (the NSH app had the rule but nothing produced the event); a call rings
+//! own switches; a call rings
 //! even in a muted chat or an open one (it needs an answer), unless calls are off. Hiding
 //! notification content (or a locked chat) shows only "Songbird" and "New message".
 
@@ -257,6 +257,10 @@ pub(crate) async fn for_received(
     let me = actor.with(|m| m.local().account).await.ok()?;
     let (chat, sender, event) = match r {
         Received::Message(row) if row.author != me => {
+            if crate::conversation::message_in(&row.content).is_some_and(|m| !m.story_id.is_empty())
+            {
+                return None;
+            }
             if caught_up(focus.get(), row.sent_ms, wire::now_ms()) {
                 return None;
             }
@@ -563,7 +567,7 @@ mod tests {
         let s = Settings::default();
         let n = decide(&r, &chat(false, false), &s, false).unwrap();
         assert_eq!(n.body, "Ben reacted 👍 to your message");
-        // Off in groups by default, as in the NSH app.
+        // Off in groups by default.
         assert!(decide(&r, &chat(true, false), &s, false).is_none());
     }
 

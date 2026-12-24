@@ -261,7 +261,7 @@ private fun Modifier.convBounce(trigger: Any): Modifier {
 }
 
 /**
- * One message (..21): in groups the sender's name over a run's first bubble and their
+ * One message: in groups the sender's name over a run's first bubble and their
  * avatar beside its last; the bubble hugging what it holds; reactions half over its bottom edge;
  * the status line under the user's latest message (or any that failed). `bubbleModifier` takes
  * the bubble's gestures (the menu's long press).
@@ -292,7 +292,7 @@ fun MessageBubble(
         horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start,
     ) {
         if (people && item.first) {
-            // On the canvas, not in the bubble (NSH): the avatar's hue, softened and legible.
+            // On the canvas, not in the bubble: the avatar's hue, softened and legible.
             Text(
                 AppModel.name(m.author),
                 style = sbStyle(SBText.Caption, FontWeight.SemiBold),
@@ -335,7 +335,14 @@ fun MessageBubble(
                     }
                     val replyId = m.replyId
                     val replyAuthor = m.replyAuthor
-                    if (replyId != null && replyAuthor != null) {
+                    if (replyAuthor != null && replyId == null && m.replyText.isNotEmpty() && !m.removed) {
+                        Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            val ink = if (bare) t.mutedFg else text.copy(alpha = 0.8f)
+                            Glyph(Icon.Reply, 14.dp, ink)
+                            Text(m.replyText, color = ink, style = sbStyle(SBText.Caption))
+                        }
+                    } else if (replyId != null && replyAuthor != null) {
                         val who = AppModel.name(replyAuthor)
                         QuoteCard(
                             who, replyAuthor, m.replyText.ifEmpty { "Message not found" }, if (bare) t.fg else text, if (bare) t.card else fill, m.mine,
@@ -352,7 +359,7 @@ fun MessageBubble(
             }
         }
         if (m.reactions.isNotEmpty()) {
-            // Half the chip over the bubble's bottom edge, from its text edge (NSH).
+            // Half the chip over the bubble's bottom edge, from its text edge.
             ReactionChips(
                 m, ink, group, mounted.value,
                 Modifier
@@ -440,7 +447,11 @@ fun MessageContent(item: MessageItem, ink: Color) {
                     val t = sb
                     Marks(m, t.mutedFg, Modifier.padding(top = 2.dp).clip(CircleShape).background(t.card).padding(horizontal = 8.dp, vertical = 2.dp))
                 }
-            } else if (b.pictures.isEmpty()) MarkedText(m, b.text, ink, room)
+            } else if (b.pictures.isEmpty()) {
+                Box(Modifier.widthIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                    MarkedText(m, b.text, ink, room)
+                }
+            }
             else Box(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 PictureText(m, b.text, b.pictures, ink, room)
                 if (room.isNotEmpty()) Marks(m, ink, Modifier.align(Alignment.BottomEnd).padding(bottom = 2.dp))

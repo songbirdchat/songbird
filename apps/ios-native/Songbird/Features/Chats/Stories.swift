@@ -19,6 +19,8 @@ private let storyAlignments: [TextAlignment] = [.center, .leading, .trailing]
 
 struct StoryPreference: View {
     static let changed = Notification.Name("songbird.stories.StoryPreference.changed")
+    @State private var policy: UInt8?
+    @State private var managing = false
     @State private var enabled: Bool?
     @State private var confirming = false
     @State private var busy = false
@@ -28,10 +30,36 @@ struct StoryPreference: View {
                 if $0 { update(true) } else { confirming = true }
             })).disabled(enabled == nil || busy)
             Text("Read receipts tell authors when you view a story. Turning Stories off clears your feed and your posts here. Delete posts first to request removal elsewhere.").font(.footnote).foregroundStyle(.secondary)
+            if enabled == true {
+                if let policy {
+                    Text("Replies on new stories").font(.subheadline.bold()).padding(.top, 8)
+                    Picker("Replies on new stories", selection: Binding(get: { policy }, set: { setPolicy($0) })) {
+                        Text("Story audience").tag(UInt8(3))
+                        Text("Close friends only").tag(UInt8(2))
+                        Text("Likes only").tag(UInt8(1))
+                        Text("No likes or replies").tag(UInt8(0))
+                    }.pickerStyle(.menu).labelsHidden().disabled(busy)
+                    Text(policy >= 2 ? "Anyone you share with can like. Quick replies expire with the post. Chat replies use your chat timer." : "Applies to new posts from this device.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("Story alerts and hidden stories") { managing = true }.padding(.top, 6)
+            }
         }.padding()
-        .task { enabled = try? await AppModel.shared.core?.storiesEnabled() }
+        .sheet(isPresented: $managing) { StoryContacts() }
+        .task {
+            enabled = try? await AppModel.shared.core?.storiesEnabled()
+            policy = try? await AppModel.shared.core?.storyPolicy()
+        }
         .confirmationDialog("Clear Stories on this device?", isPresented: $confirming) {
             Button("Clear and turn off", role: .destructive) { update(false) }
+        }
+    }
+
+    private func setPolicy(_ mode: UInt8) {
+        busy = true
+        Task {
+            if await AppModel.shared.run({ try await $0.setStoryPolicy(mode: mode) }) { policy = mode }
+            busy = false
         }
     }
 
@@ -43,6 +71,54 @@ struct StoryPreference: View {
                 NotificationCenter.default.post(name: StoryPreference.changed, object: nil)
             }
             busy = false
+        }
+    }
+}
+
+private struct StoryContacts: View {
+    @State private var overrides: [Data: UInt8]?
+    @State private var busy = false
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(AppModel.shared.chats.filter { $0.storyEligible && $0.id != AppModel.shared.me &&
+                        (query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query)) }, id: \.id) { chat in
+                        Picker(chat.displayTitle, selection: Binding(get: { overrides?[chat.id] ?? 0 }, set: { mode in
+                            let author = chat.id
+                            busy = true
+                            Task {
+                                if await AppModel.shared.run({ try await $0.setStoryDelivery(author: author, mode: mode) }) {
+                                    overrides?[author] = mode
+                                    NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                                }
+                                busy = false
+                            }
+                        })) {
+                            Text("Show").tag(UInt8(0))
+                            Text("Notify me").tag(UInt8(1))
+                            Text("Hide").tag(UInt8(2))
+                        }.disabled(busy || overrides == nil)
+                    }
+                } header: {
+                    Text("Alerts are off by default. Choose Notify me for in-app alerts on this device. Hiding stories also turns alerts off.")
+                        .textCase(nil)
+                }
+            }
+            .searchable(text: $query)
+            .navigationTitle("Story preferences").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }.task {
+            guard let core = AppModel.shared.core else { return }
+            do {
+                var values: [Data: UInt8] = [:]
+                for mode: UInt8 in [1, 2] {
+                    for id in try await core.storyContacts(mode: mode) { values[id] = mode }
+                }
+                overrides = values
+            } catch { toast("Couldn’t load story preferences.") }
         }
     }
 }
@@ -140,6 +216,36 @@ struct StoryAvatar: View {
     }
 }
 
+struct StoryOwnerBadge: View {
+    let name: String
+    let id: Data
+    let photo: UIImage?
+    let posts: [StoryFrame]
+    let create: () -> Void
+    let watch: () -> Void
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        let own = StoryProgress(posts, mine: true)
+        ZStack(alignment: .topTrailing) {
+            Button(action: posts.isEmpty ? create : watch) {
+                StoryAvatar(name: name, id: id, photo: photo, progress: own)
+            }
+            .accessibilityLabel(posts.isEmpty ? "Add story" : "Your story")
+            .accessibilityValue(posts.isEmpty ? "" : own.description)
+            Button(action: create) {
+                Image(systemName: "plus").font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white).frame(width: 24, height: 24)
+                    .background(sb.primary, in: Circle())
+                    .overlay(Circle().stroke(sb.bg, lineWidth: 2))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .offset(x: 4, y: 33)
+            .accessibilityLabel("Add story").accessibilityHidden(posts.isEmpty)
+        }
+    }
+}
+
 struct StoryRail: View {
     @State private var model = AppModel.shared
     @State private var enabled: Bool?
@@ -156,21 +262,17 @@ struct StoryRail: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         let own = model.me.flatMap { byAuthor[$0] } ?? []
-                        if let me = model.me, !own.isEmpty {
-                            story(name: model.profile.name, id: me, photo: model.myPhoto, posts: own, mine: true)
-                        }
-                        Button(action: create) {
-                            VStack {
-                                Image(systemName: "plus").font(.title2.bold()).foregroundStyle(.tint).frame(width: 56, height: 56)
-                                    .background(.tint.opacity(0.12), in: Circle()).padding(5.5)
-                                Text(own.isEmpty ? "Add story" : "Add more").font(.caption).frame(minWidth: 76)
+                        if let me = model.me {
+                            StoryOwnerBadge(name: model.profile.name, id: me, photo: model.myPhoto,
+                                            posts: own, create: create) {
+                                open("Your story", posts: own)
                             }
                         }
                         ForEach(model.chats.filter { c in
                             c.id != model.me && c.storyEligible && byAuthor[c.id] != nil
                         }, id: \.id) { c in
                             if let posts = byAuthor[c.id] {
-                                story(name: c.displayTitle, id: c.id, photo: c.avatarPhoto, posts: posts, mine: false)
+                                story(name: c.displayTitle, id: c.id, photo: c.avatarPhoto, posts: posts)
                             }
                         }
                     }.padding(.horizontal, 18).padding(.vertical, 8)
@@ -194,22 +296,29 @@ struct StoryRail: View {
                 enabled = value
                 guard value else { frames = []; return }
                 if let fresh = try? await model.core?.stories(), !Task.isCancelled { frames = fresh }
+                if !Shield.shared.showing, !Shield.shared.checking, let authors = try? await model.core?.takeStoryAlerts(),
+                   !Task.isCancelled, phase == .active, !Shield.shared.showing, !Shield.shared.checking,
+                   let author = authors.first {
+                    toast(authors.count == 1 ? "\(model.name(of: author)) posted a story" : "\(authors.count) people posted stories")
+                }
                 try? await Task.sleep(for: .seconds(10))
             }
         }
     }
 
-    private func story(name: String, id: Data, photo: UIImage?, posts: [StoryFrame], mine: Bool) -> some View {
-        let progress = StoryProgress(posts, mine: mine)
-        return Button {
-            let now = Times.nowMs
-            let live = posts.filter { $0.expiresMs > now }
-            guard !live.isEmpty else { refreshID = UUID(); return }
-            watch(StoryPlaylist(title: mine ? "Your story" : name, frames: live))
-        } label: {
+    private func open(_ title: String, posts: [StoryFrame]) {
+        let now = Times.nowMs
+        let live = posts.filter { $0.expiresMs > now }
+        guard !live.isEmpty else { refreshID = UUID(); return }
+        watch(StoryPlaylist(title: title, frames: live))
+    }
+
+    private func story(name: String, id: Data, photo: UIImage?, posts: [StoryFrame]) -> some View {
+        let progress = StoryProgress(posts, mine: false)
+        return Button { open(name, posts: posts) } label: {
             StoryAvatar(name: name, id: id, photo: photo, progress: progress)
         }
-        .accessibilityLabel(mine ? "Your story" : "Story from \(name)")
+        .accessibilityLabel("Story from \(name)")
         .accessibilityValue(progress.description)
     }
 }
@@ -233,6 +342,7 @@ struct StoryDisplay: View {
     let mime: String
     let bytes: Data
     var opened: () -> Void = {}
+    var playback: (AVPlayer) -> Void = { _ in }
     var suspended = false
     @State private var still: UIImage?
     @State private var player: AVPlayer?
@@ -267,7 +377,9 @@ struct StoryDisplay: View {
                     try bytes.write(to: url, options: [.atomic, .completeFileProtection])
                     path = url
                     let item = AVPlayerItem(url: url)
-                    player = AVPlayer(playerItem: item)
+                    let clip = AVPlayer(playerItem: item)
+                    player = clip
+                    playback(clip)
                     for await status in item.publisher(for: \.status).values {
                         if Task.isCancelled { return }
                         if status == .readyToPlay { break }
@@ -300,6 +412,203 @@ private func storyImage(_ bytes: Data) -> UIImage? {
     return UIImage(cgImage: image)
 }
 
+/// Accumulate visible playback only, using monotonic time across pauses.
+struct StoryClock {
+    private var elapsed: TimeInterval = 0
+    private var start: TimeInterval?
+
+    mutating func setRunning(_ running: Bool, at now: TimeInterval) {
+        if running {
+            if start == nil { start = now }
+        } else {
+            elapsed = seconds(at: now)
+            start = nil
+        }
+    }
+
+    func seconds(at now: TimeInterval) -> TimeInterval {
+        elapsed + (start.map { max(0, now - $0) } ?? 0)
+    }
+}
+
+/// Only the thin tracks redraw at display cadence. Network and receipt work never drive time.
+private struct StoryTracks: View {
+    let count: Int
+    let index: Int
+    let running: Bool
+    let player: AVPlayer?
+    let advance: () -> Void
+    @State private var clock = StoryClock()
+    private var seconds: TimeInterval {
+        clock.seconds(at: ProcessInfo.processInfo.systemUptime)
+    }
+    private var fraction: Double {
+        if let player {
+            guard let length = player.currentItem?.duration.seconds, length.isFinite, length > 0 else { return 0 }
+            let t = player.currentTime().seconds
+            return t.isFinite ? min(1, max(0, t / length)) : 0
+        }
+        return min(1, max(0, seconds / 8))
+    }
+    var body: some View {
+        TimelineView(.animation(paused: !running && player == nil)) { _ in
+            let amount = fraction
+            HStack(spacing: 4) {
+                ForEach(0..<count, id: \.self) { i in
+                    Capsule().fill(.white.opacity(0.3)).overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            Capsule().fill(.white).frame(width: geo.size.width * (i < index ? 1 : i == index ? amount : 0))
+                        }
+                    }
+                }
+            }.frame(height: 3)
+        }.accessibilityHidden(true)
+        .onChange(of: running, initial: true) { _, value in
+            clock.setRunning(value, at: ProcessInfo.processInfo.systemUptime)
+        }
+        .task(id: running) {
+            guard running else { return }
+            do { try await Task.sleep(for: .seconds(max(0, 8 - seconds))) } catch { return }
+            if !Task.isCancelled { advance() }
+        }
+    }
+}
+
+enum StoryAttachment: String, CaseIterable {
+    case stickers = "Stickers", photos = "Photos", camera = "Camera", files = "Files"
+    case location = "Location", contact = "Contact", poll = "Poll", event = "Event"
+
+    var style: (String,Color) {
+        switch self {
+        case .stickers: ("face.smiling", .orange)
+        case .photos: ("photo.on.rectangle.angled", .cyan)
+        case .camera: ("camera.fill", .init(red: 1, green: 0.54, blue: 0.68))
+        case .files: ("doc.fill", .init(red: 0.68, green: 0.70, blue: 1))
+        case .location: ("location.fill", .mint)
+        case .contact: ("person.crop.circle.fill", .init(red: 0.52, green: 0.77, blue: 1))
+        case .poll: ("chart.bar.fill", .yellow)
+        case .event: ("calendar", .init(red: 0.83, green: 0.62, blue: 1))
+        }
+    }
+}
+
+struct StoryAttachmentGrid: View {
+    let pick: (StoryAttachment) -> Void
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 18) {
+                actions
+            }.padding(.vertical, 22)
+            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 10) { actions } }
+        }.frame(maxWidth: 390).padding(.bottom, 14)
+    }
+
+    private var actions: some View {
+        ForEach(StoryAttachment.allCases, id: \.self) { action in
+            let (symbol, tint) = action.style
+            Button { pick(action) } label: {
+                VStack(spacing: 7) {
+                    Image(systemName: symbol).font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(tint.opacity(0.98))
+                        .frame(width: 50, height: 50)
+                        .background(tint.opacity(0.20), in: Circle())
+                        .overlay(Circle().stroke(tint.opacity(0.4), lineWidth: 1))
+                    Text(action.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                }.frame(minWidth: 62).foregroundStyle(.white)
+            }.buttonStyle(.plain)
+        }
+    }
+}
+
+private struct StoryMessageComposer: View {
+    let address: Data
+    @State private var state: ConversationState
+    init(author: Data, id: Data) {
+        address = .storyDestination(author: author, frame: id)
+        _state = State(initialValue: ConversationState(chatId: author))
+    }
+    var body: some View {
+        Composer(state: state, chat: nil, chatId: address, storyReply: true)
+            .environment(\.sb, SBTheme.make(dark: true, highContrast: UIAccessibility.isDarkerSystemColorsEnabled))
+    }
+}
+
+struct StoryReplyPanel: View {
+    let author: Data
+    let story: Data
+    @State var inChat = false
+    let title: String
+    @Binding var draft: String
+    let sending: Bool
+    let cancel: () -> Void
+    let send: (String) -> Void
+    private var tooLong: Bool { draft.utf8.count > 1024 }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.black.opacity(0.68), .black.opacity(0.48), .black.opacity(0.82)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea().onTapGesture(perform: cancel)
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    PresenceAvatar(name: title, id: author, size: 36,
+                        photo: AppModel.shared.chats.first { $0.id == author }?.avatarPhoto, online: false, group: false)
+                    Text("Reply to \(title)").font(.headline).lineLimit(1)
+                    Spacer()
+                    Button(action: cancel) {
+                        Image(systemName: "xmark").font(.headline).frame(width: 40, height: 40)
+                            .background(.white.opacity(0.14), in: Circle())
+                    }.accessibilityLabel("Cancel reply")
+                }
+                Picker("Reply destination", selection: $inChat) {
+                    Text("Quick reply").tag(false)
+                    Text("Send in chat").tag(true)
+                }.pickerStyle(.segmented).frame(maxWidth: 340).padding(.top, 6)
+                if inChat {
+                    StoryMessageComposer(author: author, id: story).padding(.horizontal, -12)
+                } else {
+                    Spacer(minLength: 0)
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 12) {
+                            Text("Tap an emoji to send").font(.subheadline.weight(.medium))
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
+                                emojis
+                            }.frame(maxWidth: 340)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) { HStack { emojis } }
+                    }
+                    Spacer(minLength: 0)
+                    Text(tooLong ? "Shorten your reply to send it." : "Only the author sees this. Expires with the story.")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center)
+                    HStack {
+                        TextField("Reply privately…", text: $draft, axis: .vertical)
+                            .lineLimit(1...3).padding(.horizontal, 18).padding(.vertical, 13)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
+                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.28)))
+                        Button { send(draft) } label: {
+                            if sending { ProgressView().tint(.white).frame(width: 46, height: 46) }
+                            else {
+                                Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 46, height: 46)
+                                    .background(.tint, in: Circle())
+                            }
+                        }.accessibilityLabel("Send reply")
+                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tooLong)
+                    }
+                }
+            }.padding(.horizontal, 18).padding(.bottom, 14).disabled(sending)
+        }.foregroundStyle(.white).environment(\.colorScheme, .dark).privacySensitive()
+    }
+
+    private var emojis: some View {
+        ForEach(["😍","😂","😮","😢","🙏","👏","🎉","💯"], id: \.self) { emoji in
+            Button { send(emoji) } label: {
+                Text(emoji).font(.system(size: 36)).frame(width: 58, height: 58)
+                    .background(.white.opacity(0.10), in: Circle())
+            }.accessibilityLabel("Reply \(emoji)")
+        }
+    }
+}
+
 struct StoryViewer: View {
     let title: String
     let frames: [StoryFrame]
@@ -309,7 +618,7 @@ struct StoryViewer: View {
     @State private var deleting = false
     @State private var readyID: Data?
     private var suspended: Bool {
-        viewers || confirmDelete || deleting || Shield.shared.checking || Shield.shared.showing
+        composing || options || viewers || confirmDelete || deleting || Shield.shared.checking || Shield.shared.showing
     }
     @GestureState private var holding = false
     @State private var pressStart: Date?
@@ -317,7 +626,13 @@ struct StoryViewer: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var index: Int
-    @State private var elapsed = 0
+    @State private var clip: AVPlayer?
+    @State private var composing = false
+    @State private var options = false
+    @State private var alerts = false
+    @State private var likes = [Data: Bool]()
+    @State private var sending = false
+    @State private var draft = ""
     @State private var paused = false
     @State private var media = Data()
     @State private var failed = false
@@ -335,12 +650,10 @@ struct StoryViewer: View {
             let frame = frames[index]
             let mine = frame.author == AppModel.shared.me
             VStack {
-                HStack(spacing: 4) {
-                    ForEach(frames.indices, id: \.self) { i in
-                        ProgressView(value: i < index ? 1 : i == index ? Double(elapsed)/80 : 0)
-                            .tint(.white).animation(reduce || elapsed == 0 ? nil : .linear(duration: 0.1), value: elapsed)
-                    }
-                }
+                StoryTracks(count: frames.count, index: index,
+                            running: !holding && !paused && !sending && !suspended && !reduce && !UIAccessibility.isVoiceOverRunning &&
+                                phase == .active && (frame.mime.isEmpty || (frame.mime == "image/jpeg" && readyID == frame.id)),
+                            player: clip) { move(1) }.id(frame.id)
                 HStack {
                     let chat = AppModel.shared.chats.first { $0.id == frame.author }
                     PresenceAvatar(name: mine ? AppModel.shared.profile.name : title, id: frame.author, size: 38,
@@ -355,6 +668,11 @@ struct StoryViewer: View {
                             Image(systemName: paused ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
                         }.accessibilityLabel(paused ? "Resume" : "Pause")
                     }
+                    if !mine {
+                        Button { options = true } label: {
+                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Story options")
+                    }
                     Button { dismiss() } label: {
                         Image(systemName: "xmark").frame(width: 44, height: 44).background(.white.opacity(0.12), in: Circle())
                     }.accessibilityLabel("Done")
@@ -365,7 +683,7 @@ struct StoryViewer: View {
                         if failed { Text("Story unavailable") }
                         else if !frame.mime.isEmpty {
                             if media.isEmpty { ProgressView() }
-                            else { StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, suspended: suspended).id(frame.id) }
+                            else { StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, playback: { clip = $0 }, suspended: suspended).id(frame.id) }
                         }
                         if !frame.text.isEmpty {
                             Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 22, weight: .bold, design: styles[Int(frame.font)]))
@@ -391,7 +709,7 @@ struct StoryViewer: View {
                 }
                 if mine {
                     HStack {
-                        Button { viewers = true } label: { action("Viewers", "eye") }
+                        Button { viewers = true } label: { action("Activity", "heart.text.square") }
                         Spacer()
                         Button { add(); dismiss() } label: { action("Add more", "plus") }
                         Spacer()
@@ -400,6 +718,8 @@ struct StoryViewer: View {
                             Button { confirmDelete = true } label: { action("Delete", "trash") }
                         }
                     }.buttonStyle(.plain)
+                } else {
+                    reactions(frame)
                 }
                 HStack {
                     Button("Previous") { move(-1) }.disabled(index == 0)
@@ -416,6 +736,19 @@ struct StoryViewer: View {
             .sheet(isPresented: $viewers) {
                 StoryViewers(id: frame.id).presentationDetents([.medium, .large])
             }
+            .confirmationDialog(title, isPresented: $options) {
+                Button(alerts ? "Turn off story alerts" : "Notify me in the app") { delivery(frame.author, alerts ? 0 : 1) }
+                Button("Hide stories", role: .destructive) { delivery(frame.author, 2) }
+            }
+            .accessibilityHidden(composing)
+            .overlay {
+                if composing && frame.allowReplies {
+                    StoryReplyPanel(author: frame.author, story: frame.id, title: title, draft: $draft, sending: sending,
+                        cancel: { composing = false }, send: { send(frame, $0) })
+                        .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+                }
+            }
+            .animation(reduce ? nil : .easeOut(duration: 0.18), value: composing)
             .alert("Delete this post?", isPresented: $confirmDelete) {
                 Button("Cancel", role: .cancel) {}
                 Button("Delete post", role: .destructive) {
@@ -434,6 +767,11 @@ struct StoryViewer: View {
             } message: {
                 Text("This removes only this post. Older apps and saved copies may still show it.")
             }
+            .task(id: frame.id) {
+                if !mine, let contacts = try? await AppModel.shared.core?.storyContacts(mode: 1), !Task.isCancelled {
+                    alerts = contacts.contains(frame.author)
+                }
+            }
             .task(id: index) {
                 if !frame.mime.isEmpty {
                     let result = try? await AppModel.shared.core?.storyMedia(author: frame.author, id: frame.id)
@@ -450,15 +788,15 @@ struct StoryViewer: View {
                         $0.id == frame.author && $0.storyEligible
                     }) else { dismiss(); return }
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                    guard phase == .active, !suspended else { continue }
+                    guard phase == .active, !deleting else { continue }
                     if tick % 20 == 0, let live = try? await AppModel.shared.core?.stories(),
                        !live.contains(where: { $0.author == frame.author && $0.id == frame.id }) {
                         guard !Task.isCancelled else { return }
                         NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
                         dismiss(); return
                     }
-                    guard !Task.isCancelled, phase == .active, !suspended else { continue }
                     tick += 1
+                    guard !Task.isCancelled, phase == .active, !suspended else { continue }
                     if !mine && !reported && (frame.mime.isEmpty || readyID == frame.id),
                        let core = AppModel.shared.core {
                         reported = true
@@ -467,14 +805,70 @@ struct StoryViewer: View {
                             NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
                         }
                     }
-                    if !holding && !paused && !reduce && !UIAccessibility.isVoiceOverRunning && phase == .active &&
-                        (frame.mime.isEmpty || (frame.mime == "image/jpeg" && readyID == frame.id)) {
-                        elapsed += 1
-                        if elapsed >= 80 { move(1); return }
-                    }
                 }
             }
         } else { Color.black.onAppear { dismiss() } }
+    }
+
+    private func delivery(_ author: Data, _ mode: UInt8) {
+        Task {
+            if await AppModel.shared.run({ try await $0.setStoryDelivery(author: author, mode: mode) }) {
+                alerts = mode == 1
+                NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                if mode == 2 { dismiss(); toast("Stories hidden. Manage them in Profile.") }
+            }
+        }
+    }
+
+    private func send(_ frame: StoryFrame, _ text: String?) {
+        guard !sending else { return }
+        sending = true
+        let target = !(likes[frame.id] ?? frame.liked)
+        let author = frame.author, id = frame.id
+        Task {
+            defer { sending = false }
+            let ok = await AppModel.shared.run { core in
+                if let text { try await core.replyStory(author: author, id: id, text: text) }
+                else { try await core.likeStory(author: author, id: id, liked: target) }
+            }
+            if ok {
+                NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                if let text {
+                    if frames[index].id == id {
+                        composing = false
+                        if draft == text { draft = "" }
+                    }
+                    toast("Reply sent")
+                } else { likes[id] = target }
+            }
+        }
+    }
+
+    @ViewBuilder private func reactions(_ frame: StoryFrame) -> some View {
+        let liked = likes[frame.id] ?? frame.liked
+        HStack(spacing: 10) {
+            if frame.allowReplies {
+                Button { composing = true } label: {
+                    HStack {
+                        Text("Reply privately…").lineLimit(1)
+                        Spacer()
+                        Image(systemName: "face.smiling").font(.title3)
+                    }.padding(.horizontal, 16).frame(height: 46)
+                        .background(.white.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.45)))
+                        .contentShape(Capsule())
+                }.accessibilityLabel("Reply privately")
+                .accessibilityHint("Send a quick reaction, sticker or message in chat")
+            }
+            if frame.allowLikes {
+                Button { send(frame, nil) } label: {
+                    Image(systemName: liked ? "heart.fill" : "heart").font(.title2)
+                        .foregroundStyle(liked ? Color.pink : Color.white).frame(width: 46, height: 46)
+                        .background(.white.opacity(0.12), in: Circle())
+                        .symbolEffect(.bounce, options: .nonRepeating, value: !reduce && liked)
+                }.accessibilityLabel(liked ? "Unlike story" : "Like story")
+            }
+        }.buttonStyle(.plain).disabled(sending)
     }
 
     private func action(_ title: String, _ symbol: String) -> some View {
@@ -488,13 +882,14 @@ struct StoryViewer: View {
     private func move(_ step: Int) {
         guard index + step >= 0 else { return }
         guard frames.indices.contains(index + step) else { dismiss(); return }
-        readyID = nil; media = Data(); failed = false; elapsed = 0; paused = false; index += step
+        readyID = nil; media = Data(); failed = false; clip = nil; draft = ""; paused = false; index += step
     }
 }
 
 private struct StoryViewers: View {
     let id: Data
     @State private var ids: [Data]?
+    @State private var responses = [StoryReaction]()
     @State private var failed = false
     @Environment(\.dismiss) private var dismiss
 
@@ -503,7 +898,23 @@ private struct StoryViewers: View {
         let people = (ids ?? []).compactMap { id in model.chats.first { $0.id == id && $0.storyEligible } }
         NavigationStack {
             List {
+                if responses.isEmpty {
+                    Text("No replies or likes yet.").foregroundStyle(.secondary)
+                } else {
+                    Section("Private replies and likes") {
+                        ForEach(responses.indices, id: \.self) { index in
+                            let response = responses[index]
+                            if let c = model.chats.first(where: { $0.id == response.peer && $0.storyEligible }) {
+                                VStack(alignment: .leading) {
+                                    Text(c.displayTitle).font(.subheadline.bold())
+                                    Text(response.text.isEmpty ? "❤️ Liked your story" : response.text)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section {
+                    Text("Viewers").font(.headline)
                     if model.settings?.readReceipts != true {
                         Text("Turn on Read receipts in Privacy to see viewers.")
                     } else if failed {
@@ -523,10 +934,11 @@ private struct StoryViewers: View {
                     }
                 } footer: { Text("Only people who share read receipts on supported versions appear here.") }
             }
-            .navigationTitle(model.settings?.readReceipts == true && ids != nil ? "Viewers · \(people.count)" : "Viewers").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Story activity").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }.task(id: id) {
             while !Task.isCancelled {
+                responses = (try? await model.core?.storyResponses(id: id)) ?? []
                 ids = try? await model.core?.storyViewers(id: id)
                 failed = ids == nil
                 try? await Task.sleep(for: .seconds(2))
@@ -715,6 +1127,23 @@ struct StoryStudio: View {
     @State private var font = 0
     @State private var recipients = Set<Data>()
     @State private var friends = Set<Data>()
+    @State private var policy: UInt8?
+
+    private var shareConfirmation: String {
+        let selected = contacts.filter { recipients.contains($0.id) }
+        let names = selected.map(\.displayTitle).joined(separator: ", ")
+        return "\(responseSummary)\n\n\(names)"
+    }
+
+    private var responseSummary: String {
+        switch policy {
+        case 0: "Likes and replies are off."
+        case 1: "Likes only. Replies are off."
+        case 2: "Only close friends can reply. Everyone selected can like."
+        case 3: "Everyone selected can like and reply."
+        default: "Check story privacy in Profile."
+        }
+    }
     @State private var audience: AudienceDraft?
     private struct AudienceDraft: Identifiable {
         let id = UUID()
@@ -873,7 +1302,10 @@ struct StoryStudio: View {
         .fileImporter(isPresented: $music, allowedContentTypes: [.mp3, .mpeg4Audio]) { result in
             if case .success(let url) = result { Task { await song(url) } }
         }
-        .task { friends = Set((try? await model.core?.closeFriends()) ?? []) }
+        .task {
+            friends = Set((try? await model.core?.closeFriends()) ?? [])
+            policy = try? await model.core?.storyPolicy()
+        }
         .task(id: picks) { await importPicks() }
         .task(id: recorder.recording) {
             if recorder.recording {
@@ -899,7 +1331,9 @@ struct StoryStudio: View {
         .alert("Share for 24 hours?", isPresented: $confirm) {
             Button("Cancel", role: .cancel) {}
             Button("Share") { share() }
-        } message: { Text(contacts.filter { recipients.contains($0.id) }.map(\.displayTitle).joined(separator: ", ")) }
+        } message: {
+            Text(verbatim: shareConfirmation)
+        }
     }
 
     @ViewBuilder private var recordingControls: some View {

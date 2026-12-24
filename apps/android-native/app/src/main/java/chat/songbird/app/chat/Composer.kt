@@ -146,13 +146,13 @@ private val CapsuleHeight = 48.dp
 private const val MAX_LINES = 6
 
 /**
- * The composer (..46), floating over the messages as NSH draws it: the reply or edit on a
+ * The composer, floating over the messages as NSH draws it: the reply or edit on a
  * card above, then ONE capsule holding attach, the field, emoji, and the microphone that becomes
  * Send when there's text. Hold the microphone to record; slide left to cancel, up to lock; a tap
  * records hands-free. It rides the keyboard's edge.
  */
 @Composable
-fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modifier: Modifier = Modifier) {
+fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modifier: Modifier = Modifier, storyReply: Boolean = false) {
     val t = sb
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -206,6 +206,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
 
     /** Messages the core has sent: "Sent" is said now for any already past sending, and later for the rest, once each. */
     fun watch(ids: List<ByteArray>) {
+        if (storyReply) { toast("Reply added to chat"); return }
         val live = if (AppModel.conversation.chat?.contentEquals(chatId) == true) AppModel.conversation.messages else emptyList()
         val pending = HashSet<String>()
         var sent = false
@@ -269,7 +270,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                 state.replyTo = null
                 emoticonsFound = emptyList()
                 chosenEmoticons.clear()
-                runCatching { core.setDraft(chatId, "") }
+                if (!storyReply) runCatching { core.setDraft(chatId, "") }
             } finally {
                 typing.submitting = false
             }
@@ -330,7 +331,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     LaunchedEffect(field) {
         snapshotFlow { field.text.toString() }.drop(1).collect { new ->
             typing.revision++
-            if (AppModel.settings?.typingIndicators ?: true) {
+            if (!storyReply && (AppModel.settings?.typingIndicators ?: true)) {
                 if (new.isNotEmpty() && !typing.sent) {
                     typing.sent = true
                     launch { runCatching { AppModel.core?.typing(chatId, true) } }
@@ -343,7 +344,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             }
             // The draft, kept a moment after typing stops.
             typing.draft?.cancel()
-            if (state.editing == null) {
+            if (!storyReply && state.editing == null) {
                 typing.draft = AppModel.scope.launch {
                     delay(1_500)
                     if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, new) }
@@ -369,7 +370,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             typing.draft?.cancel()
             if (recorder.recording) recorder.stop(send = false, quiet = true)
             val draft = if (state.editing == null) field.text.toString() else ""
-            AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
+            if (!storyReply) AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
         }
     }
 
@@ -450,7 +451,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         return true
     }
 
-    Column(modifier.fillMaxWidth().keyboardLift()) {
+    Column(modifier.fillMaxWidth().then(if (storyReply) Modifier else Modifier.keyboardLift())) {
         AnimatedVisibility(
             visible = editing != null || reply != null,
             enter = fadeIn(settle()) + slideInVertically(settle()) { it / 8 },
@@ -1077,3 +1078,10 @@ private fun RecorderRow(recorder: VoiceRecorder, onDelete: () -> Unit, onSend: (
         }
     }
 }
+
+// Only send operations receive the story reference. Lookups use the recipient.
+private val storyPrefix = "story:".toByteArray()
+internal fun storyDestination(author: ByteArray, frame: ByteArray) = storyPrefix + author + frame
+internal fun ByteArray.composerRecipient(): ByteArray =
+    if (size == storyPrefix.size + 32 && storyPrefix.indices.all { this[it] == storyPrefix[it] })
+        copyOfRange(storyPrefix.size, storyPrefix.size + 16) else this

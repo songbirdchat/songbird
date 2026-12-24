@@ -63,6 +63,8 @@ async fn own_stories_follow_the_account_across_devices() {
     assert_eq!(ana.core.avatar(b.id).await.unwrap().as_deref(), Some(PHOTO));
 
     ana.core.set_close_friends(vec![b.id]).await.unwrap();
+    ana.core.set_story_policy(2).await.unwrap();
+    ben.core.set_story_delivery(a.id, 1).await.unwrap();
     let posted = ana
         .core
         .post_story(
@@ -77,6 +79,11 @@ async fn own_stories_follow_the_account_across_devices() {
         .unwrap();
     assert_eq!(posted, 1);
     ben.event(12, feed_changed).await;
+    assert_eq!(ben.core.take_story_alerts().await.unwrap(), vec![a.id]);
+    assert_eq!(
+        ben.core.take_story_alerts().await.unwrap(),
+        Vec::<[u8; 16]>::new()
+    );
     let first = ana.core.stories().await.unwrap().pop().unwrap();
     // Link after publication. Only the active frame and its delivery snapshot travel.
     let key = random_key();
@@ -109,7 +116,20 @@ async fn own_stories_follow_the_account_across_devices() {
         tab.core.story_media(a.id, first.id).await.unwrap(),
         Vec::<u8>::new()
     );
+    // A linked author enforces the post's delivery grants without copying Close friends.
+    ben.core
+        .respond_story(a.id, first.id, None, "👏".into())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while tab.core.story_responses(first.id).await.unwrap() != vec![(b.id, "👏".into())] {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("private response missing on linked author");
     tab.stop().await;
+    ana.core.set_close_friends(vec![]).await.unwrap();
     let post = "A shared sunset";
     let count = ana
         .core
@@ -134,6 +154,12 @@ async fn own_stories_follow_the_account_across_devices() {
         .unwrap()
         .id;
     ben.event(12, feed_changed).await;
+    assert!(
+        ben.core
+            .respond_story(a.id, id, None, "no grant".into())
+            .await
+            .is_err()
+    );
     let mut tab = Phone::start_keyed("tablet", data.path().join("tab"), ep, key).await;
     tab.event(12, feed_changed).await;
     let wait = tokio::time::timeout(std::time::Duration::from_secs(12), async {

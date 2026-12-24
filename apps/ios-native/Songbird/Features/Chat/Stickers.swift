@@ -248,7 +248,7 @@ struct GifGrid: View {
         let history = shelf
         let sent = await AppModel.shared.run { _ = try await $0.sendFiles(chat: chat, files: [file], caption: caption) }
         guard sent else { return }
-        if let target = AppModel.shared.chat(chat), !target.locked, target.timerSecs == 0 {
+        if let target = AppModel.shared.chat(chat.composerRecipient), !target.locked, target.timerSecs == 0 {
             history.used(.init(gif: gif, data: original))
         }
         preview = nil

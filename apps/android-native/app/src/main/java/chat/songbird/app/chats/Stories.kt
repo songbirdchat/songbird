@@ -11,8 +11,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.LinearEasing
+import chat.songbird.core.StoryReaction
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,6 +30,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import chat.songbird.core.PackKind
 import chat.songbird.core.PackInfo
+import chat.songbird.app.chat.Composer
+import chat.songbird.app.chat.ComposerAttachSheet
+import chat.songbird.app.chat.ConversationState
+import chat.songbird.design.ToastScope
 import chat.songbird.design.LocalReduceMotion
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
@@ -104,9 +107,84 @@ fun StoryPreference() {
         }
         Switch(enabled == true, { if (it) set(true) else confirm = true }, enabled = enabled != null)
     }
+    if (enabled == true) StoryPrivacy()
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Clear stories on this device?") },
         confirmButton = { TextButton({ confirm = false; set(false) }) { Text("Clear and turn off") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun StoryPrivacy() {
+    val scope = rememberCoroutineScope()
+    var policy by remember { mutableStateOf<UByte?>(null) }
+    var choose by remember { mutableStateOf(false) }
+    var manage by remember { mutableStateOf(false) }
+    val modes = listOf("No likes or replies", "Likes only", "Close friends only", "Story audience")
+    LaunchedEffect(Unit) { policy = runCatching { AppModel.core?.storyPolicy() }.getOrNull() }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Box {
+            TextButton({ choose = true }, enabled = policy != null) {
+                Text("Replies on new stories · " + (policy?.let { modes[it.toInt()] } ?: "Loading…"))
+            }
+            DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                modes.forEachIndexed { index, label ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        choose = false
+                        scope.launch {
+                            if (AppModel.run { it.setStoryPolicy(index.toUByte()) }) policy = index.toUByte()
+                        }
+                    })
+                }
+            }
+        }
+        Text(if ((policy?.toInt() ?: 0) >= 2) "Anyone you share with can like. Quick replies expire with the post. Chat replies use your chat timer."
+             else "Applies to new posts from this device.", fontSize = 13.sp)
+        TextButton({ manage = true }) { Text("Story alerts and hidden stories") }
+    }
+    if (manage) {
+        var overrides by remember { mutableStateOf<Map<Id, Int>?>(null) }
+        var query by remember { mutableStateOf("") }
+        LaunchedEffect(Unit) {
+            val core = AppModel.core ?: return@LaunchedEffect
+            runCatching {
+                overrides = (1..2).flatMap { mode -> core.storyContacts(mode.toUByte()).map { Id.of(it) to mode } }.toMap()
+            }.onFailure { toast("Couldn’t load story preferences.") }
+        }
+        AlertDialog(onDismissRequest = { manage = false }, title = { Text("Story preferences") },
+            text = {
+                Column {
+                    Text("Alerts are off by default. Choose Notify me for in-app alerts on this device. Hiding stories also turns alerts off.")
+                    OutlinedTextField(query, { query = it }, label = { Text("Search people") }, singleLine = true)
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(AppModel.chats.filter { it.allowed() && !it.id.contentEquals(AppModel.me) &&
+                            it.displayTitle.contains(query, ignoreCase = true) }, key = { Id.of(it.id).hex }) { chat ->
+                            var menu by remember { mutableStateOf(false) }
+                            val author = Id.of(chat.id)
+                            val options = listOf("Show", "Notify me", "Hide")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(chat.displayTitle, Modifier.weight(1f), maxLines = 1)
+                                Box {
+                                    TextButton({ menu = true }, enabled = overrides != null) { Text(options[overrides?.get(author) ?: 0]) }
+                                    DropdownMenu(menu, { menu = false }) {
+                                        options.forEachIndexed { index, label ->
+                                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                                menu = false
+                                                scope.launch {
+                                                    if (AppModel.run { it.setStoryDelivery(chat.id, index.toUByte()) }) {
+                                                        overrides = overrides.orEmpty() + (author to index)
+                                                        preferenceRevision++
+                                                    }
+                                                }
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton({ manage = false }) { Text("Done") } })
+    }
 }
 
 internal class StoryRailState {
@@ -141,6 +219,14 @@ internal fun rememberStoryRail(): StoryRailState {
                 val fresh = runCatching { core?.stories() }.getOrNull()
                 ensureActive()
                 if (fresh != null) rail.frames = fresh
+                if (AppModel.inFront && !Shield.locked && !Shield.checking) {
+                    val authors = runCatching { core?.takeStoryAlerts() }.getOrNull().orEmpty()
+                    ensureActive()
+                    if (authors.isNotEmpty() && AppModel.inFront && !Shield.locked && !Shield.checking) {
+                        toast(if (authors.size == 1) AppModel.name(authors.first()) + " posted a story"
+                              else "${authors.size} people posted stories")
+                    }
+                }
             }
             val now = Times.nowMs
             val expires = rail.frames.minOfOrNull { it.expiresMs }
@@ -179,16 +265,27 @@ internal fun StoryRail(rail: StoryRailState) {
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         val me = AppModel.account?.id
         val mine = me?.let { byAuthor[Id.of(it)] }
-        if (me != null && mine != null) {
-            StoryBadge(AppModel.profile.name, me, AppModel.myPhoto, mine, mine = true) { rail.watching = Id.of(me) }
-        }
-        Column(Modifier.clickable { rail.studio = true }, horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(62.dp).background(sb.primary.copy(alpha = 0.14f), CircleShape),
-                contentAlignment = Alignment.Center) { Glyph(Icon.Plus, 26.dp, sb.primary) }
-            Text(if (mine != null) "Add more" else "Add story", color = sb.fg, fontSize = 12.sp)
+        if (me != null) {
+            Box(Modifier.width(78.dp), contentAlignment = Alignment.TopCenter) {
+                if (mine != null) {
+                    StoryBadge(AppModel.profile.name, me, AppModel.myPhoto, mine, mine = true) { rail.watching = Id.of(me) }
+                } else {
+                    Column(Modifier.clickable { rail.studio = true }.semantics { contentDescription = "Add story" },
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.padding(4.dp)) { PresenceAvatar(AppModel.profile.name, me, 54.dp, AppModel.myPhoto) }
+                        Text("Your story", color = sb.fg, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+                Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = 28.dp).size(44.dp)
+                    .clip(CircleShape).clickable { rail.studio = true }
+                    .semantics { if (mine != null) contentDescription = "Add story" }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(25.dp).background(sb.primary, CircleShape).border(2.dp, sb.card, CircleShape),
+                        contentAlignment = Alignment.Center) { Glyph(Icon.Plus, 16.dp, Color.White) }
+                }
+            }
         }
         if (byAuthor.isNotEmpty()) AppModel.chats.forEach { chat ->
-            if (!chat.allowed()) return@forEach
+            if (!chat.allowed() || chat.id.contentEquals(me)) return@forEach
             val author = Id.of(chat.id)
             val frames = byAuthor[author] ?: return@forEach
             key(author) {
@@ -205,6 +302,7 @@ private fun StoryMedia(
     modifier: Modifier,
     suspended: Boolean = false,
     description: String = "Story photo",
+    progress: ((Float) -> Unit)? = null,
     opened: (() -> Unit)? = null,
 ) {
     if (type == "image/jpeg") {
@@ -215,11 +313,11 @@ private fun StoryMedia(
         } else Text("Photo unavailable")
         return
     }
-    key(bytes) { StoryClip(bytes, type, modifier, suspended, opened) }
+    key(bytes) { StoryClip(bytes, type, modifier, suspended, progress, opened) }
 }
 
 @Composable
-private fun StoryClip(bytes: ByteArray, type: String, modifier: Modifier, suspended: Boolean, opened: (() -> Unit)?) {
+private fun StoryClip(bytes: ByteArray, type: String, modifier: Modifier, suspended: Boolean, progress: ((Float) -> Unit)?, opened: (() -> Unit)?) {
     val context = LocalContext.current
     val video = remember { VideoView(context) }
     var path by remember { mutableStateOf<File?>(null) }
@@ -238,6 +336,17 @@ private fun StoryClip(bytes: ByteArray, type: String, modifier: Modifier, suspen
             while (isActive && !(video.isPlaying && video.currentPosition > 1)) delay(80)
             ensureActive()
             opened()
+        }
+    }
+    LaunchedEffect(prepared, suspended, unavailable, playing) {
+        if (progress != null && prepared && !suspended && !unavailable) {
+            while (isActive) {
+                if (!video.isPlaying) { delay(80); continue }
+                withFrameNanos {
+                    val duration = video.duration
+                    if (duration > 0) progress((video.currentPosition.toFloat() / duration).coerceIn(0f, 1f))
+                }
+            }
         }
     }
     DisposableEffect(video) {
@@ -266,6 +375,7 @@ private fun StoryClip(bytes: ByteArray, type: String, modifier: Modifier, suspen
                 prepared = true
             }
             video.setOnCompletionListener {
+                progress?.invoke(1f)
                 // Very short clips can finish between playback position samples.
                 if (prepared && !unavailable && (!audio || playing)) onPlayback?.invoke()
                 playing = false
@@ -308,7 +418,48 @@ private fun StoryViewer(
     var ready by remember(Id.of(f.id)) { mutableStateOf(f.mime.isEmpty()) }
     var holding by remember { mutableStateOf(false) }
     val tint by animateColorAsState(colors[f.palette.toInt()], tween(if (reduce) 0 else 160), label = "Story background")
-    var progress by remember(Id.of(f.id)) { mutableFloatStateOf(0f) }
+    val progress = remember(Id.of(f.id)) { mutableFloatStateOf(0f) }
+    var composing by remember(Id.of(f.id)) { mutableStateOf(false) }
+    var options by remember { mutableStateOf(false) }
+    var alerts by remember { mutableStateOf(false) }
+    val likes = remember { mutableStateMapOf<Id, Boolean>() }
+    val liked = likes[Id.of(f.id)] ?: f.liked
+    var draft by remember(Id.of(f.id)) { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun send(text: String?) {
+        if (sending) return
+        val target = !liked
+        sending = true
+        scope.launch {
+            try {
+                if (AppModel.run {
+                    if (text == null) it.likeStory(f.author, f.id, target)
+                    else it.replyStory(f.author, f.id, text)
+                }) {
+                    if (text == null) likes[Id.of(f.id)] = target
+                    else {
+                        composing = false
+                        if (draft == text) draft = ""
+                        toast("Reply sent")
+                    }
+                    refresh()
+                }
+            } finally { sending = false }
+        }
+    }
+    LaunchedEffect(mine) {
+        if (!mine) alerts = runCatching { AppModel.core?.storyContacts(1u)?.any { it.contentEquals(f.author) } }.getOrNull() == true
+    }
+    fun delivery(mode: Int) {
+        options = false
+        scope.launch {
+            if (AppModel.run { it.setStoryDelivery(f.author, mode.toUByte()) }) {
+                alerts = mode == 1
+                if (mode == 2) { close(); toast("Stories hidden. Manage them in Profile.") }
+            }
+        }
+    }
     var media by remember(Id.of(f.id)) { mutableStateOf<ByteArray?>(null) }
     var failed by remember(Id.of(f.id)) { mutableStateOf(false) }
     var active by remember { mutableStateOf(true) }
@@ -321,7 +472,7 @@ private fun StoryViewer(
         }
     }
     val foreground = active && AppModel.inFront && !Shield.locked && !Shield.checking
-    val suspended = viewers || confirm || deleting || paused || holding || !foreground
+    val suspended = composing || options || viewers || confirm || deleting || paused || holding || !foreground
     LaunchedEffect(Id.of(f.id), foreground, reduce) {
         var ticks = 0
         while (foreground) {
@@ -336,103 +487,137 @@ private fun StoryViewer(
                     break
                 }
             }
-            if (!holding && !reduce && !paused && !viewers && !confirm && ready && (f.mime.isEmpty() || f.mime == "image/jpeg")) {
-                progress += 1f / 80
-                if (progress >= 1f) { index++; break }
-            }
         }
     }
     Dialog({ if (!deleting) close() }, full) {
-        val visible = foreground && LocalWindowInfo.current.isWindowFocused
-        LaunchedEffect(Id.of(f.id), visible, ready) {
-            if (mine || !visible || !ready) return@LaunchedEffect
-            withFrameNanos { }
-            delay(100)
-            if (Times.nowMs >= f.expiresMs || frames.getOrNull(index) !== f) return@LaunchedEffect
-            val core = AppModel.core ?: return@LaunchedEffect
-            if (AppModel.chats.none { it.allowed() && it.id.contentEquals(f.author) }) return@LaunchedEffect
-            // The core records local viewing before attempting any permitted receipt.
-            runCatching { core.viewStory(f.author, f.id) }
-            ensureActive()
-            refresh()
-        }
-        CompositionLocalProvider(LocalContentColor provides Color.White) {
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.46f), androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.28f), Color(0xff100f18))))
-                .safeDrawingPadding().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                val filled = key(Id.of(f.id)) {
-                    animateFloatAsState(progress, tween(if (reduce) 0 else 100, easing = LinearEasing), label = "Story progress")
+        ToastScope {
+            val visible = foreground && LocalWindowInfo.current.isWindowFocused
+            val advancing = visible && !sending && !suspended && !reduce && ready && (f.mime.isEmpty() || f.mime == "image/jpeg")
+            LaunchedEffect(Id.of(f.id), advancing) {
+                if (!advancing) return@LaunchedEffect
+                val start = withFrameNanos { it }
+                val initial = progress.floatValue
+                while (isActive) {
+                    val elapsed = withFrameNanos { it } - start
+                    progress.floatValue = (initial + elapsed / 8_000_000_000f).coerceAtMost(1f)
+                    if (progress.floatValue >= 1f) { index++; break }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    frames.indices.forEach { i ->
-                        LinearProgressIndicator(progress = { if (i < index) 1f else if (i == index) filled.value else 0f },
-                            modifier = Modifier.weight(1f), color = Color.White, trackColor = Color.White.copy(alpha = 0.32f))
+            }
+            LaunchedEffect(Id.of(f.id), visible, ready) {
+                if (mine || !visible || !ready) return@LaunchedEffect
+                withFrameNanos { }
+                delay(100)
+                if (Times.nowMs >= f.expiresMs || frames.getOrNull(index) !== f) return@LaunchedEffect
+                val core = AppModel.core ?: return@LaunchedEffect
+                if (AppModel.chats.none { it.allowed() && it.id.contentEquals(f.author) }) return@LaunchedEffect
+                // The core records local viewing before attempting any permitted receipt.
+                runCatching { core.viewStory(f.author, f.id) }
+                ensureActive()
+                refresh()
+            }
+            CompositionLocalProvider(LocalContentColor provides Color.White) {
+                Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.46f), androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.28f), Color(0xff100f18))))
+                    .safeDrawingPadding().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        frames.indices.forEach { i ->
+                            Spacer(Modifier.weight(1f).height(3.dp).clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.3f)).drawWithContent {
+                                    drawContent()
+                                    val amount = if (i < index) 1f else if (i == index) progress.floatValue else 0f
+                                    drawRect(Color.White, size = size.copy(width = size.width * amount))
+                                })
+                        }
                     }
-                }
-                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val author = AppModel.chats.firstOrNull { it.id.contentEquals(f.author) }
-                    PresenceAvatar(if (mine) AppModel.profile.name else title, f.author, 36.dp,
-                        if (mine) AppModel.myPhoto else author?.avatarPhoto, false, false)
-                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                        Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text("Private  ·  " + (index + 1) + " of " + frames.size, fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
-                    }
-                    if (f.mime.isEmpty() || f.mime == "image/jpeg") TextButton({ paused = !paused }) { Glyph(if (paused) Icon.Play else Icon.Pause, 21.dp, Color.White,
-                        Modifier.semantics { contentDescription = if (paused) "Resume" else "Pause" }) }
-                    TextButton(close) { Text("Done", color = Color.White) }
-                }
-                val touch = if (f.mime.isEmpty() || f.mime == "image/jpeg") {
-                    Modifier.pointerInput(Id.of(f.id)) {
-                        detectTapGestures(
-                            onPress = {
-                                holding = true
-                                try { tryAwaitRelease() } finally { holding = false }
-                            },
-                            onLongPress = {},
-                            onTap = { point ->
-                                if (point.x < size.width * 0.33f) index = maxOf(0, index - 1) else index++
+                    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val author = AppModel.chats.firstOrNull { it.id.contentEquals(f.author) }
+                        PresenceAvatar(if (mine) AppModel.profile.name else title, f.author, 36.dp,
+                            if (mine) AppModel.myPhoto else author?.avatarPhoto, false, false)
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Private  ·  " + (index + 1) + " of " + frames.size, fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
+                        }
+                        if (f.mime.isEmpty() || f.mime == "image/jpeg") TextButton({ paused = !paused }) { Glyph(if (paused) Icon.Play else Icon.Pause, 21.dp, Color.White,
+                            Modifier.semantics { contentDescription = if (paused) "Resume" else "Pause" }) }
+                        if (!mine) Box {
+                            IconButton({ options = true }) { Glyph(Icon.More, 22.dp, Color.White,
+                                Modifier.semantics { contentDescription = "Story options" }) }
+                            DropdownMenu(options, { options = false }) {
+                                DropdownMenuItem(text = { Text(if (alerts) "Turn off story alerts" else "Notify me in the app") },
+                                    onClick = { delivery(if (alerts) 0 else 1) })
+                                DropdownMenuItem(text = { Text("Hide stories") }, onClick = { delivery(2) })
                             }
-                        )
-                    }.pointerInput(Id.of(f.id)) {
-                        var drag = Offset.Zero
-                        detectDragGestures(
-                            onDragStart = { drag = Offset.Zero },
-                            onDragEnd = {
-                                val dx = kotlin.math.abs(drag.x)
-                                if (drag.y > 90.dp.toPx() && drag.y > dx) close()
-                                else if (dx > 48.dp.toPx()) index = maxOf(0, index + if (drag.x < 0) 1 else -1)
-                            },
-                            onDrag = { _, amount -> drag += amount }
-                        )
+                        }
+                        TextButton(close) { Text("Done", color = Color.White) }
                     }
-                } else Modifier
-                Box(Modifier.weight(1f).fillMaxWidth().then(touch), contentAlignment = Alignment.Center) {
-                    if (f.mime.isNotEmpty()) {
-                        val data = media
-                        if (failed) Text("Story unavailable") else if (data == null) CircularProgressIndicator()
-                        else key(Id.of(f.id)) { StoryMedia(data, f.mime, Modifier.fillMaxSize(), suspended) { ready = true } }
+                    val touch = if (f.mime.isEmpty() || f.mime == "image/jpeg") {
+                        Modifier.pointerInput(Id.of(f.id)) {
+                            detectTapGestures(
+                                onPress = {
+                                    holding = true
+                                    try { tryAwaitRelease() } finally { holding = false }
+                                },
+                                onLongPress = {},
+                                onTap = { point ->
+                                    if (point.x < size.width * 0.33f) index = maxOf(0, index - 1) else index++
+                                }
+                            )
+                        }.pointerInput(Id.of(f.id)) {
+                            var drag = Offset.Zero
+                            detectDragGestures(
+                                onDragStart = { drag = Offset.Zero },
+                                onDragEnd = {
+                                    val dx = kotlin.math.abs(drag.x)
+                                    if (drag.y > 90.dp.toPx() && drag.y > dx) close()
+                                    else if (dx > 48.dp.toPx()) index = maxOf(0, index + if (drag.x < 0) 1 else -1)
+                                },
+                                onDrag = { _, amount -> drag += amount }
+                            )
+                        }
+                    } else Modifier
+                    Box(Modifier.weight(1f).fillMaxWidth().then(touch), contentAlignment = Alignment.Center) {
+                        if (f.mime.isNotEmpty()) {
+                            val data = media
+                            if (failed) Text("Story unavailable") else if (data == null) CircularProgressIndicator()
+                            else key(Id.of(f.id)) { StoryMedia(data, f.mime, Modifier.fillMaxSize(), suspended, progress = { progress.floatValue = it }) { ready = true } }
+                        }
+                        Text(f.text, Modifier.align(if (f.mime.isEmpty()) Alignment.Center else Alignment.BottomCenter)
+                            .verticalScroll(rememberScrollState()).padding(14.dp), fontFamily = fonts[f.font.toInt()],
+                            fontSize = if (f.mime.isEmpty() && f.text.length < 90) 34.sp else 21.sp,
+                            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     }
-                    Text(f.text, Modifier.align(if (f.mime.isEmpty()) Alignment.Center else Alignment.BottomCenter)
-                        .verticalScroll(rememberScrollState()).padding(14.dp), fontFamily = fonts[f.font.toInt()],
-                        fontSize = if (f.mime.isEmpty() && f.text.length < 90) 34.sp else 21.sp,
-                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                }
-                if (mine) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                        StoryTool("Viewers", Icon.Eye) { viewers = true }
-                        StoryTool("Add more", Icon.Plus, add)
-                        StoryTool("Delete", Icon.Trash) { confirm = true }
+                    if (mine) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                            StoryTool("Activity", Icon.Heart) { viewers = true }
+                            StoryTool("Add more", Icon.Plus, add)
+                            StoryTool("Delete", Icon.Trash) { confirm = true }
+                        }
+                    } else if (f.allowReplies || f.allowLikes) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (f.allowReplies) Box(Modifier.weight(1f).clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                                .clickable(enabled = !sending) { composing = true }.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                                Text("Reply privately…", color = Color.White)
+                                Glyph(Icon.Smile, 20.dp, Color.White, Modifier.align(Alignment.CenterEnd))
+                            }
+                            if (f.allowLikes) IconButton({ send(null) }, enabled = !sending,
+                                modifier = Modifier.semantics { contentDescription = if (liked) "Unlike story" else "Like story" }) {
+                                if (liked) Text("❤️", fontSize = 24.sp) else Glyph(Icon.Heart, 26.dp, Color.White)
+                            }
+                        }
                     }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ index-- }, enabled = index > 0) { Text("Previous", color = if (index > 0) Color.White else Color.Gray) }
-                    val minutes = (f.expiresMs - minOf(Times.nowMs, f.expiresMs)) / 60_000uL
-                    val remaining = if (minutes >= 60uL) (minutes/60uL).toString() + "h" else minutes.toString() + "m"
-                    Text("Expires in " + remaining, fontSize = 12.sp, color = Color.LightGray)
-                    TextButton({ index++ }) { Text(if (index == frames.lastIndex) "Close" else "Next", color = Color.White) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ index-- }, enabled = index > 0) { Text("Previous", color = if (index > 0) Color.White else Color.Gray) }
+                        val minutes = (f.expiresMs - minOf(Times.nowMs, f.expiresMs)) / 60_000uL
+                        val remaining = if (minutes >= 60uL) (minutes/60uL).toString() + "h" else minutes.toString() + "m"
+                        Text("Expires in " + remaining, fontSize = 12.sp, color = Color.LightGray)
+                        TextButton({ index++ }) { Text(if (index == frames.lastIndex) "Close" else "Next", color = Color.White) }
+                    }
                 }
             }
         }
     }
+    if (composing) StoryReplyPanel(f.author, f.id, title, draft, sending, reduce, edit = { draft = it },
+        cancel = { composing = false }, send = { send(it) })
     if (mine && viewers) ViewerList(f.id) { viewers = false }
     if (mine && confirm) AlertDialog(
         onDismissRequest = { if (!deleting) confirm = false },
@@ -457,21 +642,150 @@ private fun StoryViewer(
 }
 
 @Composable
+private fun StoryReplyPanel(
+    author: ByteArray, story: ByteArray, title: String, draft: String, sending: Boolean, reduce: Boolean,
+    edit: (String) -> Unit, cancel: () -> Unit, send: (String) -> Unit,
+) {
+    Dialog({ if (!sending) cancel() }, full) {
+        ToastScope {
+            var inChat by remember { mutableStateOf(false) }
+            val tooLong = draft.length > 1024 || draft.toByteArray().size > 1024
+            val arrival = remember { androidx.compose.animation.core.Animatable(if (reduce) 1f else 0f) }
+            LaunchedEffect(Unit) { if (!reduce) arrival.animateTo(1f, tween(180)) }
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                alpha = arrival.value
+                scaleX = 0.97f + arrival.value * 0.03f
+                scaleY = scaleX
+            }.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.5f),
+                Color.Black.copy(alpha = 0.24f), Color.Black.copy(alpha = 0.72f)))).safeDrawingPadding().imePadding()) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PresenceAvatar(title, author, 36.dp, AppModel.chats.firstOrNull { it.id.contentEquals(author) }?.avatarPhoto)
+                        Text("Reply to $title", Modifier.weight(1f).padding(start = 8.dp), fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+                        TextButton(cancel, enabled = !sending) { Text("Cancel", color = Color.White) }
+                    }
+                    Row(Modifier.widthIn(max = 340.dp).fillMaxWidth().clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f)).padding(4.dp)) {
+                        listOf("Quick reply", "Send in chat").forEachIndexed { index, label ->
+                            val active = inChat == (index == 1)
+                            Box(Modifier.weight(1f).clip(CircleShape)
+                                .background(if (active) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                                .clickable(enabled = !sending) { inChat = index == 1 }.heightIn(min = 40.dp),
+                                contentAlignment = Alignment.Center) {
+                                Text(label, color = Color.White, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    }
+                    if (inChat) {
+                        StoryChatComposer(author, story)
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        Column(Modifier.weight(5f, fill = false).verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Tap an emoji to send", fontSize = 13.sp, color = Color.LightGray)
+                            Spacer(Modifier.height(12.dp))
+                            listOf("😍","😂","😮","😢","🙏","👏","🎉","💯").chunked(4).forEach { emojis ->
+                                Row(Modifier.widthIn(max = 340.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    emojis.forEach { emoji ->
+                                        Box(Modifier.padding(vertical = 5.dp).size(58.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f)).clickable(enabled = !sending) { send(emoji) }
+                                            .semantics { contentDescription = "Reply $emoji" }, contentAlignment = Alignment.Center) {
+                                            Text(emoji, fontSize = 35.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(if (tooLong) "Shorten your reply to send it." else "Only the author sees this. Expires with the story.",
+                            color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
+                        Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            BasicTextField(draft, edit, Modifier.weight(1f)
+                                .background(Color.White.copy(alpha = 0.17f), RoundedCornerShape(24.dp)).padding(16.dp),
+                                enabled = !sending, maxLines = 3, textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+                                cursorBrush = SolidColor(Color.White), decorationBox = { input ->
+                                    if (draft.isEmpty()) Text("Reply privately…", color = Color.LightGray)
+                                    input()
+                                })
+                            Spacer(Modifier.width(8.dp))
+                            FilledIconButton({ send(draft) }, enabled = !sending && !tooLong && draft.isNotBlank()) {
+                                Glyph(Icon.Send, 20.dp, Color.White, Modifier.semantics { contentDescription = "Send reply" })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.StoryChatComposer(author: ByteArray, story: ByteArray) {
+    val target = remember(Id.of(author), Id.of(story)) { chat.songbird.app.chat.storyDestination(author, story) }
+    val state = remember(target) { ConversationState(author) }
+    var selected by remember { mutableStateOf<Icon?>(null) }
+    val actions = listOf(
+        Triple(Icon.Sticker, "Stickers", Color(0xFFFFB85E)), Triple(Icon.Image, "Photos", Color(0xFF67DFFF)),
+        Triple(Icon.Camera, "Camera", Color(0xFFFF86AA)), Triple(Icon.File, "Files", Color(0xFFAEACFF)),
+        Triple(Icon.MapPin, "Location", Color(0xFF6EE8CE)), Triple(Icon.Contact, "Contact", Color(0xFF82BFFF)),
+        Triple(Icon.Poll, "Poll", Color(0xFFFFDC64)), Triple(Icon.Calendar, "Event", Color(0xFFD59BFF)),
+    )
+    Spacer(Modifier.weight(1f))
+    Column(Modifier.weight(6f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        actions.chunked(4).forEach { line ->
+            Row(Modifier.widthIn(max = 390.dp).fillMaxWidth()) {
+                line.forEach { (symbol, label, tint) ->
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { selected = symbol }
+                        .padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(50.dp).background(tint.copy(alpha = 0.17f), CircleShape)
+                            .border(1.dp, tint.copy(alpha = 0.38f), CircleShape), contentAlignment = Alignment.Center) {
+                            Glyph(symbol, 24.dp, tint)
+                        }
+                        Text(label, color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                }
+            }
+        }
+    }
+    Spacer(Modifier.weight(1f))
+    Text("Sent in chat with your usual message timer.", color = Color.White.copy(alpha = 0.86f),
+        textAlign = TextAlign.Center, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
+    chat.songbird.design.SongbirdTheme(chat.songbird.core.Theme.DARK) {
+        Composer(state, null, target, storyReply = true)
+        selected?.let { action -> ComposerAttachSheet(target, action) { selected = null } }
+    }
+}
+
+@Composable
 private fun ViewerList(id: ByteArray, close: () -> Unit) {
     var seen by remember { mutableStateOf<List<ByteArray>?>(null) }
+    var reactions by remember { mutableStateOf(emptyList<StoryReaction>()) }
     val enabled = AppModel.settings?.readReceipts == true
     var error by remember { mutableStateOf(false) }
     LaunchedEffect(enabled, Id.of(id)) {
-        while (enabled && isActive) {
-            seen = runCatching { AppModel.core?.storyViewers(id) }.getOrNull()
+        while (isActive) {
+            reactions = runCatching { AppModel.core?.storyResponses(id) }.getOrNull().orEmpty()
+            if (enabled) seen = runCatching { AppModel.core?.storyViewers(id) }.getOrNull()
             error = seen == null
             delay(2000)
         }
     }
     val people = seen.orEmpty().mapNotNull { peer -> AppModel.chats.firstOrNull { it.allowed() && it.id.contentEquals(peer) } }
-    AlertDialog(onDismissRequest = close, title = { Text("Story viewers") },
+    AlertDialog(onDismissRequest = close, title = { Text("Story activity") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (reactions.isEmpty()) Text("No replies or likes yet.") else {
+                    Text("Private replies and likes", fontWeight = FontWeight.SemiBold)
+                    LazyColumn(Modifier.heightIn(max = 190.dp)) {
+                        items(reactions) { response ->
+                            AppModel.chats.firstOrNull { it.allowed() && it.id.contentEquals(response.peer) }?.let { chat ->
+                                Text(chat.displayTitle, fontWeight = FontWeight.Medium)
+                                Text(response.text.ifEmpty { "❤️ Liked your story" }, Modifier.padding(bottom = 10.dp))
+                            }
+                        }
+                    }
+                }
                 when {
                     !enabled -> Text("Turn on read receipts in Privacy to see viewers.")
                     error -> Text("Couldn’t load viewers.")
@@ -832,6 +1146,8 @@ private fun StoryAudience(
     var query by remember { mutableStateOf("") }
     var selectedOnly by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf(false) }
+    var policy by remember { mutableStateOf<UByte?>(null) }
+    LaunchedEffect(Unit) { policy = runCatching { AppModel.core?.storyPolicy() }.getOrNull() }
     val allowed = contacts.map { Id.of(it.id) }.toSet()
     val eligible = chosen.intersect(allowed)
     val lists = buildList {
@@ -853,6 +1169,13 @@ private fun StoryAudience(
                         Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     if (!review) TextButton(done, enabled = eligible == chosen) { Text("Done") }
                 }
+                if (review) Text(when (policy?.toInt()) {
+                    0 -> "Likes and replies are off."
+                    1 -> "Likes only. Replies are off."
+                    2 -> "Only close friends can reply. Everyone selected can like."
+                    3 -> "Everyone selected can like and reply."
+                    else -> "Check story privacy in Profile."
+                }, style = MaterialTheme.typography.bodyMedium)
                 if (!review) {
                     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search people") }, singleLine = true)
                     if (chosen.isNotEmpty() || selectedOnly) Row(Modifier.clickable { selectedOnly = !selectedOnly },

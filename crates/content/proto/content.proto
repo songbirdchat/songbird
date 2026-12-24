@@ -51,6 +51,7 @@ message Content {
     Story story = 20; // 24 hours from sent_at_ms, direct only
     bytes story_view = 21; // 16-byte story message ID, to the author only
     bytes story_delete = 22; // 16-byte story message ID, from the author only
+    StoryResponse story_response = 23;
     GroupReceipt group_receipt = 19; // a group's receipts, inside the group
   }
 }
@@ -60,6 +61,14 @@ message Story {
   uint32 palette = 2; // 0..11
   uint32 font = 3; // 0..3
   AttachmentPointer media = 4; // optional, at most 16 MiB
+  bool allow_likes = 5;
+  bool allow_replies = 6; // individual grant, no audience list
+}
+
+message StoryResponse {
+  bytes id = 1; // 16-byte story ID
+  optional bool like = 2; // set or remove a like, text must be empty
+  string text = 3; // otherwise a private reply, 1..1024 UTF-8 bytes
 }
 
 // Presence and last seen, sent sealed to allowed contacts (PROTOCOL §10.5).
@@ -166,6 +175,7 @@ message Message {
   repeated InlineImage inline_images = 13;    // at most 64; only with text (§5.4)
   repeated AttachmentPointer inline_files = 14; // at most 16: their pictures
   LocationRequest location_request = 15;      // asks the chat where they are; alone (§5.4)
+  bytes story_id = 16; // direct reply in chat, no copy of the story
 }
 
 // A picture inside the text: a keyboard's Genmoji or sticker among the words. It stands
@@ -551,6 +561,7 @@ message OwnStorySync {
   Story post = 3;
   repeated bytes audience = 4;
   bool deleted = 5;
+  repeated bytes repliers = 6; // authorized subset of audience, own devices only
 }
 
 // The chats and messages a device just linked starts with: the main phone writes them

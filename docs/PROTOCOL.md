@@ -1,10 +1,41 @@
 # Songbird protocol
 
-Wire formats and service contracts for the Songbird clients and servers.
+This specification covers the WebSocket frames, signed HTTP requests, encrypted
+content and persistent formats shared by Songbird clients and services. The
+[threat model](THREAT_MODEL.md) lists the metadata visible to each service.
+Review [compatibility rules](#12-versioning-and-compatibility-rules) before
+changing a field, default or rejection code.
+
+## Reading this specification
+
+Start with the WebSocket [frame codec](../crates/proto/src/frame.rs) and the
+[HTTP router](../services/api/src/routes.rs). A device authenticates its delivery
+session once. HTTP operations use the authentication scheme documented for each
+endpoint. In particular, anonymous group operations must stay off signed connections.
+
+| Area | Sections |
+| --- | --- |
+| Delivery | [1. Transport](#1-transport-and-framing) · [2. Authentication](#2-device-authentication-and-sessions) · [3. Mailboxes](#3-envelopes-mailbox-and-delivery) |
+| Accounts and messages | [4. Identity](#4-identity-devices-and-key-directory) · [5. Content](#5-encrypted-content-schemas) · [6. Private groups](#6-private-groups-v1) |
+| Media and notifications | [7. Attachments](#7-attachments-and-packs) · [8. Calls](#8-calls-and-the-call-key-schedule) · [9. Push](#9-push) |
+| Account data | [10. Settings](#10-settings-sync-and-presence) · [11. Backups](#11-backup-format-and-vault-access) · [14. Plans and abuse](#14-plans-entitlements-and-abuse) |
+| Interoperability | [12. Compatibility](#12-versioning-and-compatibility-rules) · [13. Test vectors](#13-test-vectors) |
+
+**Notation.** `u8`, `u16`, `u32`, and `u64` denote unsigned integers with the stated
+bit width. Fixed-width frame integers use big-endian byte order. `[n]` denotes
+exactly `n` bytes and `||` denotes concatenation. Protobuf fields use protobuf
+encoding. Sizes refer to encoded bytes unless a section specifies another unit.
+
+**Example delivery.** After `Hello → Auth → AuthOk`, a sender submits a `Send`
+with a locally chosen request ID. The sender correlates `SendResult` with that
+ID. Each recipient gets a `Deliver` with its own mailbox sequence number.
+Once the recipient has persisted every envelope through sequence 42, it sends
+`02 000000000000002a`. This cumulative acknowledgement allows mailbox deletion.
+Read receipts travel separately inside encrypted content (§5.6).
 
 ## 1. Transport and framing
 
-Implemented in `crates/proto` (shared by server and clients); decisions.
+Implemented in `crates/proto` (shared by server and clients).
 
 - **Transport.** TLS 1.3 only (rustls, aws-lc-rs), ALPN `http/1.1`, then an HTTP/1.1 WebSocket
   upgrade (RFC 6455) to path `/v1/ws` with subprotocol `songbird.v1`. Another path gets `404`, no
@@ -16,64 +47,6 @@ Implemented in `crates/proto` (shared by server and clients); decisions.
   a payload that runs to the end of the message.
 - **Heartbeat.** The server pings after 25 s of inbound silence and closes after 60 s of silence.
   Clients answer pings and do not need to ping.
-
-### 1.2 Frames
-
-| Type | Direction | Frame | Body |
-| --- | --- | --- | --- |
-| `0x01` | C→S | `Send` | `req_id u32`, `idempotency_key [16]`, `flags u8`, [if `0x04`: `access_key [16]`], [if `0x10`: `commitment [32]`], [if `0x20`: `expire_after_s u32`], `count u16` (≥ 1), then per device (no flag `0x02`) `count ×` (`device_id [16]`, `len u32` (≥ 1), `envelope [len]`), or shared (flag `0x02`) `count × device_id [16]`, `len u32` (≥ 1), `body [len]` |
-| `0x02` | C→S | `Ack` | `up_to_seq u64` |
-| `0x03` | C→S | `Ephemeral` | `to [16]`, `payload` (≥ 1 byte) |
-| `0x04` | C→S | `Attention` | `to [16]`, `payload` (≥ 1 byte): a nudge, routed within budgets per pair of accounts and blocks (§10.5); the recipient gets `0x84` |
-| `0x10` | C→S | `Auth` | protobuf `Auth` (§2) |
-| `0x81` | S→C | `Deliver` | `seq u64`, `envelope` (≥ 1 byte) |
-| `0x82` | S→C | `SendResult` | `req_id u32`, `status u8`; status 0 accepted; 1 rejected: `reason u16`, `retry_after_ms u32`; 2 device mismatch: protobuf `DeviceMismatch` |
-| `0x83` | S→C | `Ephemeral` | `payload` |
-| `0x84` | S→C | `Attention` | `payload`: an event that came through the attention class (§10.5); apps honour a nudge only from this frame |
-| `0x90` | S→C | `Hello` | protobuf `Hello` (§2) |
-| `0x91` | S→C | `AuthOk` | protobuf `AuthOk` |
-| `0x92` | S→C | `Error` | protobuf `Error` (`code u32`, `retry_after_ms u32`), sent before a close when needed |
-
-`Send` flags (other bits must be zero; each optional block appears only with its flag, in the order
-above, so every frame has one encoding):
-
-| Flag | Meaning | Rules |
-| --- | --- | --- |
-| `0x01` | Reserved | Refused. MLS commits go to `POST /v1/log` (§6). |
-| `0x02` | One shared body for every device | |
-| `0x04` | `ACCESS`: the XOR of the access keys of every addressed account that is not open (§5.10), per device or with a shared body | Not with `0x08` |
-| `0x08` | `REQUEST`: a message request (§5.10) | Not with `0x04`, `0x02` or `0x01` |
-| `0x10` | `FRANKED`: the sender's franking commitment (§5.3), stamped by the server (§5.13) | |
-| `0x20` | `EXPIRES`: the disappearing hint, 1 s to 30 days (§5.13) | Zero or more than 30 days refused |
-| `0x40` | Reserved | Refused. All mailbox sends list recipients. |
-| `0x80` | `SILENT`: stored and delivered as usual, but an offline recipient gets no push wake-up. For delivery and read receipts, sync messages to one's own devices, and anything else the recipient need not see at once. The server keeps the bit only while it routes the send. | No block; goes with any other flag. Every bit of `flags` is now assigned: a future flag needs a new block. |
-
-Rejection reasons: 1 rate limited, 2 too large, 3 too many recipients, 4 unknown recipient
-(unused since unknown devices are reported in a device mismatch), 5 duplicate
-recipient, 6 store unavailable, 7 idempotency key already used for other recipients (detected
-when the earlier send shares a mailbox partition with this one; a reuse that cannot be detected is
-stored as a new send, never dropped), 8 stale
-MLS epoch (the group moved on; process the winning commit, then retry from the new epoch), 9 an
-envelope begins with `F5 53 42`, the prefix reserved for what the server writes (system frames
-§3.9, franking stamps §5.13; never retryable), 10 access required (a send to another account with
-neither its access key, nor the right one, nor `REQUEST`: fetch the profile key again or send a
-request, §5.10), 11 an invalid request (not franked, or for more than one other account, §5.10),
-12–14 reserved for retired group errors.
-1 and 6 are retryable after `retry_after_ms`, with the
-same idempotency key. Unknown reason codes are kept (forward compatibility).
-
-Decoders reject trailing bytes, so every frame has exactly one encoding.
-
-### 1.3 Limits
-
-Configured on the server (`[delivery.limits]`) and checked before any allocation proportional to
-input. Defaults: envelope 64 KiB, 1,024 recipients per `Send`, `Send` frame 1 MiB, ephemeral
-payload 4 KiB, control-frame body 4 KiB. The WebSocket layer refuses any message larger than the
-largest legal frame (1 MiB by default) from its header, before buffering it, and fails the
-connection. Per connection: 50 sends/s (burst 200; excess rejected with reason 1), 400 frames/s
-(burst 800; excess closes with 4103), 20 ephemeral events/s (burst 40; excess dropped). Per
-listener: 2,000 new connections/s (burst 4,000) and 100,000 open connections; beyond either the
-connection is closed with 4101 and a retry hint.
 
 ### 1.1 Reaching Songbird through a proxy
 
@@ -121,6 +94,71 @@ Test vectors (from `services/proxy/src/link.rs`):
 | `songbird://proxy#user@p.example` | rejected (host) |
 | `https://evil.example/proxy#p.example` | rejected (domain not allowed) |
 
+### 1.2 Frames
+
+| Type | Direction | Frame | Body |
+| --- | --- | --- | --- |
+| `0x01` | C→S | `Send` | `req_id u32`, `idempotency_key [16]`, `flags u8`, [if `0x04`: `access_key [16]`], [if `0x10`: `commitment [32]`], [if `0x20`: `expire_after_s u32`], `count u16` (≥ 1), then per device (no flag `0x02`) `count ×` (`device_id [16]`, `len u32` (≥ 1), `envelope [len]`), or shared (flag `0x02`) `count × device_id [16]`, `len u32` (≥ 1), `body [len]` |
+| `0x02` | C→S | `Ack` | `up_to_seq u64` |
+| `0x03` | C→S | `Ephemeral` | `to [16]`, `payload` (≥ 1 byte) |
+| `0x04` | C→S | `Attention` | `to [16]`, `payload` (≥ 1 byte): a nudge, routed within budgets per pair of accounts and blocks (§10.5); the recipient gets `0x84` |
+| `0x10` | C→S | `Auth` | protobuf `Auth` (§2) |
+| `0x81` | S→C | `Deliver` | `seq u64`, `envelope` (≥ 1 byte) |
+| `0x82` | S→C | `SendResult` | `req_id u32`, `status u8`; status 0 accepted; 1 rejected: `reason u16`, `retry_after_ms u32`; 2 device mismatch: protobuf `DeviceMismatch` |
+| `0x83` | S→C | `Ephemeral` | `payload` |
+| `0x84` | S→C | `Attention` | `payload`: an event that came through the attention class (§10.5); apps honour a nudge only from this frame |
+| `0x90` | S→C | `Hello` | protobuf `Hello` (§2) |
+| `0x91` | S→C | `AuthOk` | protobuf `AuthOk` |
+| `0x92` | S→C | `Error` | protobuf `Error` (`code u32`, `retry_after_ms u32`), sent before a close when needed |
+
+`Send` flags (other bits must be zero; each optional block appears only with its flag, in the order
+above, so every frame has one encoding):
+
+| Flag | Meaning | Rules |
+| --- | --- | --- |
+| `0x01` | Reserved | Refused. MLS commits go to `POST /v1/log` (§6). |
+| `0x02` | One shared body for every device | |
+| `0x04` | `ACCESS`: the XOR of the access keys of every addressed account that is not open (§5.10), per device or with a shared body | Not with `0x08` |
+| `0x08` | `REQUEST`: a message request (§5.10) | Not with `0x04`, `0x02` or `0x01` |
+| `0x10` | `FRANKED`: the sender's franking commitment (§5.3), stamped by the server (§5.13) | |
+| `0x20` | `EXPIRES`: the disappearing hint, 1 s to 30 days (§5.13) | Zero or more than 30 days refused |
+| `0x40` | Reserved | Refused. All mailbox sends list recipients. |
+| `0x80` | `SILENT`: stored and delivered as usual, but an offline recipient gets no push wake-up. For delivery and read receipts, sync messages to one's own devices, and anything else the recipient need not see at once. The server keeps the bit only while it routes the send. | No block; goes with any other flag. Every bit of `flags` is now assigned: a future flag needs a new block. |
+
+#### Send rejection codes
+
+A status of `1` carries a reason and a retry delay. Preserve unknown reason codes.
+Use the same idempotency key for retries of the same logical send (§3.2).
+
+| Code | Reason | Client action |
+| --- | --- | --- |
+| 1 | Rate limited | Wait at least `retry_after_ms` before retrying. |
+| 2 | Frame or envelope too large | Reduce the payload or use an attachment. |
+| 3 | Too many recipients | Check the device list and configured limits. |
+| 4 | Unknown recipient | Refresh the directory. Current servers use status 2 for device mismatches. |
+| 5 | Duplicate recipient | Deduplicate the device list. |
+| 6 | Store unavailable | Wait for the retry delay. The write may already have completed. |
+| 7 | Idempotency conflict | Check the original recipient set. Never share a key between logical sends. |
+| 8 | Stale epoch | Legacy group error. Follow the private log recovery rules in §6. |
+| 9 | Reserved envelope prefix | Reject user envelopes starting with `F5 53 42` (§3.9 and §5.13). |
+| 10 | Access required | Refresh access material or use a message request (§5.10). |
+| 11 | Invalid request | Check the franking commitment and single-account restriction. |
+| 12–14 | Legacy membership, format, or permission error | Use the private group protocol (§6). |
+| 15 | Account suspended | Stop sending. See §14.7 for account restrictions. |
+
+Decoders reject trailing bytes, so every frame has exactly one encoding.
+
+### 1.3 Limits
+
+Configured on the server (`[delivery.limits]`) and checked before any allocation proportional to
+input. Defaults: envelope 64 KiB, 1,024 recipients per `Send`, `Send` frame 1 MiB, ephemeral
+payload 4 KiB, control-frame body 4 KiB. The WebSocket layer refuses any message larger than the
+largest legal frame (1 MiB by default) from its header, before buffering it, and fails the
+connection. Per connection: 50 sends/s (burst 200; excess rejected with reason 1), 400 frames/s
+(burst 800; excess closes with 4103), 20 ephemeral events/s (burst 40; excess dropped). Per
+listener: 2,000 new connections/s (burst 4,000) and 100,000 open connections; beyond either the
+connection is closed with 4101 and a retry hint.
+
 ### 1.4 Link previews through the content relay
 
 The sender's device builds a link's preview. The server never does (§7). The device fetches the page
@@ -156,8 +194,7 @@ CONNECT <host>:443 HTTP/1.1\r\nHost: <host>:443\r\n\r\n
 
 Inside the tunnel the device runs TLS 1.3 with the site, end to end, validated against Mozilla's
 roots, with SNI set to the site's host. It sends one HTTP/1.1 `GET` with no cookies, no referrer and
-a generic user agent. The relay sees the site's host name and nothing else. The site sees the
-relay's address.
+a generic user agent. The relay sees the client address, destination host, timing, and byte counts. The destination sees the relay’s address.
 
 **Reading the page.** Redirects are followed up to 3 times, to `https` links that pass the same
 checks, each through a new tunnel. Only a `200` answer with `text/html` or `application/xhtml+xml`
@@ -172,7 +209,6 @@ the title and the description. Recipients show a preview only for a link that ap
 so a sender can't present one link as another. Recipients never fetch the page.
 
 ## 2. Device authentication and sessions
-
 
 ### 2.1 Handshake
 
@@ -232,7 +268,6 @@ drain window (default 2 s) so clients do not return all at once.
 
 ## 3. Envelopes, mailbox and delivery
 
-
 ### 3.1 Sending
 
 A `Send` carries either one opaque, client-encrypted envelope per recipient device (pairwise
@@ -260,7 +295,7 @@ recipient devices (after a timeout, a disconnect or a retryable rejection) withi
 stored at most once: the server answers it from a record of the send (a keyed fingerprint of the
 recipient set and where the send is stored), kept under a keyed hash of the key (never the key
 itself) and not linked to the sender; envelopes already acknowledged are not stored or routed
-again. The same key for other recipients is refused with reason 7. A retry after 6 hours may be stored again;
+again. The server detects a changed recipient set when the sends share a mailbox partition and returns reason 7. Disjoint partitions may accept the second send as new. A retry after 6 hours may be stored again;
 recipients drop it by the message ID inside the envelope.
 
 ### 3.3 Delivery and ordering
@@ -355,8 +390,6 @@ magic F5 53 42 53 59 53 00 01 | version u8 (1) | key_id [8] | device [16] | issu
 - Format and test vector: `crates/proto/src/system.rs`; signer: `crates/send/src/system.rs`.
 
 ## 4. Identity, devices and key directory
-
-Decisions  (the owner's identity choices) and  (registration).
 
 ### 4.1 Registration: `POST /v1/registration`
 
@@ -506,11 +539,9 @@ Every request is signed by a device.
 
 ### 4.4 The key directory (PQXDH prekeys)
 
-Every device has its own **device identity key** (X25519, used by PQXDH;
-) and publishes prekeys for others to start sessions with it. Keys are libsignal's
+Every device has its own **device identity key** (X25519, used by PQXDH) and publishes prekeys for others to start sessions with it. Keys are libsignal's
 serializations: an X25519 key is `0x05 || u [32]`; a post-quantum key is ML-KEM-1024 only,
-`0x0A || encapsulation key [1568]` (libsignal's pre-standard Kyber1024, type `0x08`, is refused;
-the owner's decision). Signatures are XEdDSA (libsignal's variant: the signer's Edwards sign bit in
+`0x0A || encapsulation key [1568]` (libsignal's pre-standard Kyber1024, type `0x08`, is refused). Signatures are XEdDSA (libsignal's variant: the signer's Edwards sign bit in
 the top bit of `s`) by the device identity key over the key's serialization.
 
 | Request | Body | Answers |
@@ -545,7 +576,7 @@ device [16] | identity [33] | signed: id u32 | key [33] | sig [64]
   | [id u32 | key [33]] | kem: id u32 | key [1569] | sig [64]
 ```
 
-- Each one-time key goes to **exactly one fetch** and leaves the store with it (the protocol’s gate:
+- Each one-time key goes to **exactly one fetch** and leaves the store with it (see
   `no_one_time_prekey_is_ever_served_twice_under_parallel_claims`).
 - **Exhaustion:** fetches are limited per requesting account (240 an hour, burst 60) and per IP
   range; one-time keys per target account are limited across all requesters (60 an hour, burst
@@ -559,13 +590,11 @@ device [16] | identity [33] | signed: id u32 | key [33] | sig [64]
 ### 4.5 MLS KeyPackages
 
 Groups add a device with one of its KeyPackages (RFC 9420 §10). The
-server checks each package before publishing it, with its own focused parser (the owner's choice
-over running OpenMLS on the server), and **binds it to the uploading device**:
+server checks each package before publishing it, with its own focused parser, and **binds it to the uploading device**:
 
 - RFC 9420's encoding, strictly (minimal variable-length integers, no trailing bytes, at most
   4,096 bytes, no duplicate extension types); version mls10; ciphersuite `0x0001` or `0x0003`
-  (X25519 HPKE), or `0x004F`, X-Wing (ML-KEM-768 and X25519 HPKE, the suite of every group,
-); Ed25519 signatures throughout;
+  (X25519 HPKE), or `0x004F`, X-Wing (ML-KEM-768 and X25519 HPKE, the suite used for groups); Ed25519 signatures throughout;
 - `init_key` and the leaf's `encryption_key` honest keys of the suite's KEM, different from each
   other: X25519, or X-Wing (an ML-KEM-768 encapsulation key passing the FIPS 203 modulus check,
   then an honest X25519 key); the `signature_key` an honest Ed25519 key;
@@ -596,8 +625,7 @@ device's last-resort package; the others are single use. Packages are stored und
 ### 4.6 Devices: QR provisioning, linking and the signed device list
 
 An account has one **primary** device (the one holding the account identity
-key, which registered it) and at most five linked devices (owner; `max_devices`, until
-billing plans). Integers are big-endian.
+key, which registered it) and at most five linked devices on the free plan (§14.1). Integers are big-endian.
 
 **Linking a device.**
 
@@ -745,7 +773,6 @@ token per app installation, so on iOS the link remains (threat model §6).
 
 ### 4.8 Encrypted profiles and sealed sender
 
-
 **Profiles.** A profile is one blob, encrypted by the client under its 32-byte profile key, which
 it shares only with contacts. The blob holds the name, avatar pointer, about, status line and
 profile links; the server never sees inside it.
@@ -849,8 +876,7 @@ What the directory records about each account:
 - **Value** = `HMAC-SHA256(salt, "songbird.v1/kt-value\0" || kind || raw)`.
   - `raw` is SHA-256 of the identity key or of the signed device list, or for a username its
     commitment `HMAC-SHA256(salt, "songbird.v1/kt-username\0" || hash)` (32 zero bytes once
-    released). The server computes the commitment while a claim is in hand and keeps only it
-   ; a client that knows the username recomputes it from the salt a lookup returns.
+    released). The server computes the commitment while a claim is in hand and keeps only it; a client that knows the username recomputes it from the salt a lookup returns.
     Values published before the migration to keyed records committed to the hash itself; each account's username was
     published again with its commitment when its row was keyed.
   - `salt` is a random per-account salt that whoever asks receives. A server that hands someone
@@ -939,7 +965,6 @@ In each case the app compares the new list with the last one it accepted and war
 about new devices.
 
 ### 4.10 GDPR: export, deletion and inactivity
-
 
 - **Export** (`GET /v1/account/export`, the primary, signed): JSON of everything the registry
   holds about the account:
@@ -1107,6 +1132,45 @@ outer message ID for each control. Neither adds a chat row or triggers a receipt
   clock skew to handle reordered delivery, bounded to 48 per author and 1024 overall.
   Unsupported clients, delivery failure or retained copies can defeat remote removal.
 
+#### Private story responses
+
+Each direct Story carries allow_likes (5) and allow_replies (6) for that recipient.
+Absent flags deny both. Snapshot the new-post policy when sending and record grants
+for successful recipients. OwnStorySync.repliers (6) contains unique IDs from that
+audience only, and is empty on deletion or when replies are disabled. The author's
+full Close friends list stays local.
+
+Tag 23 (StoryResponse) is a silent, franked direct message to the author. Use a fresh
+outer message ID, the 16-byte story ID (1), and exactly one of an optional boolean
+like (2, true to set or false to remove) or nonblank text (3, at most 1024 UTF-8 bytes).
+Emoji replies use the text path. Verify the stamp and authenticated sender, require
+an accepted, unblocked contact, Stories enabled, a live own post and the recorded grant
+for that action. Reject send times over 60 seconds ahead. For likes apply only a newer
+send time. Retain up to 32 replies per contact per frame, deduplicated by message ID
+within that history. Remove responses with the frame. No chat row, view report or
+notification follows from a response.
+
+Author devices receive responses independently. A device missing the post or grant
+at arrival can miss the response. A viewer's sent-like state, new-post preferences,
+hidden authors and opt-in in-app alerts are local to the device. Alerts are off by
+default and coalesce unread live posts per opted-in author.
+
+#### Story replies in chat
+
+A chat Message may carry a 16-byte story_id (16) only in a direct conversation
+without a message quote or forwarding count. The field names a post by the recipient.
+It contains no story contents or audience data. The sending device checks the visible
+post and reply permission before queueing. Each receiving device verifies franking,
+an accepted unblocked sender, a live own post and its recorded reply grant before
+storing the message. Suppress wake-up alerts and local notices for these replies.
+Clear the field when forwarding.
+
+Attachments, stickers, voice notes, polls, events and location shares use normal
+chat storage, delivery and controls. Chat timers, history and receipts still apply.
+A sent transcript can carry the ID to the sender's other devices. The label in chat
+does not require a stored copy of the story. A device without the live grant can miss
+a delayed reply. Older readers may display only the ordinary chat content.
+
 ### 5.4 Chat messages (`DataMessage`)
 
 `group_id` (16 bytes) marks a group or channel message; empty is a 1:1 chat. `expire_timer_s` is
@@ -1224,8 +1288,6 @@ order or repeats (property tests: `crates/content/tests/convergence.rs`).
 
 ### 5.6 Receipts and message status
 
-Decisions,  (kept until sent),  (groups).
-
 | Status | Meaning | Produced by |
 | --- | --- | --- |
 | Sending | Not yet stored on the server | The sender's app |
@@ -1312,8 +1374,6 @@ not a protection against a participant: anyone can photograph a screen.
 
 ### 5.10 Message requests, contacts and lanes
 
-Decisions  (the owner's rules) and.
-
 **Contacts are proven by the access key.** An account's access key is derived from its profile key
 (§4.8), and the profile key goes only to contacts:
 
@@ -1388,7 +1448,7 @@ primary's, like unblocking and accepting requests again; a linked device may kee
 close it. A send from a device not yet in the snapshot is refused as unavailable (never treated as
 sealed).
 
-**Rate limits per conversation type** (the protocol’s requirement), counted per device unless said:
+**Rate limits per conversation type**, counted per device unless said:
 
 | Lane | Limit |
 | --- | --- |
@@ -1436,7 +1496,6 @@ in the protocol prevents them, and the server gains nothing for them:
   query.
 
 ### 5.13 Franking stamps and disappearing envelopes (server)
-
 
 **Franking stamps.** For a `FRANKED` send, the server stores every envelope addressed to another
 account behind a stamp; the sender's own devices get their envelopes as sent:
@@ -1967,7 +2026,7 @@ emoticon packs. The kind exists only inside the encrypted manifest (`PackManifes
 
 ## 8. Calls and the call key schedule
 
-Decisions  (the owner's) and. Calls run on self-hosted LiveKit, always through
+Calls run on self-hosted LiveKit, always through
 its SFU: there is no peer-to-peer path, so participants never learn each other's IP addresses.
 Every audio and video frame and every data packet is encrypted end to end by LiveKit's frame
 cryptor under keys only the participants hold. **No server component ever receives a media
@@ -2058,7 +2117,7 @@ stored    = SHA-256("songbird.v1/call-link-hash\0" ‖ link ID)                 
 
   at most 512 bytes. Cards go on LiveKit's data channel and, while someone waits in a lobby,
   through the server (§8.7), which cannot open them.
-- **Keys** (the owner's choice, Signal's design). Every participant draws its own
+- **Keys**. Every participant draws its own
   random 32-byte sender key and sends it to each other participant's device over a Signal
   session, as `CallMessage.sender_key` (identity, key index, key). On every join and every leave,
   each participant draws a new key at the next index and sends it to those still present, so a
@@ -2233,9 +2292,60 @@ gone (`ListRooms`) and starts a new call.
   allowed (they are client options), Opus RED and DTX are allowed, congestion control is on with
   pausing allowed, and the codecs are Opus, RED, VP8, H.264, VP9 and AV1.
 
-The bandwidth each mode uses is measured by the call harness.
+Use the [call harness](../tools/calls-harness/README.md) to compare bandwidth across modes.
 
 ## 9. Push
+
+A notification tells a device to check for pending work. It carries no message
+body, sender identity or mailbox acknowledgement. A device can recover messages
+by reconnecting and draining its [mailbox](#33-delivery-and-ordering) even if
+the provider drops every notification.
+
+### 9.1 Device registration
+
+Sign both requests with the device authentication key using the
+[HTTP signature format](../services/api/src/auth.rs). Each device has one
+registration. Serialize changes on the client so that an earlier request cannot
+overwrite a newer token or undo a deletion.
+
+| Request | Successful response | Effect |
+| --- | --- | --- |
+| `PUT /v1/push` | `204` | Replace the registration for the signing device |
+| `DELETE /v1/push` | `204` | Remove that device's registration |
+
+The PUT body is a JSON object with exactly one provider key. For example,
+`{"fcm":{"token":"fcm-registration-token-123"}}` registers an FCM token.
+
+| Key | Fields | Constraints |
+| --- | --- | --- |
+| `apns` | `token` and optional `voip` | Hex strings, each decoding to 1–100 bytes |
+| `fcm` | `token` | 1–4,096 UTF-8 bytes |
+| `webpush` | `endpoint`, `p256dh`, `auth` | HTTPS endpoint up to 2,048 bytes, uncompressed 65-byte P-256 key and 16-byte secret, both hex-encoded |
+
+The API rejects malformed registrations with `400`. Authentication failures
+and replayed nonces return `401`. A registration store failure returns `503`.
+Sign each retry with a fresh nonce and use the latest local registration.
+
+The API sees the token during registration. It [seals the record](../crates/accounts/src/push_token.rs)
+to the push service's public key and stores it under a keyed hash of the device
+ID. The row key is authenticated, so moving a sealed value to another device's
+row invalidates it. The push service opens the registration for dispatch.
+
+### 9.2 Wake-ups and calls
+
+The [push service](../services/push/src/lib.rs) consumes two independent queues.
+
+- `j:push` wakes a device immediately for the first message in a debounce
+  window. Further messages in that window trigger one final wake-up.
+- `j:ring` carries time-sensitive call requests. The service drops expired
+  requests. Apple calls require a PushKit token. FCM and Web Push use the same
+  wake-up payload for messages and calls.
+
+A missing registration ends the job. A provider response indicating an invalid
+registration removes it. Transient failures return to the queue with the
+provider's retry delay when available. Permanent failures go to the dead-letter
+queue. See the [provider outage procedure](RUNBOOKS/jobs-push-api-worker.md#push-provider-outage-or-rate-limiting)
+and the [registration integration test](../services/api/tests/api_live.rs).
 
 ## 10. Settings sync and presence
 
@@ -2486,7 +2596,7 @@ first 8 bytes big-endian mod 10^8, which the child types.
 
 ## 11. Backup format and vault access
 
-Decisions  (the owner's plan) and. The library is `crates/backup-format`;
+The library is `crates/backup-format`;
 `proto/backup.proto` specifies the plaintext schemas; `vectors/v1/vectors.json` holds the
 byte-exact vectors and `vectors/check.py` re-derives them with the Python standard library alone.
 A backup is the same on every platform: nothing in it depends on the operating system, the
@@ -2549,8 +2659,7 @@ h = 0; for i from 1 MiB, h = (h << 1) + gear[byte[i]] (wrapping, u64):
 The hash at byte `i` depends only on the 64 bytes before it, so a writer may start it 64 bytes
 before 1 MiB. The table is keyed (§11.1): boundaries reveal nothing about content to the store,
 while the same content cuts the same way in every backup of the same key, so new messages change
-only the chunks near them. Measured on an Apple M5 Pro: 3.4 GB/s, chunks of 2.35 MiB on average
-. Readers accept any chunk of 1 byte to 8 MiB; only writers follow these sizes.
+only the chunks near them. Measured on an Apple M5 Pro: 3.4 GB/s, chunks of 2.35 MiB on average. Readers accept any chunk of 1 byte to 8 MiB; only writers follow these sizes.
 
 ### 11.4 The manifest
 
@@ -2653,7 +2762,7 @@ vault ID and the access secret (§11.1), both from the recovery key:
 | `x-songbird-vault-access` | the access secret, 64 hex |
 | `x-songbird-vault-expected` | (manifest writes) the generation replaced, decimal |
 
-billing re-decided **no vault names an account**. Writes need an
+A vault contains no account identifier. Writes need an
 anonymous day pass, creation an anonymous creation token (§14.4, kinds 2 and 3).
 
 | Request | Needs (besides the two headers) | Answer |
@@ -2790,7 +2899,10 @@ so none sent at the linking moment is missing on the new device.
 
 ## 13. Test vectors
 
-Frames (hex; from `crates/proto` tests and the fuzz seeds in `fuzz/corpus/proto_*`):
+Run `cargo test --locked -p songbird-proto` from the repository root to exercise the
+[wire codecs](../crates/proto/). The table shows frame bytes in hexadecimal.
+Spaces separate fields and are omitted on the wire. The [group fixtures](vectors/)
+cover the private log, registry, welcome and call encodings.
 
 | Frame | Encoding |
 | --- | --- |
@@ -3026,7 +3138,7 @@ the account redeems them. The primitive is RFC 9497's **POPRF** with `ristretto2
   /v1/tokens/keys` is how they are first published; a build ships them).
 - **Metadata (`info`).** `"songbird.v1/token\0" || kind u8 || level u8 || period u32` (24
   bytes, big-endian). Kinds: 1 plan (period: months since January 1970, UTC), 2 a vault day
-  (UTC day), 3 a vault creation (180-day window).
+  (UTC day), 3 a vault creation (180-day window) (§11.8).
 - **Request** (client → issuer): `{"key", "kind", "level", "period", "blinded": [<64 hex>…]}`,
   1 to 16 blinded elements, each `blind · HashToGroup(nonce)` for a fresh random 32-byte nonce
   and blind.

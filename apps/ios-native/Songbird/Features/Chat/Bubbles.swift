@@ -60,7 +60,7 @@ struct BubbleShape: Shape {
     }
 }
 
-/// One message (..20): its bubble, what it holds, its marks and reactions.
+/// One message: its bubble, what it holds, its marks and reactions.
 /// A bubble's column: as wide as its widest piece, so a bubble hugs its text. Pieces that would
 /// stretch to any width (a reply quote, the marks row) are measured at their own width and then
 /// stretched to the column's, like CSS's fit-content.
@@ -115,7 +115,7 @@ struct MessageBubble: View {
         let bare = isBare
         VStack(alignment: m.mine ? .trailing : .leading, spacing: 2) {
             if group && !m.mine && item.first {
-                // On the canvas, not in the bubble (NSH): the avatar's hue, softened and made
+                // On the canvas, not in the bubble: the avatar's hue, softened and made
                 // legible on the chat's background.
                 Text(model.name(of: m.author))
                     .sbFont(.caption, .semibold)
@@ -144,7 +144,11 @@ struct MessageBubble: View {
                         .padding(.horizontal, 12)
                         .padding(.top, 6)
                     }
-                    if let replyId = m.replyId, let replyAuthor = m.replyAuthor {
+                    if m.replyAuthor != nil && m.replyId == nil && !m.replyText.isEmpty && m.body != .deleted {
+                        Label(m.replyText, systemImage: "arrowshape.turn.up.left")
+                            .font(.caption.weight(.medium)).foregroundStyle(bare ? sb.mutedFg : textInk)
+                            .padding(.horizontal, 6).padding(.top, 5).hugs()
+                    } else if let replyId = m.replyId, let replyAuthor = m.replyAuthor {
                         Button { onJump(replyId) } label: {
                             QuoteCard(author: model.name(of: replyAuthor), authorId: replyAuthor, text: m.replyText.isEmpty ? "Message not found" : m.replyText, ink: textInk, under: fill, mine: m.mine)
                         }
@@ -168,6 +172,7 @@ struct MessageBubble: View {
                         .hugs()
                     }
                 }
+                .frame(minWidth: 44, alignment: bare && m.mine ? .trailing : .center)
                 .background(bare ? Color.clear : fill, in: BubbleShape(mine: m.mine, first: item.first, last: item.last))
                 // A hairline round a picture without a bubble: a dark screenshot of a chat
                 // otherwise reads as the chat itself.
@@ -177,13 +182,12 @@ struct MessageBubble: View {
                     }
                 }
                 .modifier(SendHandoff(source: sendOrigin, text: m.isText))
-                .frame(minWidth: 44, alignment: .leading)
                 .containerRelativeFrame(.horizontal, alignment: m.mine ? .trailing : .leading) { w, _ in w * 0.72 }
                 .fixedSize(horizontal: false, vertical: true)
                 if !m.mine { Spacer(minLength: 48) }
             }
             if !m.reactions.isEmpty {
-                // Half the chip over the bubble's bottom edge, from its text edge (NSH).
+                // Half the chip over the bubble's bottom edge, from its text edge.
                 ReactionChips(m: m, group: group, canvas: ink.canvas, plain: ink.plain)
                     .padding(m.mine ? .trailing : .leading, 10 + (group && !m.mine ? 36 : 0))
                     .padding(.top, -10)

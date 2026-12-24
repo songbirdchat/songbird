@@ -772,6 +772,15 @@ impl Conversation {
                 .child(text("Forwarded", 11., 14., quiet).italic())
         });
         let quote = m.reply_to.as_ref().filter(|_| !deleted).map(|quote| {
+            if quote.story {
+                return div()
+                    .id(SharedString::from(format!("story-ref-{hex}")))
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .child(icon(Icon::Reply, 14., quiet))
+                    .child(text(quote.text.clone(), dt::font::CAPTION, 18., quiet));
+            }
             let who = self.author_name(quote.author, cx);
             let to = (quote.author, quote.id);
             let label =
@@ -868,6 +877,10 @@ impl Conversation {
         } else {
             bubble.px(px(12.)).py(px(8.))
         };
+        let center_short_text = marks.is_none()
+            && quote.is_none()
+            && !m.forwarded
+            && matches!(&m.body, MessageBody::Text { link: None, .. });
         bubble = bubble.children(forwarded).children(quote);
         bubble = if is_rich {
             bubble
@@ -880,7 +893,13 @@ impl Conversation {
                     .flex()
                     .flex_wrap()
                     .items_end()
-                    .justify_end()
+                    .map(|row| {
+                        if center_short_text {
+                            row.justify_center()
+                        } else {
+                            row.justify_end()
+                        }
+                    })
                     .gap_x(px(8.))
                     .child(div().min_w_0().child(content))
                     .children(marks),

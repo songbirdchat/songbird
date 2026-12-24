@@ -51,8 +51,8 @@ def test_owner():
     # Use a live post on the posting device. Never confirm deletion.
     tap("Your story")
     tap("Pause")
-    tap("Viewers")
-    find("Story viewers")
+    tap("Activity")
+    find("Story activity")
     tap("Done")
     tap("Delete")
     find("Delete this story?")

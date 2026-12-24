@@ -1,10 +1,8 @@
-//! The message pipeline: what turns "send this text to Bob" into envelopes, and
-//! an envelope into a stored message.
+//! Encrypt outgoing messages for the target devices and persist incoming messages.
 //!
-//! The network sits behind [`Net`], so the same code runs in the app (NSH's HTTP and the delivery
-//! client) and in the end-to-end tests (hyper and the client against an in-process server).
-//! Every state change is written to the store before the caller acknowledges an envelope
-//! (invariant 1 on the device: what was acknowledged is never lost).
+//! [`Net`] abstracts the HTTP and delivery clients so integration tests can
+//! run the same pipeline against an in-process server.
+//! Persist state before acknowledging an envelope to the server.
 //!
 //! # Sending (PROTOCOL §3.1, §5.3, §5.10)
 //!
@@ -116,8 +114,8 @@ pub trait Net {
     /// A signed `api` request whose body is not covered by the signature (attachment uploads:
     /// the client's own ciphertext, held only to its length, PROTOCOL §7.2).
     async fn upload(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)>;
-    /// [`Self::upload`], telling `progress` how many of the body's bytes have gone, as they go
-    ///. A host that can't tell uploads without telling.
+    /// [`Self::upload`], telling `progress` how many of the body's bytes have gone, as they go.
+    /// A host that can't tell uploads without telling.
     async fn upload_progress(
         &self,
         method: &str,
@@ -1289,13 +1287,15 @@ impl<N: Net> Messenger<N> {
     /// `store_files_with`.
     pub fn prepare_files_in(
         &mut self,
-        to: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
         text: &str,
         album: Option<crate::attachments::AlbumRef>,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
+        let to = &target.chat();
         let timer = self.store.timer(to)?;
-        self.store_files_with(to, false, timer, files, text, album)
+        self.store_files_with(target, false, timer, files, text, album)
     }
 
     /// [`Self::send_files`], as one item of an album.
@@ -1343,13 +1343,15 @@ impl<N: Net> Messenger<N> {
     /// [`Self::finish_media`].
     pub(crate) fn store_files_with(
         &mut self,
-        chat: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         is_group: bool,
         timer: u32,
         files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
         text: &str,
         album: Option<crate::attachments::AlbumRef>,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
+        let chat = &target.chat();
         let id = *random::<16>()?;
         let sent_at = now_ms();
         // Where and when a photo was taken stays on this device: it is cleaned before
@@ -1370,7 +1372,7 @@ impl<N: Net> Messenger<N> {
             }
             pointers.push(p);
         }
-        let message = schema::Message {
+        let mut message = schema::Message {
             text: (!text.is_empty()).then(|| Text {
                 body: text.into(),
                 spans: Vec::new(),
@@ -1385,6 +1387,7 @@ impl<N: Net> Messenger<N> {
             text.to_owned()
         };
         let files: Vec<Vec<u8>> = files.into_iter().map(|(b, _)| b).collect();
+        target.apply(self, &mut message)?;
         self.store_pending(chat, is_group, timer, id, sent_at, message, &files, &shown)
     }
 
@@ -1465,10 +1468,13 @@ impl<N: Net> Messenger<N> {
     /// pictures. [`Self::finish_media`] or the host's uploads send it.
     pub fn prepare_inline_text(
         &mut self,
-        chat: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         mut message: schema::Message,
         files: Vec<(Vec<u8>, crate::attachments::FileMeta)>,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
+        let chat = &target.chat();
+        target.apply(self, &mut message)?;
         let is_group = self.is_group(chat);
         let timer = self.store.timer(chat)?;
         let files: Vec<(Vec<u8>, crate::attachments::FileMeta)> = files
@@ -1503,12 +1509,14 @@ impl<N: Net> Messenger<N> {
     /// [`crate::inline::MAX_OWN_STICKER`] bytes.
     pub fn prepare_own_sticker(
         &mut self,
-        chat: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         bytes: &[u8],
         description: &str,
         emoji: &str,
         sound: Option<&[u8]>,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
+        let chat = &target.chat();
         let content_type = crate::inline::image_type(bytes).ok_or(Error::Malformed)?;
         if bytes.len() > crate::inline::MAX_OWN_STICKER {
             return Err(Error::Malformed);
@@ -1546,7 +1554,7 @@ impl<N: Net> Messenger<N> {
             }
         };
         let words = description.trim();
-        let message = schema::Message {
+        let mut message = schema::Message {
             sticker: Some(schema::StickerRef {
                 pack_id: crate::inline::OWN_PACK_ID.to_vec(),
                 pack_key: crate::packs::BUILTIN_PACK_KEY.to_vec(),
@@ -1563,6 +1571,7 @@ impl<N: Net> Messenger<N> {
             ..Default::default()
         };
         let id = *random::<16>()?;
+        target.apply(self, &mut message)?;
         self.store_pending(
             chat,
             is_group,
@@ -1980,8 +1989,8 @@ impl<N: Net> Messenger<N> {
         self.store.put_secret("live_here", &keep)
     }
 
-    /// Moves (or, with `stop`, ends) one of this account's live locations and tells the chat
-    ///. `Ok(false)` when the share has already ended: nothing is sent.
+    /// Moves (or, with `stop`, ends) one of this account's live locations and tells the chat.
+    /// `Ok(false)` when the share has already ended: nothing is sent.
     pub async fn update_live_location(
         &mut self,
         id: &[u8; 16],
@@ -2284,8 +2293,8 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
-    /// Tells group `gid`'s other members this account started or stopped typing (PROTOCOL §5.7,
-    ///): the same ephemeral message with the group named, sent pairwise to each member
+    /// Tells group `gid`'s other members this account started or stopped typing (PROTOCOL §5.7):
+    /// the same ephemeral message with the group named, sent pairwise to each member
     /// device of the group's own MLS state that already has a session with this one. Groups of
     /// more than [`GROUP_TYPING_DEVICES`] devices get none: the fan-out would cost more than
     /// "typing" is worth.
@@ -2438,8 +2447,8 @@ impl<N: Net> Messenger<N> {
         self.flush_queued().await
     }
 
-    /// Calls `tell` with the wait (ms) each time a send leaves a message waiting in an outbox
-    ///: the host tries [`Self::flush_queued`] again after it while connected.
+    /// Calls `tell` with the wait (ms) each time a send leaves a message waiting in an outbox:
+    /// the host tries [`Self::flush_queued`] again after it while connected.
     pub fn on_outbox_waiting(&mut self, tell: impl Fn(u32) + Send + 'static) {
         self.waiting = OutboxWaiting(Some(Box::new(tell)));
     }
@@ -2567,6 +2576,9 @@ impl<N: Net> Messenger<N> {
             access,
             request: access.is_none(),
             commitment,
+            silent: matches!(&content.body, Some(Body::Data(DataMessage {
+                kind: Some(data_message::Kind::Message(msg)), ..
+            })) if !msg.story_id.is_empty()),
             ..SendHints::default()
         };
         let mut devices = self.devices_of(to, false).await?;
@@ -2885,8 +2897,8 @@ impl<N: Net> Messenger<N> {
         }
     }
 
-    /// Tells this account's other devices where the history for `device`, just linked, is
-    ///: only that device acts on it.
+    /// Tells this account's other devices where the history for `device`, just linked, is:
+    /// only that device acts on it.
     ///
     /// # Errors
     /// The server's or the network's.
@@ -2984,6 +2996,7 @@ impl<N: Net> Messenger<N> {
                 return Ok(());
             };
             update.audience = self.store.story_recipients(&id, now)?;
+            update.repliers = self.store.story_repliers(&id)?;
             if update.audience.is_empty() {
                 return Ok(());
             }
@@ -3049,6 +3062,42 @@ impl<N: Net> Messenger<N> {
         self.store.mark_story_seen(author, id)
     }
 
+    /// Respond privately to a live, visible frame with its author's explicit grant.
+    /// # Errors
+    /// Unavailable post, disallowed response, storage or delivery failure.
+    pub async fn respond_story(
+        &mut self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        like: Option<bool>,
+        text: String,
+    ) -> Result<()> {
+        if !self.store.stories(now_ms())?.iter().any(|f| {
+            f.id == *id
+                && f.author == *author
+                && if like.is_some() {
+                    f.post.allow_likes
+                } else {
+                    f.post.allow_replies
+                }
+        }) {
+            return Err(Error::Malformed);
+        }
+        self.send_story_control(
+            author,
+            Body::StoryResponse(schema::StoryResponse {
+                id: id.to_vec(),
+                like,
+                text,
+            }),
+        )
+        .await?;
+        if let Some(value) = like {
+            self.store.set_story_like(author, id, value)?;
+        }
+        Ok(())
+    }
+
     /// Retract a post for one member of its original audience.
     /// # Errors
     /// Storage or delivery failure.
@@ -3111,7 +3160,7 @@ impl<N: Net> Messenger<N> {
             None
         };
         // Stories are visible even though they never wake the recipient with a chat alert.
-        let frank = if matches!(content.body, Some(Body::Story(_))) {
+        let frank = if matches!(content.body, Some(Body::Story(_) | Body::StoryResponse(_))) {
             Some(*random::<32>()?)
         } else {
             None
@@ -3133,8 +3182,11 @@ impl<N: Net> Messenger<N> {
         };
         let accepting = share_profile_key
             && matches!(&content.body, Some(Body::RequestResponse(r)) if r.action == i32::from(schema::request_response::Action::Accept));
-        let retry_list =
-            accepting || matches!(&content.body, Some(Body::Story(_) | Body::StoryDelete(_)));
+        let retry_list = accepting
+            || matches!(
+                &content.body,
+                Some(Body::Story(_) | Body::StoryDelete(_) | Body::StoryResponse(_))
+            );
         let idem = *random::<16>()?;
         let mut refreshed = None;
         loop {
@@ -3175,7 +3227,11 @@ impl<N: Net> Messenger<N> {
                 SendStatus::Rejected {
                     reason: RejectReason::Unavailable,
                     retry_after_ms: 0..=1_000,
-                } if matches!(&content.body, Some(Body::Story(_) | Body::StoryDelete(_))) => {
+                } if matches!(
+                    &content.body,
+                    Some(Body::Story(_) | Body::StoryDelete(_) | Body::StoryResponse(_))
+                ) =>
+                {
                     return Err(Error::Server(503));
                 }
                 SendStatus::Rejected { .. } => return Err(Error::Server(0)),
@@ -3798,10 +3854,13 @@ impl<N: Net> Messenger<N> {
     /// Sends a visible message to a chat (1:1 or group).
     pub async fn send_message(
         &mut self,
-        chat: &[u8; 16],
-        message: schema::Message,
+        target: impl Into<crate::send_target::SendTarget>,
+        mut message: schema::Message,
         preview: &str,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
+        let chat = &target.chat();
+        target.apply(self, &mut message)?;
         let data = DataMessage {
             kind: Some(data_message::Kind::Message(message)),
             ..Default::default()
@@ -3822,10 +3881,12 @@ impl<N: Net> Messenger<N> {
     /// fetches it, as other files are.
     pub async fn send_view_once(
         &mut self,
-        chat: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         bytes: &[u8],
         meta: &crate::attachments::FileMeta,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
+        let chat = &target.chat();
         let fetches = self.attachment_fetches(chat, self.is_group(chat)).await?;
         let (mut p, ct) = crate::attachments::encrypt(bytes, meta)?;
         let id = crate::attachments::upload(&self.net, &ct, fetches).await?;
@@ -3842,7 +3903,7 @@ impl<N: Net> Messenger<N> {
         } else {
             "View once photo"
         };
-        let id = self.send_message(chat, message, preview).await?;
+        let id = self.send_message(target, message, preview).await?;
         // The sender keeps no copy to view again.
         self.store.mark_viewed(&self.local.account, &id)?;
         Ok(id)
@@ -3880,12 +3941,13 @@ impl<N: Net> Messenger<N> {
     /// Sends a poll (2 to 12 options).
     pub async fn send_poll(
         &mut self,
-        chat: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         question: &str,
         options: &[String],
         multiple: bool,
         correct_option: Option<u32>,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
         let message = schema::Message {
             poll: Some(schema::PollCreate {
                 question: question.to_owned(),
@@ -3911,7 +3973,7 @@ impl<N: Net> Messenger<N> {
         } else {
             "Poll"
         };
-        self.send_message(chat, message, &format!("{label}: {question}"))
+        self.send_message(target, message, &format!("{label}: {question}"))
             .await
     }
 
@@ -4396,6 +4458,14 @@ impl<N: Net> Messenger<N> {
                     dropped!("a message without a valid franking stamp");
                     return Ok(Received::Nothing);
                 }
+                if let Some(data_message::Kind::Message(msg)) = &data.kind
+                    && !msg.story_id.is_empty()
+                    && !self
+                        .store
+                        .allows_story_message(&account, &msg.story_id, now_ms())?
+                {
+                    return Ok(Received::Nothing);
+                }
                 if let Some(r) = self.apply_event(&account, &account, data, content.sent_at_ms)? {
                     return Ok(r);
                 }
@@ -4480,6 +4550,23 @@ impl<N: Net> Messenger<N> {
                 kind: Some(sync_message::Kind::OwnStory(update)),
             })) if account == self.local.account && dec.device != self.local.device => {
                 let changed = self.store.receive_own_story(&account, update, now_ms())?;
+                Ok(Received::story_update(changed))
+            }
+            Some(Body::StoryResponse(r)) if account != self.local.account => {
+                if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
+                    return Ok(Received::Nothing);
+                }
+                let changed = self.store.receive_story_response(
+                    &account,
+                    r,
+                    content
+                        .message_id
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| Error::Malformed)?,
+                    content.sent_at_ms,
+                    now_ms(),
+                )?;
                 Ok(Received::story_update(changed))
             }
             Some(Body::StoryView(id)) if account != self.local.account => {

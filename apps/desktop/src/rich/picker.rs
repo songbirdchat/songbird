@@ -69,7 +69,7 @@ enum Gifs {
 }
 
 struct Picker {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     tab: Tab,
     tray: Entity<Tray>,
     query: Entity<InputState>,
@@ -88,7 +88,7 @@ struct Picker {
 /// Opens the picker for `chat` on `first`. It is a sheet, so it doesn't hang from the button
 /// at `_at`.
 pub(super) fn open(
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     first: Tab,
     _at: Point<Pixels>,
     window: &mut Window,

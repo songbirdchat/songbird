@@ -80,6 +80,9 @@ mod tests {
             font: 0,
             end: 100,
             mime: "image/jpeg".into(),
+            likes: false,
+            replies: false,
+            liked: false,
         };
         let open = Some(([2; 16], [3; 16]));
         assert!(!removed(open, &[frame(2, 4), frame(2, 3)]));

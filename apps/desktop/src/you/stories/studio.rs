@@ -9,8 +9,8 @@ use crate::design::{
 use crate::you::parts::pill;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
-    Context, Div, FontWeight, ImageSource, KeyDownEvent, ObjectFit, RenderImage, Role, Window, div,
-    img, linear_color_stop, linear_gradient, prelude::*, px, rgb,
+    Context, Div, Focusable, FontWeight, ImageSource, KeyDownEvent, ObjectFit, RenderImage, Role,
+    Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb,
 };
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -223,7 +223,7 @@ impl Stories {
                                 ),
                                 Err(_) => toast::show("Couldn’t delete this story", cx),
                             }
-                            v.clear();
+                            v.clear(cx);
                             v.refresh(cx);
                         },
                     );
@@ -245,7 +245,6 @@ impl Stories {
     }
 
     fn feed(&self, l: Look, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
-        let app = self.model.read(cx);
         let mut row = div()
             .id("stories-feed")
             .flex()
@@ -261,42 +260,59 @@ impl Stories {
         }
         let mut empty = true;
         for (i, f) in self.frames.iter().enumerate().rev() {
+            let app = self.model.read(cx);
             let (author, id) = (f.author, f.id);
+            if Some(author) == app.me() {
+                continue;
+            }
             let Some(name) = f.label(app.me(), app.chat(author), now) else {
                 continue;
             };
             let Some(count) = counts.remove(&author) else {
                 continue;
             };
-            let label = if count == 1 {
-                name.to_owned()
-            } else {
-                format!("{name} · {count}")
-            };
-            empty = false;
+            let name = name.to_owned();
             let mime = f.mime.clone();
+            empty = false;
+            let face = crate::design::avatar::avatar(author, &name, 38., l, cx);
             row = row.child(
-                button(("story", i), label)
-                    .small()
-                    .outline()
-                    .spoken(if count == 1 {
+                div()
+                    .id(("story", i))
+                    .role(Role::Button)
+                    .aria_label(if count == 1 {
                         format!("{name} · Open story")
                     } else {
                         format!("{name} · Open {count} stories")
                     })
-                    .icon(if app.me() == Some(author) {
-                        Icon::User
-                    } else {
-                        Icon::Play
-                    })
-                    .disabled(self.busy)
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .w(px(78.))
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.shadow(ring(l)))
+                    .child(
+                        div()
+                            .p(px(3.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(c(l.p.primary))
+                            .child(face),
+                    )
+                    .child(div().max_w_full().truncate().child(caption(name, l)))
                     .on_click(cx.listener(move |v, _, window, cx| {
+                        if v.busy {
+                            return;
+                        }
                         window.focus(&v.focus, cx);
                         v.play(author, id, &mime, cx);
                     })),
             );
         }
-        row.when(empty, |el| el.child(caption("No stories yet", l)))
+        row.when(empty, |el| el.child(caption("No new stories", l)))
     }
 
     fn ready_to_view(&self, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -356,7 +372,7 @@ impl Stories {
             .clamp(120., 348.)
             .min(
                 ((f32::from(window.viewport_size().height)
-                    - if motion.is_some() { 278. } else { 225. })
+                    - if motion.is_some() { 466. } else { 413. })
                     * 9.
                     / 16.)
                     .max(124.),
@@ -371,6 +387,15 @@ impl Stories {
                 .or_else(|| self.photo.clone()),
         );
         let playing = motion.map(|m| m.playing);
+        let interactions = self.interactions(f, mine, l, window, cx);
+        // Desktop advances manually. Keep each segment tied to its frame.
+        let tracks = div().flex().w(px(w)).gap_1().children((0..count).map(|i| {
+            div().flex_1().h(px(3.)).rounded_full().bg(c(if i <= index {
+                l.p.primary
+            } else {
+                l.p.border
+            }))
+        }));
         // A click alone is insufficient. Re-check the active window, lock,
         // frame and contact once the ready artwork has had a frame to draw.
         if self.ready_to_view(window, cx) {
@@ -391,6 +416,7 @@ impl Stories {
                 .flex_col()
                 .items_center()
                 .gap_2()
+                .child(tracks)
                 .child(
                     div()
                         .flex()
@@ -443,12 +469,13 @@ impl Stories {
                     )
                 })
                 .when_some(status, |el, s| el.child(caption(s, l)))
+                .child(interactions)
                 .child(
                     button("close-story", "Back to stories")
                         .icon(Icon::ArrowLeft)
                         .ghost()
                         .on_click(cx.listener(|v, _, _, cx| {
-                            v.clear();
+                            v.clear(cx);
                             cx.notify();
                         })),
                 ),
@@ -948,6 +975,15 @@ impl Stories {
                         })),
                 )
             })
+            .child(caption(
+                match self.policy {
+                    3 => "Everyone selected can like and reply.",
+                    2 => "Only close friends can reply. Everyone selected can like.",
+                    1 => "Likes only. Replies are off.",
+                    _ => "Likes and replies are off.",
+                },
+                l,
+            ))
             .child(caption("Visible for 24 hours to", l))
             .child(
                 div()
@@ -1033,6 +1069,10 @@ impl Render for Stories {
             self.search
                 .update(cx, |field, cx| field.set_value("", window, cx));
         }
+        if std::mem::take(&mut self.clear_reply) {
+            self.reply
+                .update(cx, |field, cx| field.set_value("", window, cx));
+        }
         let ready = self.enabled == Some(true);
         let mut body = div()
             .id("story-studio")
@@ -1045,12 +1085,25 @@ impl Render for Stories {
             .flex_col()
             .gap_3()
             .on_key_down(cx.listener(|v, event: &KeyDownEvent, window, cx| {
-                if v.viewing.is_some() && matches!(event.keystroke.key.as_str(), "left" | "right") {
+                if v.managing && event.keystroke.key == "escape" {
+                    v.managing = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if v.viewing.is_some()
+                    && v.reply.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    if event.keystroke.key == "enter" {
+                        v.submit_reply(cx);
+                        cx.stop_propagation();
+                    }
+                } else if v.viewing.is_some()
+                    && matches!(event.keystroke.key.as_str(), "left" | "right")
+                {
                     v.step_story(event.keystroke.key == "right", cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && (!v.busy || v.viewing.is_some()) {
                     if v.viewing.is_some() {
-                        v.clear();
+                        v.clear(cx);
                     } else if v.step == Step::Preview {
                         v.go(Step::Audience, window, cx);
                     } else if v.step == Step::Audience && !v.search.read(cx).value().is_empty() {
@@ -1067,6 +1120,9 @@ impl Render for Stories {
             }));
         if let Some(editor) = &self.video_editor {
             return body.child(editor.clone());
+        }
+        if ready && self.managing {
+            return body.child(self.preferences(l, cx));
         }
         if ready && let Some(view) = self.opened(window, l, cx) {
             return body.child(view);
@@ -1106,7 +1162,10 @@ impl Render for Stories {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(self.my_avatar(l,cx))
                     .child(self.feed(l, cx))
+                    .child(icon_btn("story-preferences",Icon::Settings,"Story privacy and alerts")
+                        .disabled(self.busy).on_click(cx.listener(|v,_,_,cx| {v.managing=true;cx.notify();})))
                     .child(refresh)
                     .child(
                         icon_btn("stories-toggle", Icon::EyeOff, "Clear and turn off Stories")
@@ -1200,6 +1259,9 @@ mod tests {
             end,
             text: String::new(),
             mime: String::new(),
+            likes: false,
+            replies: false,
+            liked: false,
             palette: 0,
             font: 0,
         };

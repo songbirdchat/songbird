@@ -100,7 +100,7 @@ impl Pick {
 
 /// The tray.
 pub struct Tray {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     tab: Option<Tab>,
     query: Entity<InputState>,
     /// One per cell, so the arrows can move between them.
@@ -110,7 +110,7 @@ pub struct Tray {
 }
 
 /// The tray for `chat`.
-pub fn new(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Entity<Tray> {
+pub fn new(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut App) -> Entity<Tray> {
     cx.new(|cx| {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search stickers"));
         cx.subscribe(&query, |_: &mut Tray, _, event: &InputEvent, cx| {
@@ -287,7 +287,9 @@ impl Tray {
             return;
         };
         let chat = self.chat;
-        if let (Some(shortcode), What::Pack { pack, object }) = (pick.shortcode.clone(), pick.what)
+        if let songbird_session::SendTarget::Chat(chat) = chat
+            && let (Some(shortcode), What::Pack { pack, object }) =
+                (pick.shortcode.clone(), pick.what)
         {
             // An emoticon goes where the caret is, as a picture inside the words.
             overlay::close_sheet(window, cx);

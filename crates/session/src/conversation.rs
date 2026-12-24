@@ -1,19 +1,18 @@
-//! The conversation (..): a chat's messages as the screens show them, decoded from the
+//! The conversation: a chat's messages as the screens show them, decoded from the
 //! store on the actor, and everything a user does in one: send, reply, edit, delete, react,
-//! forward, polls, pins, the timer, locations, contacts, events, stars and nudges. Carried over
-//! from the NSH app's `backend/chat.rs` (`body_of`, `show_all`), minus its UI.
+//! forward, polls, pins, the timer, locations, contacts, events, stars and nudges.
 //!
 //! Every visible message goes through app-core's `send_message`, which seals for a 1:1 chat or
 //! a group alike, so locations, contacts and events reach groups too.
 //!
-//! Stars stay NSH's synced record `c/<chat id>/stars` (a JSON list of `author:id`, hex), so
+//! Stars use the synced record `c/<chat id>/stars` (a JSON list of `author:id`, hex), so
 //! both apps share them.
 
 use std::collections::{HashMap, HashSet};
 
 use prost::Message as _;
 use songbird_app_core::messenger::{
-    album_in, attachment_label, attachments_of, location_of, poll_in, quote_in, view_once_in,
+    album_in, attachment_label, attachments_of, location_of, poll_in, view_once_in,
 };
 use songbird_app_core::store::{MessageRow, Status};
 use songbird_content::schema::{self, Content, DataMessage, content::Body, data_message};
@@ -271,6 +270,8 @@ pub struct PollOption {
 /// The message a message replies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuoteItem {
+    /// A story reference, never a jump target in chat history.
+    pub story: bool,
     /// Its author.
     pub author: [u8; 16],
     /// The message.
@@ -353,7 +354,7 @@ pub struct MessageItem {
 }
 
 /// The visible message an encoded `Content` holds.
-fn message_in(content: &[u8]) -> Option<schema::Message> {
+pub(crate) fn message_in(content: &[u8]) -> Option<schema::Message> {
     let c = Content::decode(content).ok()?;
     match c.body? {
         Body::Data(DataMessage {
@@ -667,7 +668,7 @@ pub(crate) fn nudges_on(
         && records.get(&chat_record(account, "nudges")).as_deref() != Some("off")
 }
 
-/// A per-chat record's key, as NSH writes it.
+/// A per-chat record's key.
 #[must_use]
 pub(crate) fn chat_record(chat: &[u8; 16], name: &str) -> String {
     format!("c/{:032x}/{name}", ui_id(chat))
@@ -803,6 +804,34 @@ fn reactions_of(
     Ok((reactions, reacted))
 }
 
+fn reply_context(msg: &schema::Message, row: &MessageRow, me: [u8; 16]) -> Option<QuoteItem> {
+    if let Ok(id) = msg.story_id.as_slice().try_into() {
+        return Some(QuoteItem {
+            story: true,
+            id,
+            author: if row.author == me { row.chat } else { me },
+            text: if row.author == me {
+                "Replied to their story"
+            } else {
+                "Replied to your story"
+            }
+            .into(),
+        });
+    }
+    let quote = msg.quote.as_ref()?;
+    let target = quote.target.as_ref()?;
+    Some(QuoteItem {
+        story: false,
+        author: target.author.as_slice().try_into().ok()?,
+        id: target.message_id.as_slice().try_into().ok()?,
+        text: quote
+            .text
+            .as_ref()
+            .map(|t| t.body.clone())
+            .unwrap_or_default(),
+    })
+}
+
 /// Decorates stored rows: bodies, quotes, reactions, polls, pins and stars. On the actor.
 pub(crate) fn items(
     m: &Messenger,
@@ -847,17 +876,9 @@ pub(crate) fn items(
         tally_rsvps(m, &row, me, &mut body)?;
         live_now(m, &row, &mut body)?;
         replies_now(m, &row, &mut body)?;
-        let reply_to = quote_in(&row.content).map(|(author, id)| QuoteItem {
-            author,
-            id,
-            text: message_in(&row.content)
-                .and_then(|m| m.quote)
-                .and_then(|q| q.text)
-                .map(|t| t.body)
-                .unwrap_or_default(),
-        });
-        let (reactions, reacted) = reactions_of(m, &row.author, &row.id, &me)?;
         let first = message_in(&row.content);
+        let reply_to = first.as_ref().and_then(|msg| reply_context(msg, &row, me));
+        let (reactions, reacted) = reactions_of(m, &row.author, &row.id, &me)?;
         let forwarded = first.as_ref().is_some_and(|m| m.forward_count > 0);
         // An edit replaces the stored text and leaves the content as it arrived.
         let edited = row.edit_revision != 0
@@ -1087,17 +1108,20 @@ impl Core {
     /// Sends `message` to `chat` (1:1 or group), shown as `preview` in lists.
     pub(crate) async fn send(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         message: schema::Message,
         preview: String,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         let s = self.session()?;
         let id = s
             .actor
             .run(move |m| {
                 Box::pin(async move {
+                    crate::stories::check_target(m, target)?;
                     ensure_not_left(m, chat)?;
-                    Ok::<_, CoreError>(m.send_message(&chat, message, &preview).await?)
+                    Ok::<_, CoreError>(m.send_message(target, message, &preview).await?)
                 })
             })
             .await??;
@@ -1163,7 +1187,7 @@ impl Core {
     /// [`CoreError`].
     pub async fn send_text(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         text: String,
         reply_to: Option<([u8; 16], [u8; 16])>,
     ) -> Result<[u8; 16], CoreError> {
@@ -1182,11 +1206,13 @@ impl Core {
     /// that can't go; [`CoreError`].
     pub async fn send_text_with_pictures(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         text: String,
         pictures: Vec<songbird_app_core::inline::Picture>,
         reply_to: Option<([u8; 16], [u8; 16])>,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         let (mut message, files) = if pictures.is_empty() {
             check_text(&text)?;
             (text_message(&text), Vec::new())
@@ -1247,7 +1273,7 @@ impl Core {
             }];
         }
         let id = self
-            .send_with_pictures(chat, message, files, text.clone())
+            .send_with_pictures(target, message, files, text.clone())
             .await?;
         self.count_emoji(&text).await;
         Ok(id)
@@ -1257,20 +1283,23 @@ impl Core {
     /// message's files do.
     async fn send_with_pictures(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         message: schema::Message,
         files: Vec<(Vec<u8>, songbird_app_core::attachments::FileMeta)>,
         preview: String,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         if files.is_empty() {
-            return self.send(chat, message, preview).await;
+            return self.send(target, message, preview).await;
         }
         let s = self.session()?;
         let id = s
             .actor
             .with(move |m| {
+                crate::stories::check_target(m, target)?;
                 ensure_not_left(m, chat)?;
-                Ok::<_, CoreError>(m.prepare_inline_text(&chat, message, files)?)
+                Ok::<_, CoreError>(m.prepare_inline_text(target, message, files)?)
             })
             .await??;
         self.shared().views.touch();
@@ -1470,12 +1499,14 @@ impl Core {
     /// [`CoreError::Invalid`] for a poll the screens refuse.
     pub async fn send_poll(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         question: String,
         options: Vec<String>,
         multiple: bool,
         correct_option: Option<u32>,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         let question = question.trim().to_owned();
         // Never shift a quiz key by silently dropping a blank choice.
         if let Some(index) = correct_option
@@ -1511,10 +1542,17 @@ impl Core {
             .actor
             .run(move |m| {
                 Box::pin(async move {
+                    crate::stories::check_target(m, target)?;
                     ensure_not_left(m, chat)?;
                     Ok::<_, CoreError>(
-                        Box::pin(m.send_poll(&chat, &question, &options, multiple, correct_option))
-                            .await?,
+                        Box::pin(m.send_poll(
+                            target,
+                            &question,
+                            &options,
+                            multiple,
+                            correct_option,
+                        ))
+                        .await?,
                     )
                 })
             })
@@ -1613,7 +1651,7 @@ impl Core {
     /// [`CoreError::Invalid`] for coordinates that aren't on Earth.
     pub async fn send_location(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         lat: f64,
         lon: f64,
         name: String,
@@ -1642,7 +1680,7 @@ impl Core {
     /// [`CoreError::Invalid`] without a name.
     pub async fn send_contact(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         account: Option<[u8; 16]>,
         name: String,
         username: String,
@@ -1701,7 +1739,7 @@ impl Core {
     /// [`CoreError::Invalid`] without a title, or ending before it starts.
     pub async fn send_event(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         title: String,
         description: String,
         start_ms: u64,
@@ -1816,6 +1854,7 @@ impl Core {
             files = f;
         }
         message.quote = None;
+        message.story_id.clear();
         message.album = None;
         message.forward_count = message.forward_count.saturating_add(1);
         let preview = preview_of(&row);

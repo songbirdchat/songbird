@@ -431,7 +431,7 @@ private fun GifGrid(chatId: ByteArray, done: () -> Unit, modifier: Modifier = Mo
         val file = Outgoing.photo(data, hd = true)
         if (file == null) { toast("The GIF couldn't be fetched."); return }
         if (!AppModel.run { it.sendFiles(chatId, listOf(file), caption) }) return
-        val chat = AppModel.chat(chatId)
+        val chat = AppModel.chat(chatId.composerRecipient())
         if (chat != null && !chat.locked && chat.timerSecs == 0u) shelf.used(GifShelf.Entry(gif, original))
         preview = null
         done()

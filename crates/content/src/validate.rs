@@ -101,6 +101,17 @@ pub fn content(c: &Content) -> R {
         Some(Body::Receipt(r)) => receipt(r),
         Some(Body::GroupReceipt(g)) => group_receipt(g),
         Some(Body::Story(s)) => story(s),
+        Some(Body::StoryResponse(r)) => {
+            id(&r.id, "story_response.id")?;
+            check(
+                if r.like.is_some() {
+                    r.text.is_empty()
+                } else {
+                    !r.text.trim().is_empty() && r.text.len() <= 1024
+                },
+                "story_response.body",
+            )
+        }
         Some(Body::StoryView(id) | Body::StoryDelete(id)) => check(id.len() == 16, "story.id"),
         Some(Body::Typing(t)) => opt_id(&t.group_id, "typing.group_id"),
         Some(Body::Sync(s)) => sync(s),
@@ -157,7 +168,16 @@ fn data(d: &DataMessage) -> R {
         return Ok(());
     };
     match kind {
-        DataKind::Message(m) => message(m),
+        DataKind::Message(m) => {
+            if !m.story_id.is_empty() {
+                id(&m.story_id, "message.story_id")?;
+                check(
+                    d.group_id.is_empty() && m.quote.is_none() && m.forward_count == 0,
+                    "message.story_reply",
+                )?;
+            }
+            message(m)
+        }
         DataKind::Reaction(r) => {
             opt_ref(r.target.as_ref(), "reaction.target")?;
             check(r.remove || !r.emoji.is_empty(), "reaction.emoji")?;
@@ -747,7 +767,7 @@ fn sync(s: &SyncMessage) -> R {
             check(u.sent_at_ms > 0, "own_story.sent")?;
             if u.deleted {
                 return check(
-                    u.post.is_none() && u.audience.is_empty(),
+                    u.post.is_none() && u.audience.is_empty() && u.repliers.is_empty(),
                     "own_story.delete",
                 );
             }
@@ -759,7 +779,19 @@ fn sync(s: &SyncMessage) -> R {
                     "own_story.duplicate",
                 )?;
             }
-            story(some(u.post.as_ref(), "own_story.post")?)
+            let post = some(u.post.as_ref(), "own_story.post")?;
+            check(
+                u.repliers.len() <= u.audience.len()
+                    && (post.allow_replies || u.repliers.is_empty()),
+                "own_story.grants",
+            )?;
+            for (i, p) in u.repliers.iter().enumerate() {
+                check(
+                    u.audience.contains(p) && !u.repliers.iter().take(i).any(|q| q == p),
+                    "own_story.replier",
+                )?;
+            }
+            story(post)
         }
         SyncKind::History(h) => {
             check(h.device.len() == 16, "history.device")?;

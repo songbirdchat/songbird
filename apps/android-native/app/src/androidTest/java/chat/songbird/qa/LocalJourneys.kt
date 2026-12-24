@@ -1259,7 +1259,7 @@ class LocalJourneys : Instrumentation() {
         runCase("ring-colors") {
             fun samples(total: Int, viewed: Int): List<StoryFrame> = List(total) { i ->
                 StoryFrame(
-                    author = ByteArray(16), id = ByteArray(16) { i.toByte() }, seen = i < viewed,
+                    author = ByteArray(16), id = ByteArray(16) { i.toByte() }, seen = i < viewed, liked = false, allowLikes = true, allowReplies = true,
                     expiresMs = ULong.MAX_VALUE, text = "Demo", palette = 0u, font = 0u, mime = ""
                 )
             }

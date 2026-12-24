@@ -56,7 +56,7 @@ enum Search {
 
 /// "Send a location" for a chat.
 struct Sheet {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     moving: Moving,
     input: Entity<InputState>,
     /// The search shown, while two or more characters are typed.
@@ -77,7 +77,7 @@ struct Sheet {
 }
 
 /// Opens "Send a location" for `chat`.
-pub fn open(chat: [u8; 16], window: &mut Window, cx: &mut gpui_kit::App) {
+pub fn open(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut gpui_kit::App) {
     // Where the map was last left, this session; else the middle of Europe at country scale.
     let (center, zoom) = store(cx)
         .read(cx)

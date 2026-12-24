@@ -1,4 +1,4 @@
-//! Media (..): photos, videos, voice messages and files, sent and fetched without
+//! Media: photos, videos, voice messages and files, sent and fetched without
 //! holding the actor while bytes move. Sending stores the message and this device's
 //! copy on the actor (no network), then each file is encrypted, uploaded off the actor and
 //! recorded, and the message goes; a failure for want of a connection leaves it Sending, paused
@@ -216,10 +216,12 @@ impl Core {
     /// [`CoreError::Invalid`] for no files, too many, or one too large.
     pub async fn send_files(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         files: Vec<OutgoingFile>,
         caption: String,
     ) -> Result<Vec<[u8; 16]>, CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         if files.is_empty() {
             return Err(CoreError::Invalid("there's nothing to send"));
         }
@@ -268,11 +270,12 @@ impl Core {
             let id = s
                 .actor
                 .with(move |m| {
+                    crate::stories::check_target(m, target)?;
                     ensure_not_left(m, chat)?;
                     let prepared = if m.is_group(&chat) {
                         m.prepare_group_files_in(&chat, files, &text, album)
                     } else {
-                        m.prepare_files_in(&chat, files, &text, album)
+                        m.prepare_files_in(target, files, &text, album)
                     };
                     prepared.map_err(CoreError::from)
                 })
@@ -312,7 +315,7 @@ impl Core {
     /// [`CoreError::Invalid`] for anything else; [`CoreError`].
     pub async fn send_own_sticker(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         bytes: Vec<u8>,
         description: String,
     ) -> Result<[u8; 16], CoreError> {
@@ -328,7 +331,7 @@ impl Core {
     /// As [`Core::send_own_sticker`]; [`CoreError::Invalid`] for a sound that isn't one.
     pub async fn send_made_sticker(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         bytes: Vec<u8>,
         description: String,
         emoji: String,
@@ -345,12 +348,14 @@ impl Core {
     /// this device, uploaded and sent by the queue, again after a failure or offline.
     pub(crate) async fn queue_sticker(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         bytes: Vec<u8>,
         description: String,
         emoji: String,
         sound: Option<Vec<u8>>,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         if let Some(s) = &sound {
             crate::sticker_making::clean_sound(s)?;
         }
@@ -365,8 +370,9 @@ impl Core {
         let id = s
             .actor
             .with(move |m| {
+                crate::stories::check_target(m, target)?;
                 ensure_not_left(m, chat)?;
-                m.prepare_own_sticker(&chat, &bytes, &description, &emoji, sound.as_deref())
+                m.prepare_own_sticker(target, &bytes, &description, &emoji, sound.as_deref())
                     .map_err(CoreError::from)
             })
             .await??;
@@ -384,9 +390,11 @@ impl Core {
     /// upload's or the send's failure.
     pub async fn send_view_once(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         file: OutgoingFile,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         if !file.visual() || file.gif {
             return Err(CoreError::Invalid(
                 "only a photo or a video can be sent to view once",
@@ -406,8 +414,9 @@ impl Core {
             .actor
             .run(move |m| {
                 Box::pin(async move {
+                    crate::stories::check_target(m, target)?;
                     ensure_not_left(m, chat)?;
-                    m.send_view_once(&chat, &bytes, &meta)
+                    m.send_view_once(target, &bytes, &meta)
                         .await
                         .map_err(CoreError::from)
                 })

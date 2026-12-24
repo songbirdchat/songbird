@@ -41,6 +41,7 @@ pub mod metadata;
 pub mod mls;
 pub mod pack_art;
 pub mod packs;
+pub mod send_target;
 pub mod session;
 pub mod sticker_art;
 pub mod sticker_motion;

@@ -28,17 +28,22 @@ pub fn members(message: &MessageItem, around: &[MessageItem]) -> Vec<MessageItem
 
 /// Opens the attach menu for `chat` at the composer's attach button.
 pub fn attach_menu(
-    chat: [u8; 16],
+    chat: impl Into<songbird_session::SendTarget>,
     at: gpui_kit::Point<gpui_kit::Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    attach::menu(chat, at, window, cx);
+    attach::menu(chat.into(), at, window, cx);
 }
 
 /// Sends files dropped on or pasted into `chat`: only images go as photos.
-pub fn send_files(chat: [u8; 16], paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    attach::send_files(chat, paths, window, cx);
+pub fn send_files(
+    chat: impl Into<songbird_session::SendTarget>,
+    paths: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    attach::send_files(chat.into(), paths, window, cx);
 }
 
 /// Writes images pasted into the composer to files the send sheet reads.
@@ -49,12 +54,12 @@ pub fn write_pasted(images: &[(&'static str, &[u8])]) -> Vec<std::path::PathBuf>
 /// Opens the sticker and GIF picker for `chat` at the composer's Stickers button, on its
 /// Stickers tab.
 pub fn picker(
-    chat: [u8; 16],
+    chat: impl Into<songbird_session::SendTarget>,
     at: gpui_kit::Point<gpui_kit::Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    picker::open(chat, picker::Tab::Stickers, at, window, cx);
+    picker::open(chat.into(), picker::Tab::Stickers, at, window, cx);
 }
 
 /// The emoji picker for `chat`'s composer, on every system; on macOS it links to
@@ -253,13 +258,17 @@ pub fn open_pack_of_message(author: [u8; 16], id: [u8; 16], window: &mut Window,
 
 /// The voice recorder's bar, which takes the composer's place while it records; `None` when
 /// nothing is being recorded for `chat`.
-pub fn recorder(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    voice::bar(chat, window, cx)
+pub fn recorder(
+    chat: impl Into<songbird_session::SendTarget>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    voice::bar(chat.into(), window, cx)
 }
 
 /// Starts recording a voice message for `chat`.
-pub fn record(chat: [u8; 16], window: &mut Window, cx: &mut App) {
-    voice::start_recording(chat, window, cx);
+pub fn record(chat: impl Into<songbird_session::SendTarget>, window: &mut Window, cx: &mut App) {
+    voice::start_recording(chat.into(), window, cx);
 }
 
 /// A message's picture, video or file as a square tile `side` points wide, for grids of
@@ -335,3 +344,8 @@ pub(crate) mod video;
 pub(crate) mod video_editor;
 mod viewer;
 mod voice;
+
+/// Dismissing a story must release its microphone, leaving chat recordings alone.
+pub(crate) fn cancel_story_recording(author: [u8; 16], id: [u8; 16], cx: &mut App) {
+    voice::cancel_for(songbird_session::SendTarget::Story { author, id }, cx);
+}

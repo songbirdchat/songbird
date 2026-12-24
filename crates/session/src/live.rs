@@ -108,7 +108,7 @@ impl Core {
     /// [`CoreError::Invalid`] for another length or a point off the map; the send's.
     pub async fn start_live_location(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         lat: f64,
         lon: f64,
         accuracy_m: f64,
@@ -120,13 +120,15 @@ impl Core {
 
     async fn start_live(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         lat: f64,
         lon: f64,
         accuracy_m: f64,
         seconds: u32,
         answers: Option<schema::MessageRef>,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
+        let chat = target.chat();
         if !LIVE_DURATIONS_S.contains(&seconds) {
             return Err(CoreError::Invalid(
                 "live location is shared for 15 minutes, 1 hour or 8 hours",
@@ -146,6 +148,10 @@ impl Core {
             }),
             ..Default::default()
         };
+        self.session()?
+            .actor
+            .with(move |m| crate::stories::check_target(m, target))
+            .await??;
         for old in self.live_shares_here().await? {
             if old.chat == chat {
                 self.stop_live_location(old.id).await?;
@@ -156,7 +162,7 @@ impl Core {
             .actor
             .run(move |m| {
                 Box::pin(async move {
-                    let id = m.send_message(&chat, message, "Live location").await?;
+                    let id = m.send_message(target, message, "Live location").await?;
                     m.mark_live_here(&id)?;
                     Ok::<_, songbird_app_core::Error>(id)
                 })
@@ -175,7 +181,10 @@ impl Core {
     ///
     /// # Errors
     /// The send's.
-    pub async fn request_location(&self, chat: [u8; 16]) -> Result<[u8; 16], CoreError> {
+    pub async fn request_location(
+        &self,
+        chat: impl Into<crate::SendTarget>,
+    ) -> Result<[u8; 16], CoreError> {
         let message = schema::Message {
             location_request: Some(schema::LocationRequest {}),
             ..Default::default()

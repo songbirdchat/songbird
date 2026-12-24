@@ -569,6 +569,12 @@ async fn the_services_work_end_to_end_with_no_ui() {
     ana.core.clear_status().await.unwrap();
 
     // A private story has no chat row, recipient list, or automatic media download.
+    assert_eq!(
+        ben.core.story_contacts(1).await.unwrap(),
+        Vec::<[u8; 16]>::new()
+    );
+    assert_eq!(ana.core.story_policy().await.unwrap(), 3);
+    ana.core.set_story_policy(2).await.unwrap();
     let before = ben
         .core
         .chats()
@@ -637,7 +643,91 @@ async fn the_services_work_end_to_end_with_no_ui() {
     prefs.read_receipts = false;
     ben.core.set_settings(prefs.clone()).await.unwrap();
     ben.core.view_story(a.id, frame.id).await.unwrap();
+    assert!(frame.post.allow_likes && frame.post.allow_replies);
+    assert_eq!(
+        ben.core.take_story_alerts().await.unwrap(),
+        Vec::<[u8; 16]>::new()
+    );
+    ben.core
+        .respond_story(a.id, frame.id, Some(true), String::new())
+        .await
+        .unwrap();
+    ben.core
+        .respond_story(a.id, frame.id, None, "👏".into())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(15), async {
+        while ana.core.story_responses(own.id).await.unwrap().len() != 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        cy.core
+            .respond_story(a.id, frame.id, None, "hello".into())
+            .await
+            .is_err()
+    );
+    let target = songbird_session::SendTarget::Story {
+        author: a.id,
+        id: frame.id,
+    };
+    assert!(cy.core.send_sticker(target, None, 0).await.is_err());
+    let sticker = ben.core.send_sticker(target, None, 0).await.unwrap();
+    let poll = ben
+        .core
+        .send_poll(
+            target,
+            "Coffee?".into(),
+            vec!["Yes".into(), "No".into()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    let doc = ben
+        .core
+        .send_files(
+            target,
+            vec![OutgoingFile {
+                bytes: bytes.clone(),
+                mime: "application/octet-stream".into(),
+                name: "story.bin".into(),
+                ..OutgoingFile::default()
+            }],
+            "Here you go".into(),
+        )
+        .await
+        .unwrap()[0];
+    for id in [sticker, poll, doc] {
+        timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(message) = ana.core.message(b.id, id).await.unwrap() {
+                    let quote = message.reply_to.unwrap();
+                    assert!(quote.story);
+                    assert_eq!((quote.author, quote.id), (a.id, frame.id));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(ana.core.file(b.id, doc, 0).await.unwrap(), bytes);
+    ben.core.set_story_delivery(a.id, 2).await.unwrap();
+    assert!(ben.core.send_sticker(target, None, 0).await.is_err());
+    assert!(ben.core.stories().await.unwrap().is_empty());
+    assert!(
+        ben.core
+            .respond_story(a.id, frame.id, None, "hidden".into())
+            .await
+            .is_err()
+    );
+    ben.core.set_story_delivery(a.id, 0).await.unwrap();
     let local = ben.core.stories().await.unwrap();
+    assert!(local.iter().any(|f| f.id == frame.id && f.liked));
     assert!(local.iter().any(|f| f.id == frame.id && f.seen));
     assert_eq!(
         ana.core.story_viewers(own.id).await.unwrap(),

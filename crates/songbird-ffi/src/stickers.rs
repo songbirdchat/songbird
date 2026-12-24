@@ -985,7 +985,7 @@ impl SongbirdCore {
         reply_author: Option<Vec<u8>>,
         reply_id: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let reply = match (reply_author, reply_id) {
             (Some(a), Some(i)) => Some((id16(&a, "the author")?, id16(&i, "the message")?)),
             _ => None,
@@ -1014,7 +1014,7 @@ impl SongbirdCore {
         bytes: Vec<u8>,
         description: String,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(
             move |core| async move { core.send_own_sticker(chat, bytes, description).await },
         )
@@ -1030,7 +1030,7 @@ impl SongbirdCore {
         pack: Option<Vec<u8>>,
         object: u32,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let pack = pack.map(|p| id16(&p, "the pack")).transpose()?;
         self.on_core(|core| async move { core.send_sticker(chat, pack, object).await })
             .await
@@ -1187,7 +1187,7 @@ impl SongbirdCore {
         chat: Vec<u8>,
         sticker: StickerRef,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let key = core::StickerKey::try_from(sticker)?;
         self.on_core(|core| async move { core.send_saved_sticker(chat, key).await })
             .await
@@ -1279,7 +1279,7 @@ impl SongbirdCore {
         emoji: String,
         sound: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(move |core| async move {
             core.send_made_sticker(chat, webp, description, emoji, sound)
                 .await
@@ -1621,7 +1621,7 @@ impl SongbirdCore {
         draft: Vec<u8>,
         sticker: Vec<u8>,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let draft = id16(&draft, "the pack")?;
         let sticker = id16(&sticker, "the sticker")?;
         self.on_core(|core| async move { core.send_draft_sticker(chat, draft, sticker).await })

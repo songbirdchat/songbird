@@ -562,11 +562,12 @@ impl<N: Net> Messenger<N> {
     /// nothing installed).
     pub async fn send_sticker(
         &mut self,
-        chat: &[u8; 16],
+        target: impl Into<crate::send_target::SendTarget>,
         pack: Option<&[u8; 16]>,
         object: u32,
         emoji: &str,
     ) -> Result<[u8; 16]> {
+        let target = target.into();
         let Some(id) = pack else {
             let sticker = StickerRef {
                 pack_id: BUILTIN_PACK_ID.to_vec(),
@@ -577,7 +578,10 @@ impl<N: Net> Messenger<N> {
                 description: String::new(),
                 sound: None,
             };
-            return self.send_sticker_ref(chat, sticker, emoji).await;
+            return self.send_sticker_ref(target, sticker, emoji).await;
+        };
+        let crate::send_target::SendTarget::Chat(chat) = target else {
+            return Err(Error::Malformed);
         };
         let p = self
             .packs()?
@@ -596,7 +600,7 @@ impl<N: Net> Messenger<N> {
             bytes: &bytes,
             sound: sound.as_ref().map(|s| s.as_slice()),
         };
-        self.send_sticker_alone(chat, emoji, art).await
+        self.send_sticker_alone(&chat, emoji, art).await
     }
 
     /// Sends a sticker on its own: its artwork attached, its emoji and description, and no
@@ -661,7 +665,7 @@ impl<N: Net> Messenger<N> {
 
     async fn send_sticker_ref(
         &mut self,
-        chat: &[u8; 16],
+        chat: impl Into<crate::send_target::SendTarget>,
         sticker: StickerRef,
         emoji: &str,
     ) -> Result<[u8; 16]> {

@@ -9,6 +9,17 @@ use std::collections::HashSet;
 
 const FRIENDS: &str = "app.story_friends";
 
+const INTERACTIONS: &str = "app.story_interactions";
+
+// Only a fresh installation defaults to the chosen audience. Refuse an unreadable policy.
+fn policy(m: &Messenger) -> Result<u8, CoreError> {
+    match m.store.secret(INTERACTIONS)?.as_deref().map(Vec::as_slice) {
+        None => Ok(3),
+        Some([value @ 0..=3]) => Ok(*value),
+        _ => Err(CoreError::Invalid("check story privacy")),
+    }
+}
+
 fn available(m: &Messenger, person: &[u8; 16], hidden: &[String]) -> Result<bool, CoreError> {
     Ok(*person != m.local().account
         && !hidden.contains(&wire::hex(person))
@@ -16,6 +27,22 @@ fn available(m: &Messenger, person: &[u8; 16], hidden: &[String]) -> Result<bool
         && m.store.is_accepted(person)?
         && !m.store.is_blocked(person)?
         && m.store.profile_key(person)?.is_some())
+}
+
+pub(crate) fn check_target(m: &Messenger, target: crate::SendTarget) -> Result<(), CoreError> {
+    if let crate::SendTarget::Story { author, id } = target
+        && (!available(m, &author, &locked(m)?)?
+            || !m
+                .store
+                .stories(wire::now_ms())?
+                .iter()
+                .any(|f| f.id == id && f.author == author && f.post.allow_replies))
+    {
+        return Err(CoreError::Invalid(
+            "This story is no longer available for replies.",
+        ));
+    }
+    Ok(())
 }
 
 fn audience(m: &Messenger, peers: &[[u8; 16]]) -> Result<(), CoreError> {
@@ -113,6 +140,126 @@ impl Core {
             })
             .await?
     }
+    /// Response policy for new posts on this device. Off, likes, close friends or audience.
+    /// # Errors
+    /// Device storage failure.
+    pub async fn story_policy(&self) -> Result<u8, CoreError> {
+        self.session()?.actor.with(|m| policy(m)).await?
+    }
+
+    /// Set which members of the selected audience may interact on future posts.
+    /// # Errors
+    /// Invalid mode or device storage failure.
+    pub async fn set_story_policy(&self, mode: u8) -> Result<(), CoreError> {
+        if mode > 3 {
+            return Err(CoreError::Invalid("check story privacy"));
+        }
+        self.session()?
+            .actor
+            .with(move |m| m.store.put_secret(INTERACTIONS, &[mode]))
+            .await??;
+        Ok(())
+    }
+
+    /// Set a contact to normal (0), alerts (1) or hidden (2).
+    /// # Errors
+    /// Invalid contact, mode or storage failure.
+    pub async fn set_story_delivery(&self, author: [u8; 16], mode: u8) -> Result<(), CoreError> {
+        self.session()?
+            .actor
+            .with(move |m| {
+                if !available(m, &author, &locked(m)?)? {
+                    return Err(CoreError::Invalid("contact unavailable"));
+                }
+                m.store.set_story_delivery(&author, mode)?;
+                Ok(())
+            })
+            .await?
+    }
+
+    /// Available contacts with an override. Pass 1 for alerts, 2 for hidden.
+    /// # Errors
+    /// Device storage failure.
+    pub async fn story_contacts(&self, mode: u8) -> Result<Vec<[u8; 16]>, CoreError> {
+        self.session()?
+            .actor
+            .with(move |m| {
+                let hidden = locked(m)?;
+                let mut list = m.store.story_delivery(mode)?;
+                list.retain(|p| available(m, p, &hidden).unwrap_or(false));
+                Ok(list)
+            })
+            .await?
+    }
+
+    /// Drain pending local alerts when the app is visible and unlocked.
+    /// # Errors
+    /// Device storage failure.
+    pub async fn take_story_alerts(&self) -> Result<Vec<[u8; 16]>, CoreError> {
+        self.session()?
+            .actor
+            .with(|m| {
+                let hidden = locked(m)?;
+                let mut list = m.store.take_story_alerts(wire::now_ms())?;
+                list.retain(|p| available(m, p, &hidden).unwrap_or(false));
+                Ok(list)
+            })
+            .await?
+    }
+
+    /// A like (true/false) or a short private response for this frame.
+    /// # Errors
+    /// Unavailable contact, closed response, delivery or storage failure.
+    pub async fn respond_story(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+        like: Option<bool>,
+        text: String,
+    ) -> Result<(), CoreError> {
+        if text.len() > 1024
+            || if like.is_some() {
+                !text.is_empty()
+            } else {
+                text.trim().is_empty()
+            }
+        {
+            return Err(CoreError::Invalid("check your reply (1024 bytes maximum)"));
+        }
+        self.session()?
+            .actor
+            .run(move |m| {
+                Box::pin(async move {
+                    if !available(m, &author, &locked(m)?)? {
+                        return Err(CoreError::Invalid("contact unavailable"));
+                    }
+                    m.respond_story(&author, &id, like, text).await?;
+                    Ok(())
+                })
+            })
+            .await?
+    }
+
+    /// Explicit responses on a live post. These do not imply a read receipt.
+    /// # Errors
+    /// Device storage failure.
+    pub async fn story_responses(
+        &self,
+        id: [u8; 16],
+    ) -> Result<Vec<([u8; 16], String)>, CoreError> {
+        self.session()?
+            .actor
+            .with(move |m| {
+                let hidden = locked(m)?;
+                let mut list = m.store.story_responses(&id, wire::now_ms())?;
+                let mut allowed: HashSet<_> = list.iter().map(|(p, _)| *p).collect();
+                allowed.retain(|p| available(m, p, &hidden).unwrap_or(false));
+                list.retain(|(p, _)| allowed.contains(p));
+                Ok(list)
+            })
+            .await?
+    }
+
     /// Latest frames, excluding blocked and locked people.
     /// # Errors
     /// Device storage or session error.
@@ -270,12 +417,21 @@ impl Core {
     ) -> Result<u32, CoreError> {
         let s = self.session()?;
         let check = peers.clone();
-        s.actor.with(move |m| audience(m, &check)).await??;
+        let (mode, friends) = s
+            .actor
+            .with(move |m| {
+                audience(m, &check)?;
+                let friends: Vec<[u8; 16]> = kv::get_or_default(&m.store, FRIENDS);
+                Ok::<_, CoreError>((policy(m)?, friends))
+            })
+            .await??;
         let mut post = Story {
             text: text.trim().to_owned(),
             palette,
             font,
             media: None,
+            allow_likes: mode != 0,
+            allow_replies: mode >= 2,
         };
         let invalid = CoreError::Invalid("check your story text, style and file (16 MB maximum)");
         if bytes.is_empty() != mime.is_empty() || bytes.len() > 16_777_216 {
@@ -299,6 +455,17 @@ impl Core {
                 p.object_id = object.to_vec();
             }
         }
+        Self::publish_story(&s, peers, post, bytes, mode, friends).await
+    }
+
+    async fn publish_story(
+        s: &crate::core::Session,
+        peers: Vec<[u8; 16]>,
+        post: Story,
+        bytes: Vec<u8>,
+        mode: u8,
+        friends: Vec<[u8; 16]>,
+    ) -> Result<u32, CoreError> {
         let mut count = 0;
         let id = wire::random();
         let sent = wire::now_ms();
@@ -314,6 +481,7 @@ impl Core {
             for to in std::mem::take(&mut pending) {
                 let media = local.take();
                 let item = post.clone();
+                let can_reply = mode == 3 || (mode == 2 && friends.contains(&to));
                 let delivered = s
                     .actor
                     .run(move |m| {
@@ -328,7 +496,9 @@ impl Core {
                             {
                                 return Ok::<_, CoreError>((false, media, false));
                             }
-                            if let Err(e) = m.send_story(&to, id, sent, item.clone()).await {
+                            let mut personal = item.clone();
+                            personal.allow_replies = can_reply;
+                            if let Err(e) = m.send_story(&to, id, sent, personal).await {
                                 return Ok((
                                     false,
                                     media,
@@ -340,6 +510,7 @@ impl Core {
                                 &to,
                                 media.as_deref().map(|bytes| (&item, bytes)),
                                 sent,
+                                can_reply,
                             )?;
                             Ok((true, None, false))
                         })

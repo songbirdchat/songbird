@@ -207,7 +207,7 @@ struct LocationPicker: View {
 
     @ViewBuilder private var rows: some View {
         VStack(spacing: 0) {
-            if let share = LiveLocationService.shared.share(in: chatId) {
+            if let share = LiveLocationService.shared.share(in: chatId.composerRecipient) {
                 SBRow("Stop sharing live location", icon: .placeNavigation, subtitle: "Until \(Times.clock(share.endsMs))", danger: true) {
                     Task { await LiveLocationService.shared.stop(share.id) }
                 }
@@ -254,8 +254,8 @@ struct LocationPicker: View {
     }
 
     private var requestSubtitle: String {
-        let group = model.chats.first { $0.id == chatId }.map { $0.kind != .direct } ?? false
-        return group ? "Ask everyone here to share where they are" : "Ask \(model.name(of: chatId)) to share where they are"
+        let group = model.chats.first { $0.id == chatId.composerRecipient }.map { $0.kind != .direct } ?? false
+        return group ? "Ask everyone here to share where they are" : "Ask \(model.name(of: chatId.composerRecipient)) to share where they are"
     }
 
     private var currentSubtitle: String {

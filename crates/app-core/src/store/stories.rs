@@ -3,7 +3,7 @@ use super::{Store, arr16, db, ms, sql_ms};
 use crate::Result;
 use prost::Message as _;
 use rusqlite::params;
-use songbird_content::schema::Story;
+use songbird_content::schema::{Story, StoryResponse};
 
 /// One authenticated frame in the local feed.
 pub struct Frame {
@@ -15,6 +15,8 @@ pub struct Frame {
     pub expires_ms: u64,
     /// Displayed on this device. Independent of sharing read receipts.
     pub seen: bool,
+    /// A like sent from this device.
+    pub liked: bool,
     /// The validated frame.
     pub post: Story,
 }
@@ -98,6 +100,16 @@ impl Store {
                 if peer != *me {
                     db(tx.execute("INSERT OR IGNORE INTO story_audience(id,peer)
                       SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE account=?2 AND blocked=1) AND (SELECT COUNT(*) FROM story_audience WHERE id=?1)<64",params![id,peer]))?;
+                    db(tx.execute(
+                        "INSERT OR IGNORE INTO story_grants(id,peer,likes,replies)
+                        SELECT id,peer,?3,?4 FROM story_audience WHERE id=?1 AND peer=?2",
+                        params![
+                            id,
+                            peer,
+                            post.allow_likes,
+                            post.allow_replies && update.repliers.iter().any(|p| p == &peer)
+                        ],
+                    ))?;
                 }
             }
             db(tx.execute("DELETE FROM my_stories WHERE rowid IN (SELECT rowid FROM my_stories ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 24)",[]))?;
@@ -170,6 +182,7 @@ impl Store {
         peer: &[u8; 16],
         first: Option<(&Story, &[u8])>,
         sent: u64,
+        can_reply: bool,
     ) -> Result<()> {
         let tx = db(self.db.transaction())?;
         if let Some((post, media)) = first {
@@ -191,6 +204,16 @@ impl Store {
         if added == 0 {
             return Err(crate::Error::Malformed);
         }
+        let bytes: Vec<u8> = db(tx.query_row(
+            "SELECT post FROM my_stories WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        ))?;
+        let post = Story::decode(bytes.as_slice()).map_err(|_| crate::Error::Storage)?;
+        db(tx.execute(
+            "INSERT INTO story_grants(id,peer,likes,replies) VALUES(?1,?2,?3,?4)",
+            params![id, peer, post.allow_likes, post.allow_replies && can_reply],
+        ))?;
         db(tx.commit())
     }
 
@@ -215,6 +238,7 @@ impl Store {
                 id: arr16(&id)?,
                 expires_ms: ms(expires),
                 seen: false,
+                liked: false,
                 post: Story::decode(bytes.as_slice()).map_err(|_| crate::Error::Storage)?,
             })
         })
@@ -267,6 +291,145 @@ impl Store {
             return Err(crate::Error::Malformed);
         }
         Self::remember_story_removal(&tx, me, id, now)?;
+        db(tx.commit())?;
+        Ok(peers)
+    }
+
+    pub(crate) fn story_repliers(&self, id: &[u8; 16]) -> Result<Vec<Vec<u8>>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT peer FROM story_grants WHERE id=?1 AND replies=1"))?;
+        let rows = db(st.query_map([id], |r| r.get(0)))?;
+        rows.map(db).collect()
+    }
+
+    pub(crate) fn allows_story_message(
+        &self,
+        peer: &[u8; 16],
+        id: &[u8],
+        now: u64,
+    ) -> Result<bool> {
+        if !self.stories_enabled()? || !self.is_accepted(peer)? || self.is_blocked(peer)? {
+            return Ok(false);
+        }
+        db(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM story_grants g JOIN my_stories m USING(id)
+            WHERE g.peer=?1 AND g.id=?2 AND g.replies=1 AND m.expires>?3)",
+            params![peer, id, sql_ms(now)],
+            |r| r.get(0),
+        ))
+    }
+
+    pub(crate) fn receive_story_response(
+        &self,
+        peer: &[u8; 16],
+        response: &StoryResponse,
+        mid: &[u8; 16],
+        sent: u64,
+        now: u64,
+    ) -> Result<bool> {
+        if !self.stories_enabled()?
+            || self.is_blocked(peer)?
+            || !self.is_accepted(peer)?
+            || sent > now.saturating_add(60_000)
+        {
+            return Ok(false);
+        }
+        let id = arr16(&response.id)?;
+        // The sender never chooses their permission or the expiry.
+        let changed = if let Some(like) = response.like {
+            db(self.db.execute("UPDATE story_grants SET liked=?3,changed=?4 WHERE id=?1 AND peer=?2
+                AND likes=1 AND changed<?4 AND EXISTS(SELECT 1 FROM my_stories WHERE id=?1 AND expires>?5)",
+                params![id,peer,like,sql_ms(sent),sql_ms(now)]))?
+        } else {
+            db(self.db.execute(
+                "INSERT OR IGNORE INTO story_replies(id,peer,mid,body)
+                SELECT g.id,g.peer,?3,?4 FROM story_grants g JOIN my_stories m ON g.id=m.id
+                WHERE g.id=?1 AND g.peer=?2 AND g.replies=1 AND m.expires>?5",
+                params![id, peer, mid, response.text, sql_ms(now)],
+            ))?
+        };
+        Ok(changed != 0)
+    }
+
+    /// Explicit responses only. An empty string denotes a like.
+    /// # Errors
+    /// Device storage failure.
+    pub fn story_responses(&self, id: &[u8; 16], now: u64) -> Result<Vec<([u8; 16], String)>> {
+        let mut st = db(self.db.prepare(
+            "SELECT peer,body FROM (
+            SELECT id,peer,'' AS body,0 AS position FROM story_grants WHERE id=?1 AND liked=1
+            UNION ALL SELECT id,peer,body,rowid FROM story_replies WHERE id=?1
+        ) JOIN my_stories USING(id) WHERE expires>?2 ORDER BY position DESC",
+        ))?;
+        let rows = db(st.query_map(params![id, sql_ms(now)], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?))
+        }))?;
+        rows.map(|row| {
+            let (peer, text) = db(row)?;
+            Ok((arr16(&peer)?, text))
+        })
+        .collect()
+    }
+
+    pub(crate) fn set_story_like(
+        &self,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        like: bool,
+    ) -> Result<()> {
+        db(self.db.execute(
+            "UPDATE story_local SET liked=?3 WHERE author=?1 AND id=?2",
+            params![author, id, like],
+        ))?;
+        Ok(())
+    }
+
+    /// Normal (0), opt-in alerts (1) or hidden (2).
+    /// # Errors
+    /// Storage or invalid mode.
+    pub fn set_story_delivery(&mut self, author: &[u8; 16], mode: u8) -> Result<()> {
+        if mode > 2 {
+            return Err(crate::Error::Malformed);
+        }
+        let tx = db(self.db.transaction())?;
+        db(tx.execute(
+            "INSERT OR REPLACE INTO story_delivery VALUES(?1,?2)",
+            params![author, mode],
+        ))?;
+        if mode != 1 {
+            db(tx.execute("UPDATE story_local SET alert=0 WHERE author=?1", [author]))?;
+        }
+        db(tx.commit())
+    }
+
+    /// Local overrides only.
+    /// # Errors
+    /// Device storage failure.
+    pub fn story_delivery(&self, mode: u8) -> Result<Vec<[u8; 16]>> {
+        let mut st = db(self
+            .db
+            .prepare("SELECT author FROM story_delivery WHERE mode=?1"))?;
+        let rows = db(st.query_map([mode], |r| r.get::<_, Vec<u8>>(0)))?;
+        rows.map(|row| arr16(&db(row)?)).collect()
+    }
+
+    /// Coalesce live unseen posts once per author and consume their local alerts.
+    /// # Errors
+    /// Device storage failure.
+    pub fn take_story_alerts(&mut self, now: u64) -> Result<Vec<[u8; 16]>> {
+        let tx = db(self.db.transaction())?;
+        let peers = {
+            let mut st = db(tx.prepare(
+                "SELECT DISTINCT author FROM story_local JOIN stories USING(author,id)
+                 JOIN story_delivery USING(author)
+                 WHERE mode=1 AND alert=1 AND opened=0 AND seen=0 AND expires>?1",
+            ))?;
+            let rows = db(st.query_map([sql_ms(now)], |r| r.get::<_, Vec<u8>>(0)))?;
+            rows.map(|row| arr16(&db(row)?))
+                .collect::<Result<Vec<_>>>()?
+        };
+        db(tx.execute("UPDATE story_local SET alert=0 WHERE alert=1", []))?;
         db(tx.commit())?;
         Ok(peers)
     }
@@ -356,7 +519,14 @@ impl Store {
         if !self.stories_enabled()? {
             return Ok(vec![]);
         }
-        let mut st=db(self.db.prepare("SELECT s.author,s.id,s.expires,s.post,(s.opened OR s.seen) FROM stories s JOIN accounts a ON s.author=a.account WHERE s.expires>?1 AND a.accepted=1 AND a.blocked=0 ORDER BY s.expires,s.rowid"))?;
+        let mut st = db(self.db.prepare(
+            "SELECT s.author,s.id,s.expires,s.post,(s.opened OR s.seen),COALESCE(l.liked,0)
+             FROM stories s LEFT JOIN story_local l ON l.author=s.author AND l.id=s.id
+             JOIN accounts a ON s.author=a.account
+             WHERE s.expires>?1 AND a.accepted=1 AND a.blocked=0
+             AND NOT EXISTS (SELECT 1 FROM story_delivery WHERE author=s.author AND mode=2)
+             ORDER BY s.expires,s.rowid",
+        ))?;
         let rows = db(st.query_map([sql_ms(now)], |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
@@ -364,16 +534,18 @@ impl Store {
                 r.get::<_, i64>(2)?,
                 r.get::<_, Vec<u8>>(3)?,
                 r.get::<_, bool>(4)?,
+                r.get::<_, bool>(5)?,
             ))
         }))?;
         rows.map(|row| {
-            let (author, id, at, bytes, seen) = db(row)?;
+            let (author, id, at, bytes, seen, liked) = db(row)?;
             let post = Story::decode(bytes.as_slice()).map_err(|_| crate::Error::Storage)?;
             Ok(Frame {
                 author: arr16(&author)?,
                 id: arr16(&id)?,
                 expires_ms: ms(at),
                 seen,
+                liked,
                 post,
             })
         })
@@ -391,6 +563,149 @@ impl std::fmt::Debug for Frame {
 mod tests {
     use super::*;
     #[test]
+    fn responses_require_live_authorized_posts_and_do_not_create_views() -> Result<()> {
+        let mut s = Store::memory(&[9; 32])?;
+        let (one, two, other, id) = ([1; 16], [2; 16], [3; 16], [4; 16]);
+        for peer in [one, two, other] {
+            s.set_accepted(&peer)?;
+        }
+        let post = Story {
+            text: "sky".into(),
+            allow_likes: true,
+            allow_replies: true,
+            ..Story::default()
+        };
+        s.record_story_send(&id, &one, Some((&post, &[])), 100, true)?;
+        s.record_story_send(&id, &two, None, 100, false)?;
+        let reply = StoryResponse {
+            id: id.to_vec(),
+            text: "hi".into(),
+            like: None,
+        };
+        let like = StoryResponse {
+            id: id.to_vec(),
+            text: String::new(),
+            like: Some(true),
+        };
+        assert!(s.allows_story_message(&one, &id, 110)?);
+        assert!(!s.allows_story_message(&two, &id, 110)?);
+        assert!(!s.allows_story_message(&other, &id, 110)?);
+        assert!(!s.allows_story_message(&one, &id, 86_400_100)?);
+        let receive = |peer, r, now| s.receive_story_response(&peer, r, &[5; 16], 105, now);
+        assert!(!receive(other, &like, 110)?);
+        assert!(!receive(two, &reply, 110)?);
+        assert!(!receive(one, &reply, 86_400_100)?);
+        assert!(receive(one, &reply, 110)?);
+        assert!(!receive(one, &reply, 110)?);
+        assert!(receive(two, &like, 110)?);
+        assert_eq!(s.story_responses(&id, 111)?.len(), 2);
+        assert_eq!(s.story_viewers(&id, 111)?, Vec::<[u8; 16]>::new());
+        assert_eq!(
+            s.story_responses(&id, 86_400_100)?,
+            Vec::<([u8; 16], String)>::new()
+        );
+        s.set_blocked(&one, true)?;
+        assert_eq!(s.story_responses(&id, 111)?.len(), 1);
+        s.remove_my_story(&[9; 16], &id, 112)?;
+        assert_eq!(
+            s.story_responses(&id, 113)?,
+            Vec::<([u8; 16], String)>::new()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn response_history_keeps_latest_replies_per_sender() -> Result<()> {
+        let mut s = Store::memory(&[9; 32])?;
+        let (peer, id) = ([1; 16], [4; 16]);
+        s.set_accepted(&peer)?;
+        let post = Story {
+            text: "sky".into(),
+            allow_replies: true,
+            ..Story::default()
+        };
+        s.record_story_send(&id, &peer, Some((&post, &[])), 100, true)?;
+        for i in 1..=33 {
+            let r = StoryResponse {
+                id: id.to_vec(),
+                like: None,
+                text: i.to_string(),
+            };
+            assert!(s.receive_story_response(&peer, &r, &[i; 16], 110, 110)?);
+        }
+        let responses = s.story_responses(&id, 112)?;
+        assert_eq!(responses.len(), 32);
+        assert_eq!(responses.first().map(|(_, text)| text.as_str()), Some("33"));
+        assert_eq!(responses.last().map(|(_, text)| text.as_str()), Some("2"));
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_interactions_and_unlikes_are_enforced_by_author() -> Result<()> {
+        let mut s = Store::memory(&[9; 32])?;
+        let (peer, id) = ([1; 16], [4; 16]);
+        s.set_accepted(&peer)?;
+        let mut post = Story {
+            text: "sky".into(),
+            ..Story::default()
+        };
+        let mut reaction = StoryResponse {
+            id: id.to_vec(),
+            like: Some(true),
+            text: String::new(),
+        };
+        s.record_story_send(&id, &peer, Some((&post, &[])), 100, true)?;
+        assert!(!s.receive_story_response(&peer, &reaction, &[2; 16], 110, 110)?);
+        reaction.like = None;
+        reaction.text = "hi".into();
+        assert!(!s.receive_story_response(&peer, &reaction, &[3; 16], 111, 111)?);
+        assert_eq!(
+            s.story_responses(&id, 112)?,
+            Vec::<([u8; 16], String)>::new()
+        );
+        post.allow_likes = true;
+        let next = [5; 16];
+        s.record_story_send(&next, &peer, Some((&post, &[])), 112, false)?;
+        reaction.id = next.to_vec();
+        reaction.text.clear();
+        reaction.like = Some(true);
+        assert!(s.receive_story_response(&peer, &reaction, &[4; 16], 113, 113)?);
+        reaction.like = Some(false);
+        assert!(s.receive_story_response(&peer, &reaction, &[5; 16], 114, 114)?);
+        reaction.like = Some(true);
+        assert!(!s.receive_story_response(&peer, &reaction, &[4; 16], 113, 115)?);
+        assert_eq!(
+            s.story_responses(&next, 116)?,
+            Vec::<([u8; 16], String)>::new()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn story_alerts_are_opt_in_consumed_once_and_cancelled_when_hidden() -> Result<()> {
+        let mut s = Store::memory(&[9; 32])?;
+        let peer = [1; 16];
+        s.set_accepted(&peer)?;
+        let post = Story {
+            text: "sky".into(),
+            ..Story::default()
+        };
+        s.receive_story(&peer, &[2; 16], 1, 1, &post)?;
+        s.set_story_delivery(&peer, 1)?;
+        assert_eq!(s.take_story_alerts(2)?, Vec::<[u8; 16]>::new());
+        s.receive_story(&peer, &[3; 16], 3, 3, &post)?;
+        assert_eq!(s.take_story_alerts(4)?, vec![peer]);
+        assert_eq!(s.take_story_alerts(4)?, Vec::<[u8; 16]>::new());
+        s.receive_story(&peer, &[4; 16], 5, 5, &post)?;
+        s.set_story_delivery(&peer, 2)?;
+        assert!(s.stories(6)?.is_empty());
+        assert_eq!(s.take_story_alerts(6)?, Vec::<[u8; 16]>::new());
+        s.set_story_delivery(&peer, 0)?;
+        assert_eq!(s.stories(7)?.len(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn synced_posts_respect_expiry_opt_out_and_out_of_order_removals() -> Result<()> {
         let dir = tempfile::tempdir().map_err(|_| crate::Error::Storage)?;
         let mut s = Store::open(&dir.path().join("stories"), &[6; 32])?;
@@ -406,6 +721,7 @@ mod tests {
             }),
             audience: vec![peer.to_vec()],
             deleted: false,
+            repliers: vec![],
         };
         assert!(!s.receive_own_story(&me, &u, 86_400_100)?);
         assert!(s.my_stories(me, 101)?.is_empty());
@@ -490,7 +806,7 @@ mod tests {
             text: "sky".into(),
             ..Story::default()
         };
-        s.record_story_send(&id, &peer, Some((&post, b"bytes".as_slice())), 100)?;
+        s.record_story_send(&id, &peer, Some((&post, b"bytes".as_slice())), 100, false)?;
         assert_eq!(s.my_stories(me, 101)?.len(), 1);
         assert_eq!(s.my_story_media(&id, 101)?, b"bytes");
         s.receive_story_view(&other, &id, 101)?;
@@ -508,7 +824,7 @@ mod tests {
         assert_eq!(s.remove_my_story(&[9; 16], &id, 105)?, vec![peer]);
         assert!(s.my_story_media(&id, 106).is_err());
         assert_eq!(s.story_viewers(&id, 106)?, Vec::<[u8; 16]>::new());
-        s.record_story_send(&id, &peer, Some((&post, &[])), 200)?;
+        s.record_story_send(&id, &peer, Some((&post, &[])), 200, false)?;
         assert!(s.my_stories(me, 86_400_200)?.is_empty());
         s.set_stories_enabled(false, 201)?;
         s.set_stories_enabled(true, 202)?;

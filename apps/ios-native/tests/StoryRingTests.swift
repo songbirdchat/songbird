@@ -7,7 +7,7 @@ import XCTest
 final class StoryRingTests: LocalCase {
     private func frames(_ seen: [Bool], author: UInt8 = 1) -> [StoryFrame] {
         seen.enumerated().map { index, viewed in
-            StoryFrame(seen: viewed, author: Data(repeating: author, count: 16),
+            StoryFrame(seen: viewed, liked: false, allowLikes: true, allowReplies: true, author: Data(repeating: author, count: 16),
                        id: Data(repeating: UInt8(index), count: 16), expiresMs: 200,
                        text: "Post", palette: 0, font: 0, mime: "")
         }
@@ -37,6 +37,66 @@ final class StoryRingTests: LocalCase {
         XCTAssertEqual(StoryProgress(frames([false]), mine: false).description, "1 post, 1 unseen")
     }
 
+    func testReplyLayoutAndShortBubbles() async throws {
+        let theme = SBTheme.make(dark: true, highContrast: false)
+        let author = Data(repeating: 1, count: 16)
+        let id = Data(repeating: 2, count: 16)
+        let chat = StoryReplyPanel(author: author, story: id, inChat: true, title: "Mira", draft: .constant(""), sending: false,
+                                   cancel: {}, send: { _ in })
+            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .environment(\.sb, theme)
+        try await snapshot("chat-replies", chat)
+        let sample = StoryReplyPanel(author: author, story: id, title: "Mira", draft: .constant("Great shot!"), sending: false,
+                                     cancel: {}, send: { _ in })
+            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .environment(\.sb, theme)
+        try await snapshot("private-replies", sample)
+        let examples = VStack(spacing: 8) {
+            ForEach(0..<4) { index in
+                let entry = MessageEntry(
+                    chat: Data(repeating: 1, count: 16), author: Data(repeating: 2, count: 16),
+                    id: Data(repeating: UInt8(index), count: 16), mine: index < 2, sentMs: 1, storedMs: 1, status: .read,
+                    body: .text(text: index.isMultiple(of: 2) ? "i" : "Longer text", linkUrl: nil,
+                                linkTitle: "", linkDescription: "", pictures: [], packLink: nil),
+                    replyAuthor: nil, replyId: nil, replyText: "", reactions: [], reacted: [], starred: false,
+                    pinned: false, forwarded: false, downloaded: true, removed: false, edited: false,
+                    album: nil, albumIndex: 0, albumCount: 0, files: 0)
+                MessageBubble(item: MessageItem(m: entry), group: false, ink: .of(theme: 0, sb: theme),
+                              latestMine: false, onReply: { _ in }, onJump: { _ in })
+            }
+        }.environment(\.sb, theme).frame(maxHeight: .infinity).background(theme.bg.ignoresSafeArea())
+        try await snapshot("short-bubbles", examples)
+    }
+
+    func testOwnerBadge() throws {
+        let theme = SBTheme.make(dark: true, highContrast: false)
+        let sample = HStack(spacing: 10) {
+            StoryOwnerBadge(name: "Ana", id: Data(repeating: 1, count: 16), photo: nil,
+                            posts: frames([false, false]), create: {}, watch: {})
+            sampleAvatar("Mira", 2, [false])
+            sampleAvatar("Jae", 3, [true, false, false])
+            sampleAvatar("Alex", 4, [true, true])
+        }.buttonStyle(.plain).foregroundStyle(theme.fg).padding(18).background(theme.bg).environment(\.sb, theme)
+        let renderer = ImageRenderer(content: sample)
+        renderer.scale = 3
+        let image = try XCTUnwrap(renderer.uiImage)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "story-row"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testStoryClock() {
+        var clock = StoryClock()
+        clock.setRunning(true, at: 1)
+        XCTAssertEqual(clock.seconds(at: 1.016), 0.016, accuracy: 0.0001)
+        clock.setRunning(false, at: 3)
+        XCTAssertEqual(clock.seconds(at: 24), 2)
+        clock.setRunning(true, at: 24)
+        clock.setRunning(true, at: 26)
+        XCTAssertEqual(clock.seconds(at: 30), 8)
+    }
+
     func testRingSpacing() {
         for count in 2...24 {
             let arcs = StoryRing.arcs(count: count, radius: 32)
@@ -57,9 +117,9 @@ final class StoryRingTests: LocalCase {
         _ = try await ready()
         let jpeg = try XCTUnwrap(image().jpegData(compressionQuality: 0.8))
         var openings = 0
-        try await snapshot("invalid-image", StoryDisplay(mime: "image/jpeg", bytes: Data()) { openings += 1 })
+        try await snapshot("invalid-image", StoryDisplay(mime: "image/jpeg", bytes: Data(), opened: { openings += 1 }))
         XCTAssertEqual(openings, 0)
-        try await snapshot("displayed-image", StoryDisplay(mime: "image/jpeg", bytes: jpeg) { openings += 1 })
+        try await snapshot("displayed-image", StoryDisplay(mime: "image/jpeg", bytes: jpeg, opened: { openings += 1 }))
         XCTAssertEqual(openings, 1)
     }
 

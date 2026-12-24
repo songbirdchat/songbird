@@ -100,8 +100,8 @@ pub struct CoreConfig {
     /// Calls can be joined in this process (the app); `false` without a screen (the
     /// notification extension), where calls ring but aren't joined.
     pub media: bool,
-    /// A development machine's CA (PEM or DER), pinned to this endpoint's private addresses
-    ///. Only a core built with `dev-tls` takes one; [`SongbirdCore::dev_config`]
+    /// A development machine's CA (PEM or DER), pinned to this endpoint's private addresses.
+    /// Only a core built with `dev-tls` takes one; [`SongbirdCore::dev_config`]
     /// gives it. `None` in every other build.
     pub dev_ca: Option<Vec<u8>>,
 }
@@ -1006,6 +1006,19 @@ async fn push<U: Clone + Send + 'static>(sink: &EventSubscription<U>, item: U) -
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     true
+}
+
+// Composer destinations are ordinary chat IDs or a tagged pair of author and
+// story IDs. Only the send APIs accept this form. Never persist it as a chat ID.
+fn send_target(bytes: &[u8]) -> Result<songbird_session::SendTarget, CoreFailure> {
+    if let Some(pair) = bytes.strip_prefix(b"story:").filter(|p| p.len() == 32) {
+        let (author, id) = pair.split_at(16);
+        return Ok(songbird_session::SendTarget::Story {
+            author: id16(author, "the author")?,
+            id: id16(id, "the story")?,
+        });
+    }
+    id16(bytes, "the chat").map(songbird_session::SendTarget::Chat)
 }
 
 fn id16(bytes: &[u8], what: &str) -> Result<[u8; 16], CoreFailure> {

@@ -1,4 +1,5 @@
 //! The desktop private story sheet. Only fetch media for the frame being opened.
+mod interactions;
 mod photo;
 mod refresh;
 mod studio;
@@ -29,12 +30,23 @@ struct Item {
     font: usize,
     end: u64,
     mime: String,
+    likes: bool,
+    replies: bool,
+    liked: bool,
 }
 struct Stories {
     model: Entity<AppModel>,
     focus: gpui_kit::FocusHandle,
     words: Entity<TextareaState>,
     search: Entity<InputState>,
+    reply: Entity<InputState>,
+    clear_reply: bool,
+    reply_in_chat: bool,
+    responses: Vec<([u8; 16], String)>,
+    managing: bool,
+    policy: u8,
+    alerts: BTreeSet<[u8; 16]>,
+    hidden: BTreeSet<[u8; 16]>,
     step: Step,
     reset: bool,
     receipt_pending: bool,
@@ -95,6 +107,12 @@ impl Item {
 
 pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx: &mut Context<Stories>| {
+        cx.on_release(|this, cx| {
+            if let Some((author, id)) = this.viewing {
+                crate::rich::cancel_story_recording(author, id, cx);
+            }
+        })
+        .detach();
         let model = model(cx);
         let words = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -102,7 +120,9 @@ pub fn open(window: &mut Window, cx: &mut App) {
                 .placeholder("Write a story or caption")
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find someone"));
+        let reply = cx.new(|cx| InputState::new(window, cx).placeholder("Reply privately…"));
         let watch = vec![
+            cx.observe(&reply, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |v, window, cx| {
                 if !window.is_window_active()
                     && let Some(motion) = &v.motion
@@ -116,6 +136,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             cx.subscribe(&model, |v, _, event: &CoreEvent, cx| {
                 if matches!(event, CoreEvent::Received(Received::StoriesChanged)) {
                     v.reload(Load::Feed, cx);
+                    v.load_responses(cx);
                 }
             }),
             cx.subscribe(&model, |v, _, _: &EventsMissed, cx| {
@@ -131,6 +152,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
             focus: cx.focus_handle(),
             words,
             search,
+            reply,
+            clear_reply: false,
+            reply_in_chat: false,
+            responses: vec![],
+            managing: false,
+            policy: 0,
+            alerts: BTreeSet::new(),
+            hidden: BTreeSet::new(),
             step: Step::Create,
             reset: false,
             receipt_pending: false,
@@ -182,13 +211,19 @@ impl Stories {
             .retain(|f| f.label(me, app.chat(f.author), now).is_some());
         if self.frames.len() != before {
             if refresh::removed(self.viewing, &self.frames) {
-                self.clear();
+                self.clear(cx);
             }
             cx.notify();
         }
     }
-    fn clear(&mut self) {
+    fn clear(&mut self, cx: &mut gpui_kit::App) {
+        if let Some((author, id)) = self.viewing {
+            crate::rich::cancel_story_recording(author, id, cx);
+        }
         self.viewing = None;
+        self.clear_reply = true;
+        self.responses.clear();
+        self.reply_in_chat = false;
         self.receipt_pending = false;
         self.playing = None;
         self.motion = None;
@@ -209,9 +244,13 @@ impl Stories {
             move |core| async move {
                 let settings = match kind {
                     Load::Feed => None,
-                    Load::Full => {
-                        Some((core.stories_enabled().await?, core.close_friends().await?))
-                    }
+                    Load::Full => Some((
+                        core.stories_enabled().await?,
+                        core.close_friends().await?,
+                        core.story_policy().await?,
+                        core.story_contacts(1).await?,
+                        core.story_contacts(2).await?,
+                    )),
                 };
                 let frames = core
                     .stories()
@@ -220,6 +259,9 @@ impl Stories {
                     .map(|f| Item {
                         id: f.id,
                         author: f.author,
+                        likes: f.post.allow_likes,
+                        replies: f.post.allow_replies,
+                        liked: f.liked,
                         text: f.post.text,
                         palette: f.post.palette as usize,
                         font: f.post.font as usize,
@@ -240,18 +282,21 @@ impl Stories {
                 }
                 match result {
                     Ok((settings, frames)) => {
-                        if let Some((enabled, friends)) = settings {
+                        if let Some((enabled, friends, policy, alerts, hidden)) = settings {
+                            this.policy = policy;
+                            this.alerts = alerts.into_iter().collect();
+                            this.hidden = hidden.into_iter().collect();
                             this.enabled = Some(enabled);
                             this.friends = friends.into_iter().collect();
                         }
                         this.frames = frames;
                         if refresh::removed(this.viewing, &this.frames) {
-                            this.clear();
+                            this.clear(cx);
                         }
                     }
                     Err(_) => {
                         this.frames.clear();
-                        this.clear();
+                        this.clear(cx);
                         if kind == Load::Full {
                             this.enabled = None;
                         }
@@ -477,8 +522,9 @@ impl Stories {
     }
 
     fn play(&mut self, author: [u8; 16], id: [u8; 16], mime: &str, cx: &mut Context<Self>) {
-        self.clear();
+        self.clear(cx);
         self.viewing = Some((author, id));
+        self.load_responses(cx);
         self.receipt_pending = true;
         if mime.is_empty() {
             cx.notify();
@@ -583,6 +629,9 @@ mod tests {
             font: 0,
             end: 100,
             mime: String::new(),
+            likes: false,
+            replies: false,
+            liked: false,
         };
         assert!(frame.reportable(me, false));
         assert!(!frame.reportable(None, false));
@@ -604,6 +653,9 @@ mod tests {
             font: 0,
             end: 100,
             mime: String::new(),
+            likes: false,
+            replies: false,
+            liked: false,
         };
         assert_eq!(own.label(Some(own.author), None, 99), Some("You"));
         assert_eq!(own.label(Some(own.author), None, 100), None);
@@ -623,6 +675,9 @@ mod tests {
             font: 0,
             end: 100,
             mime: String::new(),
+            likes: false,
+            replies: false,
+            liked: false,
         };
         let mut chat = ChatItem {
             id: frame.author,

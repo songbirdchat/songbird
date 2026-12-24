@@ -263,7 +263,7 @@ impl SongbirdCore {
         accuracy_m: f64,
         seconds: u32,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = crate::id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(move |core| async move {
             core.start_live_location(chat, lat, lon, accuracy_m, seconds)
                 .await
@@ -274,7 +274,7 @@ impl SongbirdCore {
 
     /// Asks the people in `chat` where they are: its message id.
     pub async fn request_location(&self, chat: Vec<u8>) -> Result<Vec<u8>, CoreFailure> {
-        let chat = crate::id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(move |core| async move { core.request_location(chat).await })
             .await
             .map(|id| id.to_vec())

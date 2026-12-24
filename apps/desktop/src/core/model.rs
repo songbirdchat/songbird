@@ -192,6 +192,36 @@ impl AppModel {
     fn heard(&mut self, event: &CoreEvent, cx: &mut App) {
         use songbird_session::Received;
         match event {
+            CoreEvent::Received(Received::StoriesChanged) if !crate::lock::is_locked(cx) => {
+                let me = self.me();
+                send(
+                    cx,
+                    |core| async move { core.take_story_alerts().await },
+                    move |result, cx| {
+                        let Ok(authors) = result else { return };
+                        if authors.is_empty() || crate::lock::is_locked(cx) {
+                            return;
+                        }
+                        let app = model(cx);
+                        let app = app.read(cx);
+                        if app.me() != me {
+                            return;
+                        }
+                        let names: Vec<_> = authors
+                            .iter()
+                            .filter_map(|id| app.chat(*id))
+                            .filter(|c| !c.locked && !c.blocked && !c.request)
+                            .map(|c| c.title.clone())
+                            .collect();
+                        let message = match names.as_slice() {
+                            [] => return,
+                            [name] => format!("{name} posted a story"),
+                            _ => format!("{} people posted stories", names.len()),
+                        };
+                        crate::design::toast::show(message, cx);
+                    },
+                );
+            }
             CoreEvent::Received(Received::ProfileChanged { account, .. }) => {
                 self.drop_photo(*account, cx);
             }

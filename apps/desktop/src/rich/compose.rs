@@ -23,7 +23,7 @@ fn input(placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<InputSt
 
 /// "Poll": a question, two to twelve options, one answer or several.
 struct Poll {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     question: Entity<InputState>,
     options: Vec<Entity<InputState>>,
     multiple: bool,
@@ -32,7 +32,7 @@ struct Poll {
 }
 
 /// Opens "Poll" for `chat`.
-pub fn poll(chat: [u8; 16], window: &mut Window, cx: &mut App) {
+pub fn poll(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut App) {
     let question = input("Ask something", window, cx);
     let options = (1..=4)
         .map(|i| input(&format!("Option {i}"), window, cx))
@@ -248,7 +248,7 @@ impl Render for Poll {
 
 /// "Event": a title, a day and a start (an end if wanted), a place and details.
 struct Event {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     title: Entity<InputState>,
     day: Entity<InputState>,
     starts: Entity<InputState>,
@@ -259,7 +259,7 @@ struct Event {
 }
 
 /// Opens "Event" for `chat`, starting at the next whole hour.
-pub fn event(chat: [u8; 16], window: &mut Window, cx: &mut App) {
+pub fn event(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut App) {
     let next = Local::now() + chrono::Duration::hours(1);
     let next = next
         .with_minute(0)
@@ -404,14 +404,14 @@ impl Render for Event {
 
 /// "Contact": someone from the saved contacts, not one who is blocked.
 struct Contact {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     query: Entity<InputState>,
     /// The usernames of blocked accounts, lower case: never offered.
     blocked: Vec<String>,
 }
 
 /// Opens "Contact" for `chat`.
-pub fn contact(chat: [u8; 16], window: &mut Window, cx: &mut App) {
+pub fn contact(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut App) {
     let query = input("Search contacts", window, cx);
     let view = cx.new(|cx| {
         cx.subscribe_in(
@@ -453,7 +453,7 @@ pub fn contact(chat: [u8; 16], window: &mut Window, cx: &mut App) {
 }
 
 /// Sends `contact` to `chat` as a card, with their account when the username finds one.
-fn share(chat: [u8; 16], contact: SavedContact, cx: &mut App) {
+fn share(chat: songbird_session::SendTarget, contact: SavedContact, cx: &mut App) {
     send(
         cx,
         move |core| async move {

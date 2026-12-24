@@ -344,10 +344,11 @@ impl Core {
     /// [`CoreError::Invalid`] for a built-in sticker that doesn't exist; [`CoreError`].
     pub async fn send_sticker(
         &self,
-        chat: [u8; 16],
+        target: impl Into<crate::SendTarget>,
         pack: Option<[u8; 16]>,
         object: u32,
     ) -> Result<[u8; 16], CoreError> {
+        let target = target.into();
         let s = self.session()?;
         let emoji = match pack {
             None => usize::try_from(object)
@@ -370,7 +371,7 @@ impl Core {
             let (entry, art, sound) = self.pack_sticker_entry(p, object).await?;
             let id = self
                 .queue_sticker(
-                    chat,
+                    target,
                     art.clone(),
                     entry.description.clone(),
                     emoji,
@@ -383,7 +384,12 @@ impl Core {
         let id = s
             .actor
             .run(move |m| {
-                Box::pin(async move { Box::pin(m.send_sticker(&chat, None, object, &emoji)).await })
+                Box::pin(async move {
+                    crate::stories::check_target(m, target)?;
+                    Ok::<_, CoreError>(
+                        Box::pin(m.send_sticker(target, None, object, &emoji)).await?,
+                    )
+                })
             })
             .await??;
         self.shared().views.touch();

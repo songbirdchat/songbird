@@ -50,7 +50,7 @@ pub struct Content {
     pub sent_at_ms: u64,
     #[prost(
         oneof = "content::Body",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub body: Option<content::Body>,
 }
@@ -85,6 +85,8 @@ pub mod content {
         StoryView(Vec<u8>),
         #[prost(bytes, tag = "22")]
         StoryDelete(Vec<u8>),
+        #[prost(message, tag = "23")]
+        StoryResponse(super::StoryResponse),
     }
 }
 
@@ -195,6 +197,9 @@ pub struct Message {
     /// Asks the chat where they are; alone in its message.
     #[prost(message, optional, tag = "15")]
     pub location_request: Option<LocationRequest>,
+    /// Private reply sent to the author of this frame.
+    #[prost(bytes = "vec", tag = "16")]
+    pub story_id: Vec<u8>,
 }
 
 /// A picture inside the text: it stands for `length` UTF-8 bytes of the body from
@@ -977,6 +982,8 @@ pub struct OwnStorySync {
     pub audience: Vec<Vec<u8>>,
     #[prost(bool, tag = "5")]
     pub deleted: bool,
+    #[prost(bytes = "vec", repeated, tag = "6")]
+    pub repliers: Vec<Vec<u8>>,
 }
 
 /// The chats and messages a device just linked starts with.
@@ -1095,6 +1102,7 @@ pub struct CallLinkCard {
 
 redacted_debug!(
     Story,
+    StoryResponse,
     Plaintext,
     Album,
     InlineImage,
@@ -1178,4 +1186,19 @@ pub struct Story {
     pub font: u32,
     #[prost(message, optional, tag = "4")]
     pub media: Option<AttachmentPointer>,
+    #[prost(bool, tag = "5")]
+    pub allow_likes: bool,
+    #[prost(bool, tag = "6")]
+    pub allow_replies: bool,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct StoryResponse {
+    #[prost(bytes = "vec", tag = "1")]
+    pub id: Vec<u8>,
+    #[prost(bool, optional, tag = "2")]
+    pub like: Option<bool>,
+    #[prost(string, tag = "3")]
+    pub text: String,
 }

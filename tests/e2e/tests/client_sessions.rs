@@ -564,7 +564,10 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
         user: std::env::var("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|_| "root".into()),
         pass: std::env::var("SONGBIRD_TEST_SURREALDB_PASS").unwrap(),
         namespace: "test".into(),
-        database: format!("clients_{}", DeviceId::random().unwrap().to_hex_unredacted()),
+        database: format!(
+            "clients_{}",
+            DeviceId::random().unwrap().to_hex_unredacted()
+        ),
         timeout: Duration::from_secs(30),
         max_message_bytes: 16 << 20,
     };
@@ -1517,7 +1520,7 @@ async fn a_photo_uploads_while_the_core_does_other_work() {
     let id = alice
         .core
         .prepare_files_in(
-            &bob.account,
+            bob.account,
             photos.iter().map(|p| (p.clone(), meta.clone())).collect(),
             "",
             None,
@@ -2020,8 +2023,8 @@ async fn typing_reports_and_blocks_work_for_real() {
 }
 
 /// The next envelope that is not a system notice (prekeys or KeyPackages low).
-/// The next event after the change-log key a member hands out when someone joins by link
-///, which arrives as an untitled group update.
+/// The next event after the change-log key a member hands out when someone joins by link,
+/// which arrives as an untitled group update.
 async fn pump_past_key(p: &mut Person) -> Received {
     loop {
         let r = pump_app(p).await;

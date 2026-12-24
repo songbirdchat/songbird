@@ -1099,7 +1099,7 @@ impl Core {
     /// [`CoreError::Invalid`] for a sticker that isn't saved; as sending.
     pub async fn send_saved_sticker(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         key: StickerKey,
     ) -> Result<[u8; 16], CoreError> {
         let s = self.session()?;
@@ -1603,7 +1603,7 @@ impl Core {
     /// As [`Core::draft_sticker_art`] and sending.
     pub async fn send_draft_sticker(
         &self,
-        chat: [u8; 16],
+        chat: impl Into<crate::SendTarget>,
         draft: [u8; 16],
         sticker: [u8; 16],
     ) -> Result<[u8; 16], CoreError> {

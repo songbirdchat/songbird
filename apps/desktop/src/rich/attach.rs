@@ -31,7 +31,12 @@ use crate::design::{Icon, button, c, field, footnote, icon, look, overlay, row, 
 const MAX_DOCUMENTS: usize = 10;
 
 /// Opens the attach menu for `chat` at `at`.
-pub fn menu(chat: [u8; 16], at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+pub fn menu(
+    chat: songbird_session::SendTarget,
+    at: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let items = vec![
         overlay::item("Photos and videos", move |window, cx| {
             pick(chat, Kind::Media, window, cx)
@@ -88,7 +93,7 @@ enum Kind {
 }
 
 /// Opens the system's file dialog, then the sheet with what was chosen.
-fn pick(chat: [u8; 16], kind: Kind, window: &mut Window, cx: &mut App) {
+fn pick(chat: songbird_session::SendTarget, kind: Kind, window: &mut Window, cx: &mut App) {
     let asked = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -106,7 +111,12 @@ fn pick(chat: [u8; 16], kind: Kind, window: &mut Window, cx: &mut App) {
 }
 
 /// Sends files dropped on or pasted into `chat`: the same sheet, pictures as photos.
-pub fn send_files(chat: [u8; 16], paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+pub fn send_files(
+    chat: songbird_session::SendTarget,
+    paths: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if paths.is_empty() {
         return;
     }
@@ -115,7 +125,7 @@ pub fn send_files(chat: [u8; 16], paths: Vec<PathBuf>, window: &mut Window, cx: 
 
 /// What the sheet holds.
 struct Stage {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     picked: Vec<Picked>,
     previews: HashMap<usize, Arc<RenderImage>>,
     caption: Entity<InputState>,
@@ -141,7 +151,13 @@ fn still(p: &Picked) -> bool {
     p.is_picture() && p.mime != "image/gif"
 }
 
-fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, cx: &mut App) {
+fn stage(
+    chat: songbird_session::SendTarget,
+    paths: Vec<PathBuf>,
+    kind: Kind,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let documents = kind == Kind::Documents;
     let most = if documents { MAX_DOCUMENTS } else { MAX_ALBUM };
     let left_out = paths.len().saturating_sub(most);
@@ -160,7 +176,7 @@ fn stage(chat: [u8; 16], paths: Vec<PathBuf>, kind: Kind, window: &mut Window, c
     let hd = model(cx).read(cx).settings.hd_uploads;
     let title = model(cx)
         .read(cx)
-        .chat(chat)
+        .chat(chat.chat())
         .map(|c| c.title.clone())
         .unwrap_or_default();
     let width = if picked.iter().any(|p| clips::editable(p, documents)) {

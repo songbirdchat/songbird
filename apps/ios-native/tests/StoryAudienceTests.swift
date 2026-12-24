@@ -8,7 +8,7 @@ final class StoryAudienceTests: XCTestCase {
         let mine = app.buttons["Your story"]
         try XCTSkipUnless(mine.waitForExistence(timeout: 6), "Requires an active post on this device")
         mine.tap()
-        app.buttons["Viewers"].tap()
+        app.buttons["Activity"].tap()
         app.navigationBars.buttons["Done"].firstMatch.tap()
         app.buttons["Delete"].tap()
         app.alerts.buttons["Cancel"].tap()
@@ -31,7 +31,7 @@ final class StoryAudienceTests: XCTestCase {
             item.tap()
         }
 
-        let create = app.buttons["Add more"].waitForExistence(timeout: 3) ? "Add more" : "Add story"
+        let create = "Add story"
         tap(create)
         let field = app.textFields.firstMatch
         let box = field.waitForExistence(timeout: 1) ? field : app.textViews.firstMatch

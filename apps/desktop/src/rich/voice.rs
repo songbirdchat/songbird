@@ -469,7 +469,7 @@ pub fn body(
 
 /// A recording in progress.
 pub struct Recording {
-    chat: [u8; 16],
+    chat: songbird_session::SendTarget,
     recorder: songbird_recorder::Recorder,
     /// The level every tenth of a second, newest last.
     levels: Vec<f32>,
@@ -481,7 +481,7 @@ pub struct Recording {
 const LEVELS: usize = 48;
 
 /// Starts recording a voice message for `chat`.
-pub fn start_recording(chat: [u8; 16], window: &mut Window, cx: &mut App) {
+pub fn start_recording(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut App) {
     let store = store(cx);
     if store.read(cx).recording.is_some() {
         return;
@@ -541,6 +541,17 @@ pub fn start_recording(chat: [u8; 16], window: &mut Window, cx: &mut App) {
     redraw(cx);
 }
 
+pub(super) fn cancel_for(target: songbird_session::SendTarget, cx: &mut App) {
+    if store(cx)
+        .read(cx)
+        .recording
+        .as_ref()
+        .is_some_and(|r| r.chat == target)
+    {
+        cancel(cx);
+    }
+}
+
 /// Throws the recording away.
 fn cancel(cx: &mut App) {
     store(cx).update(cx, |s, _| s.recording = None);
@@ -580,7 +591,11 @@ fn finish(cx: &mut App) {
 }
 
 /// The recorder's bar: Delete, the red dot and the clock, the level as it was, Send.
-pub fn bar(chat: [u8; 16], window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn bar(
+    chat: songbird_session::SendTarget,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let l = look(window, cx);
     let store = store(cx);
     let reduced = !model(cx).read(cx).settings.animations;

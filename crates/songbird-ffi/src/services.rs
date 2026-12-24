@@ -728,7 +728,11 @@ impl From<core::MessageItem> for MessageEntry {
             status: m.status.into(),
             body: m.body.into(),
             reply_author: m.reply_to.as_ref().map(|q| q.author.to_vec()),
-            reply_id: m.reply_to.as_ref().map(|q| q.id.to_vec()),
+            reply_id: m
+                .reply_to
+                .as_ref()
+                .filter(|q| !q.story)
+                .map(|q| q.id.to_vec()),
             reply_text: m.reply_to.map(|q| q.text).unwrap_or_default(),
             reacted: m.reacted.iter().map(|a| a.to_vec()).collect(),
             reactions: m
@@ -1060,11 +1064,27 @@ impl From<core::MyProfile> for Profile {
     }
 }
 
+/// An explicit reaction or reply, separate from read receipts.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoryReaction {
+    pub peer: Vec<u8>,
+    pub text: String,
+}
+impl std::fmt::Debug for StoryReaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoryReaction(..)")
+    }
+}
+
 /// A live Story. Media is fetched only when explicitly opened.
 #[data]
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoryFrame {
     pub seen: bool,
+    pub liked: bool,
+    pub allow_likes: bool,
+    pub allow_replies: bool,
     pub author: Vec<u8>,
     pub id: Vec<u8>,
     pub expires_ms: u64,
@@ -1508,7 +1528,7 @@ pub struct BroadcastList {
     pub id: u64,
     /// Its name.
     pub name: String,
-    /// Its members (NSH chat ids).
+    /// Its members (chat IDs).
     pub members: Vec<u64>,
 }
 
@@ -2439,6 +2459,75 @@ impl SongbirdCore {
         self.on_core(move |core| async move { core.set_close_friends(peers).await })
             .await
     }
+    /// Local interaction settings for new stories.
+    pub async fn story_policy(&self) -> Result<u8, CoreFailure> {
+        self.on_core(|core| async move { core.story_policy().await })
+            .await
+    }
+    /// Update interaction settings.
+    pub async fn set_story_policy(&self, mode: u8) -> Result<(), CoreFailure> {
+        self.on_core(move |core| async move { core.set_story_policy(mode).await })
+            .await
+    }
+    /// Per-author visibility and in-app notification settings.
+    pub async fn set_story_delivery(&self, author: Vec<u8>, mode: u8) -> Result<(), CoreFailure> {
+        let author = id16(&author, "the author")?;
+        self.on_core(move |core| async move { core.set_story_delivery(author, mode).await })
+            .await
+    }
+    /// Contacts with a local override.
+    pub async fn story_contacts(&self, mode: u8) -> Result<Vec<Vec<u8>>, CoreFailure> {
+        self.on_core(move |core| async move { core.story_contacts(mode).await })
+            .await
+            .map(|v| v.into_iter().map(|p| p.to_vec()).collect())
+    }
+    /// Unseen new stories by authors with alerts enabled.
+    pub async fn take_story_alerts(&self) -> Result<Vec<Vec<u8>>, CoreFailure> {
+        self.on_core(|core| async move { core.take_story_alerts().await })
+            .await
+            .map(|v| v.into_iter().map(|p| p.to_vec()).collect())
+    }
+    /// Like or unlike a post.
+    pub async fn like_story(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        liked: bool,
+    ) -> Result<(), CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move {
+            core.respond_story(author, id, Some(liked), String::new())
+                .await
+        })
+        .await
+    }
+    /// Send a private reply.
+    pub async fn reply_story(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        text: String,
+    ) -> Result<(), CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.respond_story(author, id, None, text).await })
+            .await
+    }
+    /// Responses visible to the author until expiry.
+    pub async fn story_responses(&self, id: Vec<u8>) -> Result<Vec<StoryReaction>, CoreFailure> {
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.story_responses(id).await })
+            .await
+            .map(|v| {
+                v.into_iter()
+                    .map(|(peer, text)| StoryReaction {
+                        peer: peer.to_vec(),
+                        text,
+                    })
+                    .collect()
+            })
+    }
     /// Live frames.
     pub async fn stories(&self) -> Result<Vec<StoryFrame>, CoreFailure> {
         self.on_core(|core| async move { core.stories().await })
@@ -2447,6 +2536,9 @@ impl SongbirdCore {
                 v.into_iter()
                     .map(|f| StoryFrame {
                         seen: f.seen,
+                        liked: f.liked,
+                        allow_likes: f.post.allow_likes,
+                        allow_replies: f.post.allow_replies,
                         author: f.author.to_vec(),
                         id: f.id.to_vec(),
                         expires_ms: f.expires_ms,
@@ -2948,7 +3040,7 @@ impl SongbirdCore {
         reply_author: Option<Vec<u8>>,
         reply_id: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let reply = match (reply_author, reply_id) {
             (Some(a), Some(i)) => Some((id16(&a, "the author")?, id16(&i, "the message")?)),
             _ => None,
@@ -3103,7 +3195,7 @@ impl SongbirdCore {
         multiple: bool,
         correct_option: Option<u32>,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(move |core| async move {
             core.send_poll(chat, question, options, multiple, correct_option)
                 .await
@@ -3170,7 +3262,7 @@ impl SongbirdCore {
         name: String,
         address: String,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(
             move |core| async move { core.send_location(chat, lat, lon, name, address).await },
         )
@@ -3186,7 +3278,7 @@ impl SongbirdCore {
         name: String,
         username: String,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let account = account.map(|a| id16(&a, "the account")).transpose()?;
         self.on_core(
             move |core| async move { core.send_contact(chat, account, name, username).await },
@@ -3205,7 +3297,7 @@ impl SongbirdCore {
         end_ms: u64,
         place: String,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         self.on_core(move |core| async move {
             core.send_event(chat, title, description, start_ms, end_ms, place)
                 .await
@@ -3308,7 +3400,7 @@ impl SongbirdCore {
         files: Vec<FileToSend>,
         caption: String,
     ) -> Result<Vec<Vec<u8>>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let files = files.into_iter().map(core::OutgoingFile::from).collect();
         self.on_core(move |core| async move { core.send_files(chat, files, caption).await })
             .await
@@ -3321,7 +3413,7 @@ impl SongbirdCore {
         chat: Vec<u8>,
         file: FileToSend,
     ) -> Result<Vec<u8>, CoreFailure> {
-        let chat = id16(&chat, "the chat")?;
+        let chat = crate::send_target(&chat)?;
         let file = core::OutgoingFile::from(file);
         self.on_core(move |core| async move { core.send_view_once(chat, file).await })
             .await

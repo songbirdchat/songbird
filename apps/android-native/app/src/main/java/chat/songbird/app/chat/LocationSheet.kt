@@ -341,7 +341,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                     item {
-                        val mine = LiveLocation.hereIn(chatId).firstOrNull()
+                        val mine = LiveLocation.hereIn(chatId.composerRecipient()).firstOrNull()
                         if (mine != null) {
                             ActionRow(
                                 "Stop sharing live location",
@@ -389,10 +389,10 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
                         ) { if (here != null) sendPoint(here, null) else turnOn() }
                     }
                     item {
-                        val group = AppModel.chat(chatId)?.let { it.kind != ChatKind.DIRECT } ?: false
+                        val group = AppModel.chat(chatId.composerRecipient())?.let { it.kind != ChatKind.DIRECT } ?: false
                         ActionRow(
                             "Request location",
-                            if (group) "Ask everyone here to share where they are" else "Ask ${AppModel.name(chatId)} to share where they are",
+                            if (group) "Ask everyone here to share where they are" else "Ask ${AppModel.name(chatId.composerRecipient())} to share where they are",
                             filled = false,
                             glyph = Icon.Users.res,
                         ) {

@@ -571,6 +571,7 @@ fn stories_have_bounded_styles_redacted_debug_and_a_stable_encoding() {
         palette: 11,
         font: 3,
         media: None,
+        ..Default::default()
     };
     assert_eq!(hex::encode(post.encode_to_vec()), "0a03736b79100b1803");
     assert!(!format!("{post:?}").contains("sky"));
@@ -616,6 +617,7 @@ fn own_story_sync_has_a_bounded_audience_and_unambiguous_deletion() {
         }),
         audience: vec![vec![2; 16]],
         deleted: false,
+        repliers: vec![],
     };
     let valid = |u: &schema::OwnStorySync| {
         let mut c = text_content("unused");
@@ -625,6 +627,9 @@ fn own_story_sync_has_a_bounded_audience_and_unambiguous_deletion() {
         validate::content(&c).is_ok()
     };
     assert!(valid(&update));
+    update.repliers.push(vec![9; 16]);
+    assert!(!valid(&update));
+    update.repliers.clear();
     assert!(!format!("{update:?}").contains("sky"));
     update.audience.push(vec![2; 16]);
     assert!(!valid(&update));
@@ -638,4 +643,59 @@ fn own_story_sync_has_a_bounded_audience_and_unambiguous_deletion() {
     assert!(valid(&update));
     update.id.pop();
     assert!(!valid(&update));
+}
+
+#[test]
+fn rich_replies_are_direct_and_never_forward_story_context() {
+    for (size, group, forwards, valid) in [
+        (16, false, 0, true),
+        (17, false, 0, false),
+        (16, true, 0, false),
+        (16, false, 1, false),
+    ] {
+        let mut c = text_content("Lovely");
+        if let Some(Body::Data(d)) = &mut c.body {
+            if group {
+                d.group_id = vec![2; 16];
+            }
+            if let Some(Kind::Message(m)) = &mut d.kind {
+                m.story_id = vec![3; size];
+                m.forward_count = forwards;
+            }
+        }
+        assert_eq!(validate::content(&c).is_ok(), valid);
+    }
+}
+
+#[test]
+fn story_response_is_bounded_and_unambiguous() {
+    use prost::Message as _;
+    let mut r = schema::StoryResponse {
+        id: vec![7; 16],
+        like: None,
+        text: "hi".into(),
+    };
+    assert_eq!(
+        hex::encode(r.encode_to_vec()),
+        "0a10070707070707070707070707070707071a026869"
+    );
+    let valid = |r: &schema::StoryResponse| {
+        let mut c = text_content("unused");
+        c.body = Some(Body::StoryResponse(r.clone()));
+        validate::content(&c).is_ok()
+    };
+    assert!(valid(&r));
+    assert!(!format!("{r:?}").contains("hi"));
+    r.text = " ".into();
+    assert!(!valid(&r));
+    r.text = "a".repeat(1025);
+    assert!(!valid(&r));
+    r.like = Some(true);
+    assert!(!valid(&r));
+    r.text.clear();
+    assert!(valid(&r));
+    r.like = Some(false);
+    assert!(valid(&r));
+    r.id.pop();
+    assert!(!valid(&r));
 }
