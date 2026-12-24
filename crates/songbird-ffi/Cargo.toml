@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "AGPL-3.0-only"
 
 # Its own workspace, as apps/calls-media and apps/desktop are: call media links libwebrtc,
 # which stays out of the servers' workspace and its lockfile.

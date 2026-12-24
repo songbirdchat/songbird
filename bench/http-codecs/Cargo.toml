@@ -3,6 +3,7 @@ name = "songbird-bench-http-codecs"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 
 # Compare candidates without introducing a codec into the service dependency graph.
 [workspace]

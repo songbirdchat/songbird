@@ -3,6 +3,7 @@ name = "songbird-bench-stores"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 description = "Mailbox store comparison (SurrealDB, Valkey, Apache Iggy). Not part of the workspace."
 
 # Standalone: its own lockfile, so the comparison's clients do not enter the workspace's vet and

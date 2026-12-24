@@ -3,6 +3,7 @@ name = "calls-harness"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 description = "calls E2EE harness: LiveKit's Rust SDK with E2EE on, keys from Songbird's key schedule and real MLS groups. Not part of the workspace: it links libwebrtc."
 
 [dependencies]
