@@ -1092,6 +1092,62 @@ async fn no_key_package_is_ever_served_twice_under_parallel_claims() {
     }
 }
 
+/// Parallel upload requests can land on different API replicas.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_parts_share_one_upload_and_an_exact_write_budget() {
+    let Some(a) = registry().await else { return };
+    let replica = async || {
+        let db = Db::connect(a.db().config_clone().unwrap()).await.unwrap();
+        Registry::connect(db).await.unwrap()
+    };
+    let b = replica().await;
+    let c = replica().await;
+    let grant = Grant {
+        device: DeviceId::random().unwrap(),
+        size: 11 << 20,
+        fetches: 2,
+    };
+    let ttl = Duration::from_secs(60);
+    for _ in 0..4 {
+        let obj = ObjectKey::random().unwrap();
+        a.create_grant(&obj, &grant, ttl).await.unwrap();
+        let (one, two, three) = tokio::join!(
+            a.set_grant_upload(&obj, "first"),
+            b.set_grant_upload(&obj, "second"),
+            c.set_grant_upload(&obj, "third"),
+        );
+        let winner = one.unwrap().unwrap();
+        assert_eq!(two.unwrap().unwrap(), winner);
+        assert_eq!(three.unwrap().unwrap(), winner);
+        let (x, y, z) = tokio::join!(
+            a.spend_part(&obj, 2),
+            b.spend_part(&obj, 2),
+            c.spend_part(&obj, 2),
+        );
+        assert_eq!(
+            [x, y, z]
+                .into_iter()
+                .map(Result::unwrap)
+                .filter(|v| *v)
+                .count(),
+            2
+        );
+        let (x, y, z) = tokio::join!(
+            a.touch_grant(&obj, ttl),
+            b.touch_grant(&obj, ttl),
+            c.touch_grant(&obj, ttl),
+        );
+        x.unwrap();
+        y.unwrap();
+        z.unwrap();
+        assert!(!b.spend_part(&obj, 2).await.unwrap());
+        assert_eq!(
+            c.pending_upload(&obj).await.unwrap().unwrap().upload,
+            Some(winner)
+        );
+    }
+}
+
 /// Resumable grants: two racing first parts record one multipart upload;
 /// parts keep the grant alive, but never past its deadline; completion still uses it once.
 #[tokio::test]
@@ -1136,8 +1192,8 @@ async fn resumable_grants_record_one_upload_and_slide_to_a_deadline() {
     assert_eq!(r.set_grant_upload(&gone, "x").await.unwrap(), None);
     assert!(r.complete_upload(&obj).await.unwrap());
     assert!(r.pending_upload(&obj).await.unwrap().is_none());
-    // A retried completion finds the attachment: never "gone", so the caller keeps the object
-    //; an expired grant cannot complete.
+    // A retried completion finds the attachment: never "gone", so the caller keeps the object;
+    // an expired grant cannot complete.
     assert_eq!(
         r.finish_upload(&obj).await.unwrap(),
         songbird_accounts::UploadEnd::Attached
@@ -2064,7 +2120,10 @@ mod private_log {
             body: &body,
         };
         let proof = sig(3, &change.statement(&GROUP, pos).unwrap());
-        match std::env::var("SONGBIRD_GROUP_RESTART_PHASE").unwrap().as_str() {
+        match std::env::var("SONGBIRD_GROUP_RESTART_PHASE")
+            .unwrap()
+            .as_str()
+        {
             "write" => {
                 r.new_private_group(&GROUP, &k).await.unwrap();
                 assert_eq!(

@@ -2351,22 +2351,25 @@ impl Registry {
         object: &ObjectKey,
         upload: &str,
     ) -> Result<Option<String>, RegistryError> {
-        let v = self
-            .db
-            .query(
-                "UPDATE upload_grant:[$o] SET upload = $u
-                   WHERE upload = NONE AND expires > time::now() RETURN NONE;
-                 SELECT VALUE upload FROM ONLY upload_grant:[$o] WHERE expires > time::now();",
-                vec![var("o", bytes(&object.0)), var("u", Value::from(upload))],
-            )
-            .await?;
-        Ok(match v.into_iter().nth(1).unwrap_or(Value::Null) {
-            Value::Array(a) => a
-                .into_iter()
-                .next()
-                .and_then(|u| u.as_text().map(str::to_owned)),
-            other => other.as_text().map(str::to_owned),
-        })
+        // A competing first part can win between the read and the write.
+        // Recheck the empty slot on conflict to return the winning upload.
+        self.retry(
+            "UPDATE upload_grant:[$o] SET upload = $u
+               WHERE upload = NONE AND expires > time::now() RETURN NONE;
+             SELECT VALUE upload FROM ONLY upload_grant:[$o] WHERE expires > time::now();",
+            || vec![var("o", bytes(&object.0)), var("u", Value::from(upload))],
+            |_| None,
+            |v| {
+                Ok(match v.into_iter().nth(1).unwrap_or(Value::Null) {
+                    Value::Array(a) => a
+                        .into_iter()
+                        .next()
+                        .and_then(|u| u.as_text().map(str::to_owned)),
+                    other => other.as_text().map(str::to_owned),
+                })
+            },
+        )
+        .await
     }
 
     /// Counts one part write against an unexpired grant, if fewer than `most` were counted:
@@ -2375,15 +2378,20 @@ impl Registry {
     /// # Errors
     /// [`RegistryError`].
     pub async fn spend_part(&self, object: &ObjectKey, most: u64) -> Result<bool, RegistryError> {
-        let v = self
-            .db
-            .query1(
-                "UPDATE upload_grant:[$o] SET sent += 1
-                   WHERE expires > time::now() AND (sent ?? 0) < $m RETURN VALUE sent;",
-                vec![var("o", bytes(&object.0)), var("m", int(most))],
-            )
-            .await?;
-        Ok(!rows(v).is_empty())
+        // Only a confirmed conflict can replay this increment. A timeout may
+        // already have spent the part and must propagate to the caller.
+        self.retry(
+            "UPDATE upload_grant:[$o] SET sent += 1
+               WHERE expires > time::now() AND (sent ?? 0) < $m RETURN VALUE sent;",
+            || vec![var("o", bytes(&object.0)), var("m", int(most))],
+            |_| None,
+            |v| {
+                Ok(v.into_iter()
+                    .next()
+                    .is_some_and(|sent| !rows(sent).is_empty()))
+            },
+        )
+        .await
     }
 
     /// Keeps an unexpired grant alive for `idle` more, never past its deadline
@@ -2397,16 +2405,16 @@ impl Registry {
         object: &ObjectKey,
         idle: Duration,
     ) -> Result<(), RegistryError> {
-        self.db
-            .query(
-                "UPDATE upload_grant:[$o]
-                   SET expires = IF deadline != NONE AND deadline < time::now() + duration::from_secs($t)
-                       { deadline } ELSE { time::now() + duration::from_secs($t) }
-                   WHERE expires > time::now() RETURN NONE;",
-                vec![var("o", bytes(&object.0)), var("t", int(idle.as_secs()))],
-            )
-            .await?;
-        Ok(())
+        self.retry(
+            "UPDATE upload_grant:[$o]
+               SET expires = IF deadline != NONE AND deadline < time::now() + duration::from_secs($t)
+                   { deadline } ELSE { time::now() + duration::from_secs($t) }
+               WHERE expires > time::now() RETURN NONE;",
+            || vec![var("o", bytes(&object.0)), var("t", int(idle.as_secs()))],
+            |_| None,
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// An unexpired grant.

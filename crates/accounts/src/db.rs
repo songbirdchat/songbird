@@ -329,6 +329,34 @@ mod publication_tests {
     }
 
     #[tokio::test]
+    async fn multipart_writes_retry_conflicts_but_never_ambiguous_failures() {
+        let object = songbird_jobs::ObjectKey([7; 32]);
+        let idle = Duration::from_secs(30);
+        let conflict = || {
+            registry([
+                rpc_conflict(),
+                DbError::Statement(TRANSACTION_CONFLICT.into()),
+            ])
+        };
+        let timeout = || registry([DbError::Rpc(RpcError::Timeout)]);
+
+        // A successful empty result models a grant that expired during backoff.
+        let (opened, spent, touched) = tokio::join!(
+            async { conflict().set_grant_upload(&object, "part").await },
+            async { conflict().spend_part(&object, 4).await },
+            async { conflict().touch_grant(&object, idle).await },
+        );
+        assert!(matches!(opened, Ok(None)), "{opened:?}");
+        assert!(matches!(spent, Ok(false)), "{spent:?}");
+        assert!(touched.is_ok(), "{touched:?}");
+
+        // A timeout may already have consumed the write budget.
+        assert!(timeout().set_grant_upload(&object, "part").await.is_err());
+        assert!(timeout().spend_part(&object, 4).await.is_err());
+        assert!(timeout().touch_grant(&object, idle).await.is_err());
+    }
+
+    #[tokio::test]
     async fn blocking_retries_only_explicit_conflicts_and_preserves_policy() {
         let owner = [1; 16];
         let pair = [2; 16];
