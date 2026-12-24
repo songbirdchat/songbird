@@ -1086,6 +1086,17 @@ The posting device stores a single copy and successful recipients under the same
 and deadline, with a limit of 24 own frames. No transcript sync or history export.
 Envelope and encrypted object retention still follow the ordinary transport rules.
 
+An authenticated different device of the same account may send a silent
+`SyncMessage.own_story` (tag 14). A publication contains the original
+16-byte ID, original send time, validated Story and 1 to 64 distinct successful
+recipient IDs. Never include a close friends list. A deletion contains the same ID,
+removal time and deletion flag only. Use the original local expiry and opt-out
+rules, deduplicate repeats and apply the removal marker even before the post arrives.
+After linking, resend only unexpired own posts through this path, outside the
+history object. Fetch attachments on demand and recheck visibility before caching.
+The delivery TTL is at most the remaining lifetime rounded up to seconds, or 24
+hours for a deletion. Failed sends can leave views divergent until expiry.
+
 Two silent direct content bodies carry exactly the 16-byte original frame ID. Use a fresh
 outer message ID for each control. Neither adds a chat row or triggers a receipt.
 - Tag 21 (StoryView) reports an opened frame to its author when Stories and Read receipts

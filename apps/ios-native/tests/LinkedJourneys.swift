@@ -251,3 +251,49 @@ extension AccountJourneys {
         XCTAssertTrue(model.chat(other)?.locked == true && model.chat(other)?.unread == chat.unread)
     }
 }
+
+// Private transport only replaces the camera. Use the disposable simulator.
+extension AccountJourneys {
+    func testOwnStorySetup() async throws {
+        let c = try await signedIn()
+        XCTAssertTrue(try c.isMainDevice())
+        let other = try await peer("qaapplelinkedpeer", c)
+        _ = try await c.sendText(chat: other, text: "Before pairing", replyAuthor: nil, replyId: nil)
+        try await eventually { try await c.messages(chat: other, beforeMs: nil, limit: 50).count >= 2 }
+        let count = try await c.postStory(peers: [other], text: "Sunrise", palette: 2, font: 1, mime: "image/jpeg", bytes: try XCTUnwrap(image().jpegData(compressionQuality: 0.8)))
+        XCTAssertEqual(count, 1)
+    }
+
+    func testApproveCompanion() async throws {
+        let c = try await signedIn()
+        XCTAssertTrue(try c.isMainDevice())
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("qa-authorize")
+        NSLog("QA_AUTH_READY")
+        try await eventually { FileManager.default.fileExists(atPath: path.path) }
+        let code = try String(contentsOf: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        try FileManager.default.removeItem(at: path)
+        _ = try await c.linkDevice(code: code)
+        try await Task.sleep(for: .seconds(13))
+        let devices = try await c.devices()
+        XCTAssertGreaterThanOrEqual(devices.count, 2)
+    }
+
+    func testPostToLinkedDevices() async throws {
+        let c = try await signedIn()
+        let other = try await peer("qaapplelinkedpeer", c)
+        let count = try await c.postStory(peers: [other], text: "Moonrise", palette: 1, font: 0, mime: "", bytes: Data())
+        XCTAssertEqual(count, 1)
+        _ = try await c.sendText(chat: other, text: "After pairing", replyAuthor: nil, replyId: nil)
+        try await Task.sleep(for: .seconds(2))
+    }
+
+    func testTabletChanges() async throws {
+        let c = try await signedIn()
+        try await eventually {
+            let posts = try await c.stories()
+            return posts.contains { $0.text == "Tablet sunset" } && posts.contains { $0.text == "Sunrise" } && !posts.contains { $0.text == "Moonrise" }
+        }
+        let other = try await peer("qaapplelinkedpeer", c)
+        try await eventually { self.model.chat(other)?.preview == "From tablet" }
+    }
+}

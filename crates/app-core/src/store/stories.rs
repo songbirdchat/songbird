@@ -54,6 +54,79 @@ impl Store {
         db(tx.commit())
     }
 
+    // Only the messenger's authenticated self-device branch may call this.
+    pub(crate) fn receive_own_story(
+        &mut self,
+        me: &[u8; 16],
+        update: &songbird_content::schema::OwnStorySync,
+        now: u64,
+    ) -> Result<()> {
+        let start = self.story_start()?;
+        let sent = update.sent_at_ms;
+        let expires = sent.min(now).saturating_add(86_400_000);
+        if start < 0 || sql_ms(sent) <= start || expires <= now || sent > now.saturating_add(60_000)
+        {
+            return Ok(());
+        }
+        let id = arr16(&update.id)?;
+        if update.deleted {
+            let tx = db(self.db.transaction())?;
+            db(tx.execute("DELETE FROM my_stories WHERE id=?1", [&id]))?;
+            Self::remember_story_removal(&tx, me, &id, now)?;
+            return db(tx.commit());
+        }
+        let post = update.post.as_ref().ok_or(crate::Error::Malformed)?;
+        let tx = db(self.db.transaction())?;
+        // Never overwrite cached bytes, receipt state or the first expiry on replay.
+        let inserted = db(tx.execute(
+            "INSERT OR IGNORE INTO my_stories(id,expires,post,media) SELECT ?1,?2,?3,X''
+             WHERE NOT EXISTS (SELECT 1 FROM story_removed WHERE author=?4 AND id=?1)",
+            params![id, sql_ms(expires), post.encode_to_vec(), me],
+        ))?;
+        // A device may link part-way through a fanout. Complete that snapshot
+        // only for the same immutable post, preserving any received view marks.
+        if inserted != 0
+            || db(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM my_stories WHERE id=?1 AND post=?2 AND expires>?3)",
+                params![id, post.encode_to_vec(), sql_ms(now)],
+                |r| r.get::<_, bool>(0),
+            ))?
+        {
+            for peer in &update.audience {
+                let peer = arr16(peer)?;
+                if peer != *me {
+                    db(tx.execute("INSERT OR IGNORE INTO story_audience(id,peer)
+                      SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE account=?2 AND blocked=1) AND (SELECT COUNT(*) FROM story_audience WHERE id=?1)<64",params![id,peer]))?;
+                }
+            }
+            db(tx.execute("DELETE FROM my_stories WHERE rowid IN (SELECT rowid FROM my_stories ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 24)",[]))?;
+        }
+        db(tx.commit())
+    }
+
+    pub(crate) fn story_recipients(&self, id: &[u8; 16], now: u64) -> Result<Vec<Vec<u8>>> {
+        Ok(self
+            .story_people(id, now, false)?
+            .iter()
+            .map(|peer| peer.to_vec())
+            .collect())
+    }
+
+    /// Cache a verified linked post only while the same attachment is live.
+    /// # Errors
+    /// Storage error or post removed during download.
+    pub fn cache_story_media(&self, id: &[u8; 16], now: u64, media: &[u8]) -> Result<()> {
+        if media.len() > 16_777_216
+            || db(self.db.execute(
+                "UPDATE my_stories SET media=?1 WHERE id=?2 AND expires>?3",
+                params![media, id, sql_ms(now)],
+            ))? != 1
+        {
+            return Err(crate::Error::Malformed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn receive_story(
         &mut self,
         author: &[u8; 16],
@@ -175,15 +248,23 @@ impl Store {
     /// Remove locally first. Return only peers who received this exact post.
     /// # Errors
     /// Unknown or expired post, storage.
-    pub fn remove_my_story(&mut self, id: &[u8; 16], now: u64) -> Result<Vec<[u8; 16]>> {
+    pub fn remove_my_story(
+        &mut self,
+        me: &[u8; 16],
+        id: &[u8; 16],
+        now: u64,
+    ) -> Result<Vec<[u8; 16]>> {
         let peers = self.story_people(id, now, false)?;
-        if db(self.db.execute(
+        let tx = db(self.db.transaction())?;
+        if db(tx.execute(
             "DELETE FROM my_stories WHERE id=?1 AND expires>?2",
             params![id, sql_ms(now)],
         ))? == 0
         {
             return Err(crate::Error::Malformed);
         }
+        Self::remember_story_removal(&tx, me, id, now)?;
+        db(tx.commit())?;
         Ok(peers)
     }
 
@@ -215,6 +296,16 @@ impl Store {
             "DELETE FROM stories WHERE author=?1 AND id=?2",
             params![author, id],
         ))?;
+        Self::remember_story_removal(&tx, author, id, now)?;
+        db(tx.commit())
+    }
+
+    fn remember_story_removal(
+        tx: &rusqlite::Transaction<'_>,
+        author: &[u8; 16],
+        id: &[u8; 16],
+        now: u64,
+    ) -> Result<()> {
         // A deletion can precede its frame on another delivery stream.
         db(tx.execute(
             "INSERT OR IGNORE INTO story_removed VALUES(?1,?2,?3)",
@@ -222,7 +313,7 @@ impl Store {
         ))?;
         db(tx.execute("DELETE FROM story_removed WHERE rowid IN (SELECT rowid FROM story_removed WHERE author=?1 ORDER BY rowid DESC LIMIT -1 OFFSET 48)",[author]))?;
         db(tx.execute("DELETE FROM story_removed WHERE rowid IN (SELECT rowid FROM story_removed ORDER BY rowid DESC LIMIT -1 OFFSET 1024)",[]))?;
-        db(tx.commit())
+        Ok(())
     }
 
     /// Remember local playback only for an unexpired incoming frame.
@@ -296,6 +387,54 @@ impl std::fmt::Debug for Frame {
 mod tests {
     use super::*;
     #[test]
+    fn synced_posts_respect_expiry_opt_out_and_out_of_order_removals() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| crate::Error::Storage)?;
+        let mut s = Store::open(&dir.path().join("stories"), &[6; 32])?;
+        let me = [1; 16];
+        let id = [2; 16];
+        let peer = [3; 16];
+        let mut u = songbird_content::schema::OwnStorySync {
+            id: id.to_vec(),
+            sent_at_ms: 100,
+            post: Some(Story {
+                text: "sky".into(),
+                ..Story::default()
+            }),
+            audience: vec![peer.to_vec()],
+            deleted: false,
+        };
+        s.receive_own_story(&me, &u, 86_400_100)?;
+        assert!(s.my_stories(me, 101)?.is_empty());
+        s.set_stories_enabled(false, 101)?;
+        s.receive_own_story(&me, &u, 102)?;
+        s.set_stories_enabled(true, 103)?;
+        s.receive_own_story(&me, &u, 104)?;
+        assert!(s.my_stories(me, 104)?.is_empty());
+        u.sent_at_ms = 105;
+        for _ in 0..2 {
+            s.receive_own_story(&me, &u, 106)?;
+        }
+        u.audience.push(vec![9; 16]);
+        s.receive_own_story(&me, &u, 107)?;
+        assert_eq!(s.story_recipients(&id, 107)?.len(), 2);
+        assert_eq!(s.my_stories(me, 107)?.len(), 1);
+        assert!(s.my_stories(me, 86_400_105)?.is_empty());
+        let mut deletion = u.clone();
+        deletion.deleted = true;
+        deletion.post = None;
+        deletion.audience.clear();
+        s.receive_own_story(&me, &deletion, 108)?;
+        s.receive_own_story(&me, &u, 109)?;
+        assert!(s.my_stories(me, 109)?.is_empty());
+        deletion.id = vec![4; 16];
+        u.id.clone_from(&deletion.id);
+        s.receive_own_story(&me, &deletion, 110)?;
+        s.receive_own_story(&me, &u, 111)?;
+        assert!(s.my_stories(me, 111)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn playback_is_local_per_frame_and_survives_an_upgrade() -> Result<()> {
         let dir = tempfile::tempdir().map_err(|_| crate::Error::Storage)?;
         let file = dir.path().join("feed");
@@ -363,7 +502,7 @@ mod tests {
         s.retract_story(&peer, &id, 103)?;
         s.receive_story(&peer, &id, 100, 104, &post)?;
         assert!(s.stories(104)?.is_empty());
-        assert_eq!(s.remove_my_story(&id, 105)?, vec![peer]);
+        assert_eq!(s.remove_my_story(&[9; 16], &id, 105)?, vec![peer]);
         assert!(s.my_story_media(&id, 106).is_err());
         assert_eq!(s.story_viewers(&id, 106)?, Vec::<[u8; 16]>::new());
         s.record_story_send(&id, &peer, Some((&post, &[])), 200)?;

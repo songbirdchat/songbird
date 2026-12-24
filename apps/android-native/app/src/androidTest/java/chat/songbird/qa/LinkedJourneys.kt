@@ -29,7 +29,7 @@ import java.io.File
 class LinkedJourneys : Instrumentation() {
     private lateinit var stage: String
     private var step = "start"
-    private val username = "qapixellinked"
+    private val username get() = if (stage.startsWith("story-")) "qaapplelinked" else "qapixellinked"
     private val core get() = checkNotNull(AppModel.core)
     private val me get() = checkNotNull(AppModel.me)
     private fun file(name: String) = File(targetContext.filesDir, "qa-linked-$name")
@@ -65,12 +65,13 @@ class LinkedJourneys : Instrumentation() {
             }
             val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             runBlocking {
-                if (stage == "pair") pair() else {
+                if (stage == "pair" || stage == "story-pair") pair() else {
                     await("signed-in") { AppModel.onboarded && AppModel.profile.username == username }
                     check(!core.isMainDevice())
                     val other = file("peer").readBytes()
                     await("chat") { entry(other) != null }
                     when (stage) {
+                        "story-backfill", "story-update" -> ownStory(other)
                         "prepare" -> prepare(other)
                         "offline", "upgrade", "offline-again" -> exercise(other, activity)
                         else -> error("unknown stage")
@@ -107,6 +108,29 @@ class LinkedJourneys : Instrumentation() {
         await("history") { entry(other)?.request == false && runBlocking { core.messages(other, null, 50u).size == 2 } }
         file("peer").writeBytes(other)
         file("build").writeText(build.toString())
+    }
+
+    private suspend fun ownStory(other: ByteArray) {
+        step = "check linked posts"
+        val wanted = if (stage == "story-backfill") "Sunrise" else "Moonrise"
+        await("own story on tablet") {
+            runBlocking { core.stories().any { it.author.contentEquals(me) && it.text == wanted } }
+        }
+        val post = core.stories().single { it.author.contentEquals(me) && it.text == wanted }
+        check(core.closeFriends().isEmpty())
+        if (stage == "story-backfill") {
+            val image = core.storyMedia(me, post.id)
+            check(image.isNotEmpty() && image.contentEquals(core.storyMedia(me, post.id)))
+            check(core.stories().count { it.author.contentEquals(me) } == 1)
+        } else {
+            check(core.stories().count { it.author.contentEquals(me) } == 2)
+            step = "delete"
+            check(core.deleteStory(post.id) == 0u)
+            step = "publish"
+            check(core.postStory(listOf(other), "Tablet sunset", 1u, 0u, "", ByteArray(0)) == 1u)
+            core.sendText(other, "From tablet", null, null)
+            SystemClock.sleep(2000)
+        }
     }
 
     private suspend fun prepare(other: ByteArray) {

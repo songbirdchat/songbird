@@ -604,3 +604,38 @@ fn story_controls_only_carry_one_id() {
         assert!(seal(&c, None).is_err());
     }
 }
+
+#[test]
+fn own_story_sync_has_a_bounded_audience_and_unambiguous_deletion() {
+    let mut update = schema::OwnStorySync {
+        id: vec![7; 16],
+        sent_at_ms: 123,
+        post: Some(schema::Story {
+            text: "sky".into(),
+            ..Default::default()
+        }),
+        audience: vec![vec![2; 16]],
+        deleted: false,
+    };
+    let valid = |u: &schema::OwnStorySync| {
+        let mut c = text_content("unused");
+        c.body = Some(Body::Sync(schema::SyncMessage {
+            kind: Some(schema::sync_message::Kind::OwnStory(u.clone())),
+        }));
+        validate::content(&c).is_ok()
+    };
+    assert!(valid(&update));
+    assert!(!format!("{update:?}").contains("sky"));
+    update.audience.push(vec![2; 16]);
+    assert!(!valid(&update));
+    update.audience = (1..=65).map(|i| vec![i; 16]).collect();
+    assert!(!valid(&update));
+    update.audience.clear();
+    assert!(!valid(&update));
+    update.deleted = true;
+    assert!(!valid(&update));
+    update.post = None;
+    assert!(valid(&update));
+    update.id.pop();
+    assert!(!valid(&update));
+}

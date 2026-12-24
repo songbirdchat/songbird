@@ -1,4 +1,4 @@
-//! Private, opt-out Stories. The selected audience stays on this device.
+//! Private, opt-out Stories. Only successful recipients accompany an own-device copy.
 use crate::{Core, CoreError, actor::Core as Messenger, chats::locked, kv, wire};
 use songbird_app_core::{
     attachments::{self, FileMeta},
@@ -167,8 +167,15 @@ impl Core {
         let s = self.session()?;
         let peers = s
             .actor
-            .with(move |m| m.store.remove_my_story(&id, wire::now_ms()))
+            .with(move |m| {
+                let me = m.local().account;
+                m.store.remove_my_story(&me, &id, wire::now_ms())
+            })
             .await??;
+        let _ = s
+            .actor
+            .run(move |m| Box::pin(async move { m.sync_own_story(id, true).await }))
+            .await;
         // A service may accept connections before its mailbox is ready.
         // Wait outside the actor, once per round for the entire audience.
         // Never repeat a successful submission or expand the original list.
@@ -211,22 +218,41 @@ impl Core {
                 }
             })
             .await??;
-        if let Some(media) = own {
+        let mine = own.is_some();
+        if let Some(media) = own.filter(|v| !v.is_empty()) {
             return Ok(media);
         }
         let get = move |m: &mut Messenger| {
             frames(m)?
                 .into_iter()
                 .find(|f| f.author == author && f.id == id)
-                .and_then(|f| f.post.media)
+                .map(|f| f.post.media)
                 .ok_or(CoreError::Invalid("story unavailable"))
         };
-        let pointer = s.actor.with(get).await??;
-        let bytes = attachments::download(&s.net, &pointer).await?;
-        if s.actor.with(get).await?? != pointer {
+        let Some(pointer) = s.actor.with(get).await?? else {
+            return if mine {
+                Ok(Vec::new())
+            } else {
+                Err(CoreError::Invalid("story unavailable"))
+            };
+        };
+        let bytes = attachments::download_unconfirmed(&s.net, &pointer).await?;
+        if s.actor.with(get).await??.as_ref() != Some(&pointer) {
             return Err(CoreError::Invalid("story changed"));
         }
-        Ok(bytes.to_vec())
+        let media = bytes.to_vec();
+        let media = if mine {
+            s.actor
+                .with(move |m| {
+                    m.store.cache_story_media(&id, wire::now_ms(), &media)?;
+                    Ok::<_, CoreError>(media)
+                })
+                .await??
+        } else {
+            media
+        };
+        attachments::confirm_download(&s.net, &pointer).await;
+        Ok(media)
     }
     /// Post privately to an explicit snapshot. Return the number of successful
     /// submissions so a partial send is never reported as a complete one.
@@ -268,7 +294,7 @@ impl Core {
             ptr.object_id = vec![0; 32];
             post.media = Some(ptr);
             validate::story(&post).map_err(|_| invalid)?;
-            let object = attachments::upload(&s.net, &sealed, peers.len() * 16).await?;
+            let object = attachments::upload(&s.net, &sealed, (peers.len() + 1) * 16).await?;
             if let Some(p) = &mut post.media {
                 p.object_id = object.to_vec();
             }
@@ -277,36 +303,61 @@ impl Core {
         let id = wire::random();
         let sent = wire::now_ms();
         let mut local = Some(bytes);
-        for to in peers {
-            let media = local.take();
-            let item = post.clone();
-            let delivered = s
-                .actor
-                .run(move |m| {
-                    Box::pin(async move {
-                        if audience(m, &[to]).is_err()
-                            || (media.is_none()
-                                && !m
-                                    .store
-                                    .my_stories(m.local().account, wire::now_ms())?
-                                    .iter()
-                                    .any(|f| f.id == id))
-                            || m.send_story(&to, id, sent, item.clone()).await.is_err()
-                        {
-                            return Ok::<_, CoreError>((false, media));
-                        }
-                        m.store.record_story_send(
-                            &id,
-                            &to,
-                            media.as_deref().map(|bytes| (&item, bytes)),
-                            sent,
-                        )?;
-                        Ok((true, None))
+        let mut pending = peers;
+        for delay in [0, 1, 2] {
+            if pending.is_empty() {
+                break;
+            }
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            }
+            for to in std::mem::take(&mut pending) {
+                let media = local.take();
+                let item = post.clone();
+                let delivered = s
+                    .actor
+                    .run(move |m| {
+                        Box::pin(async move {
+                            if audience(m, &[to]).is_err()
+                                || (media.is_none()
+                                    && !m
+                                        .store
+                                        .my_stories(m.local().account, wire::now_ms())?
+                                        .iter()
+                                        .any(|f| f.id == id))
+                            {
+                                return Ok::<_, CoreError>((false, media, false));
+                            }
+                            if let Err(e) = m.send_story(&to, id, sent, item.clone()).await {
+                                return Ok((
+                                    false,
+                                    media,
+                                    matches!(e, songbird_app_core::Error::Server(503)),
+                                ));
+                            }
+                            m.store.record_story_send(
+                                &id,
+                                &to,
+                                media.as_deref().map(|bytes| (&item, bytes)),
+                                sent,
+                            )?;
+                            Ok((true, None, false))
+                        })
                     })
-                })
-                .await??;
-            local = delivered.1;
-            count += u32::from(delivered.0);
+                    .await??;
+                local = delivered.1;
+                count += u32::from(delivered.0);
+                if delivered.2 && delay < 2 {
+                    pending.push(to);
+                }
+            }
+        }
+        // Recipient success must not be rolled back by an unavailable companion.
+        if count > 0 {
+            let _ = s
+                .actor
+                .run(move |m| Box::pin(async move { m.sync_own_story(id, false).await }))
+                .await;
         }
         Ok(count)
     }

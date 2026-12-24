@@ -72,6 +72,7 @@ import chat.songbird.core.ChatEntry
 import chat.songbird.core.ChatKind
 import chat.songbird.core.StoryFrame
 import chat.songbird.design.PresenceAvatar
+import chat.songbird.design.sb
 import chat.songbird.design.toast
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -182,9 +183,9 @@ internal fun StoryRail(rail: StoryRailState) {
             StoryBadge(AppModel.profile.name, me, AppModel.myPhoto, mine, mine = true) { rail.watching = Id.of(me) }
         }
         Column(Modifier.clickable { rail.studio = true }, horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(62.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), CircleShape),
-                contentAlignment = Alignment.Center) { Glyph(Icon.Plus, 26.dp, MaterialTheme.colorScheme.primary) }
-            Text(if (mine != null) "Add more" else "Add story", fontSize = 12.sp)
+            Box(Modifier.size(62.dp).background(sb.primary.copy(alpha = 0.14f), CircleShape),
+                contentAlignment = Alignment.Center) { Glyph(Icon.Plus, 26.dp, sb.primary) }
+            Text(if (mine != null) "Add more" else "Add story", color = sb.fg, fontSize = 12.sp)
         }
         if (byAuthor.isNotEmpty()) AppModel.chats.forEach { chat ->
             if (!chat.allowed()) return@forEach

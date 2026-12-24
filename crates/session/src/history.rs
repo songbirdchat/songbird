@@ -80,6 +80,21 @@ pub(crate) fn send_after_link(shared: Arc<Shared>, session: Arc<Session>, device
             match send(&shared, &session, device).await {
                 Ok(n) => {
                     log::info!("history sent to a new device: {n} messages");
+                    // Send live own posts separately. They never enter a backup or chat history.
+                    if let Ok(Ok(frames)) = session
+                        .actor
+                        .with(|m| m.store.my_stories(m.local().account, wire::now_ms()))
+                        .await
+                    {
+                        for frame in frames {
+                            let _ = session
+                                .actor
+                                .run(move |m| {
+                                    Box::pin(async move { m.sync_own_story(frame.id, false).await })
+                                })
+                                .await;
+                        }
+                    }
                     return;
                 }
                 Err(e) => {

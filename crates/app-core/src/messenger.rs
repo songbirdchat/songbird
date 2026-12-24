@@ -2921,6 +2921,46 @@ impl<N: Net> Messenger<N> {
         }
     }
 
+    /// Mirror a published frame or removal silently to the account's other devices.
+    /// # Errors
+    /// Device directory, storage, or private delivery failure.
+    pub async fn sync_own_story(&mut self, id: [u8; 16], deleted: bool) -> Result<()> {
+        let now = now_ms();
+        let mut update = schema::OwnStorySync {
+            id: id.to_vec(),
+            sent_at_ms: now,
+            deleted,
+            ..Default::default()
+        };
+        let mut ttl = 86_400;
+        if !deleted {
+            let Some(frame) = self
+                .store
+                .my_stories(self.local.account, now)?
+                .into_iter()
+                .find(|f| f.id == id)
+            else {
+                return Ok(());
+            };
+            update.audience = self.store.story_recipients(&id, now)?;
+            if update.audience.is_empty() {
+                return Ok(());
+            }
+            update.post = Some(frame.post);
+            update.sent_at_ms = frame.expires_ms.saturating_sub(86_400_000);
+            ttl = u32::try_from(frame.expires_ms.saturating_sub(now).div_ceil(1000))
+                .unwrap_or(86_400)
+                .clamp(1, 86_400);
+        }
+        self.send_own_expiring(
+            Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::OwnStory(update)),
+            }),
+            ttl,
+        )
+        .await
+    }
+
     /// Deliver one private story frame to an accepted peer, without a chat entry.
     ///
     /// # Errors
@@ -3052,6 +3092,8 @@ impl<N: Net> Messenger<N> {
         };
         let accepting = share_profile_key
             && matches!(&content.body, Some(Body::RequestResponse(r)) if r.action == i32::from(schema::request_response::Action::Accept));
+        let retry_list =
+            accepting || matches!(&content.body, Some(Body::Story(_) | Body::StoryDelete(_)));
         let idem = *random::<16>()?;
         let mut refreshed = None;
         loop {
@@ -3064,10 +3106,10 @@ impl<N: Net> Messenger<N> {
             self.save_sessions_of(to, targets)?;
             match self.submit(to, idem, hints, recipients).await?.0 {
                 SendStatus::Accepted => return Ok(()),
-                // A mismatch guarantees non-storage. Retry an acceptance once with
+                // A mismatch guarantees non-storage. Retry these controls once with
                 // the same content and idempotency key after verifying the list.
                 // Keep sessions if only the send replica lags the signed list.
-                SendStatus::DeviceMismatch(m) if accepting && refreshed.is_none() => {
+                SendStatus::DeviceMismatch(m) if retry_list && refreshed.is_none() => {
                     let mut fresh = devices.to_vec();
                     if !self.refresh_recipients(to, &m, &mut fresh).await? {
                         self.net.wait_for_directory().await;
@@ -3081,12 +3123,12 @@ impl<N: Net> Messenger<N> {
                     }
                     return Err(Error::Server(409));
                 }
-                // Story retractions have no ordinary chat outbox. Surface a
-                // temporary refusal so the session can retry the same deletion.
+                // Stories have no ordinary chat outbox. Only retry explicit
+                // short service refusals, never an ambiguous network error.
                 SendStatus::Rejected {
                     reason: RejectReason::Unavailable,
                     retry_after_ms: 0..=1_000,
-                } if matches!(&content.body, Some(Body::StoryDelete(_))) => {
+                } if matches!(&content.body, Some(Body::Story(_) | Body::StoryDelete(_))) => {
                     return Err(Error::Server(503));
                 }
                 SendStatus::Rejected { .. } => return Err(Error::Server(0)),
@@ -4392,6 +4434,12 @@ impl<N: Net> Messenger<N> {
                     }
                     _ => Ok(Received::Nothing),
                 }
+            }
+            Some(Body::Sync(SyncMessage {
+                kind: Some(sync_message::Kind::OwnStory(update)),
+            })) if account == self.local.account && dec.device != self.local.device => {
+                self.store.receive_own_story(&account, update, now_ms())?;
+                Ok(Received::Nothing)
             }
             Some(Body::StoryView(id)) if account != self.local.account => {
                 self.store.receive_story_view(

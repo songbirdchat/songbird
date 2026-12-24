@@ -538,7 +538,19 @@ message SyncMessage {
     CallLive call_live = 11;
     DeviceNameSync device_name = 12;
     HistoryTransfer history = 13;
+    OwnStorySync own_story = 14;
   }
+}
+
+// Authenticated other devices of this account only. The audience contains
+// exactly the successful deliveries, never the private close-friends list.
+// Deletion carries only the id and timestamp. Never forward outside this account.
+message OwnStorySync {
+  bytes id = 1;
+  uint64 sent_at_ms = 2;
+  Story post = 3;
+  repeated bytes audience = 4;
+  bool deleted = 5;
 }
 
 // The chats and messages a device just linked starts with: the main phone writes them

@@ -765,7 +765,7 @@ pub mod request_response {
 pub struct SyncMessage {
     #[prost(
         oneof = "sync_message::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"
     )]
     pub kind: Option<sync_message::Kind>,
 }
@@ -800,6 +800,8 @@ pub mod sync_message {
         DeviceName(super::DeviceNameSync),
         #[prost(message, tag = "13")]
         History(super::HistoryTransfer),
+        #[prost(message, tag = "14")]
+        OwnStory(super::OwnStorySync),
     }
 }
 
@@ -960,6 +962,21 @@ pub struct CallHistorySync {
 pub struct DeviceNameSync {
     #[prost(string, tag = "1")]
     pub name: String,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct OwnStorySync {
+    #[prost(bytes = "vec", tag = "1")]
+    pub id: Vec<u8>,
+    #[prost(uint64, tag = "2")]
+    pub sent_at_ms: u64,
+    #[prost(message, optional, tag = "3")]
+    pub post: Option<Story>,
+    #[prost(bytes = "vec", repeated, tag = "4")]
+    pub audience: Vec<Vec<u8>>,
+    #[prost(bool, tag = "5")]
+    pub deleted: bool,
 }
 
 /// The chats and messages a device just linked starts with.
@@ -1127,6 +1144,7 @@ redacted_debug!(
     CallLive,
     DeviceNameSync,
     HistoryTransfer,
+    OwnStorySync,
     CallLinkGrant,
     SentTranscript,
     ReadSync,

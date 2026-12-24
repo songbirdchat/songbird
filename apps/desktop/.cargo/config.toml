@@ -11,3 +11,11 @@ rustflags = ["-C", "link-arg=-ObjC", "-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 # the static libwebrtc, so these resolve what it needs.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "link-arg=-lgio-2.0", "-C", "link-arg=-lgobject-2.0", "-C", "link-arg=-lglib-2.0"]
+
+# The pinned Windows ARM64 WebRTC objects use the static C++ runtime.
+# Build their C++ bridge the same way. Keep WinCrypt macros out of
+# SQLCipher's C compilation where they shadow AWS-LC declarations.
+# Explicit toolchain environment variables still take precedence.
+[env]
+CXXFLAGS_aarch64_pc_windows_msvc = "-MT"
+CFLAGS_aarch64_pc_windows_msvc = "-DWIN32_LEAN_AND_ME -DNOCRYPT"

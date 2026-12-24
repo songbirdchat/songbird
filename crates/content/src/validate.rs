@@ -742,6 +742,25 @@ fn sync(s: &SyncMessage) -> R {
             check(!n.name.trim().is_empty(), "device_name.name")?;
             len(&n.name, MAX_DEVICE_NAME, "device_name.name")
         }
+        SyncKind::OwnStory(u) => {
+            id(&u.id, "own_story.id")?;
+            check(u.sent_at_ms > 0, "own_story.sent")?;
+            if u.deleted {
+                return check(
+                    u.post.is_none() && u.audience.is_empty(),
+                    "own_story.delete",
+                );
+            }
+            check((1..=64).contains(&u.audience.len()), "own_story.audience")?;
+            for (i, peer) in u.audience.iter().enumerate() {
+                id(peer, "own_story.peer")?;
+                check(
+                    !u.audience.iter().take(i).any(|p| p == peer),
+                    "own_story.duplicate",
+                )?;
+            }
+            story(some(u.post.as_ref(), "own_story.post")?)
+        }
         SyncKind::History(h) => {
             check(h.device.len() == 16, "history.device")?;
             check(h.secret.len() == KEY_LEN, "history.secret")?;
