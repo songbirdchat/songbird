@@ -61,7 +61,7 @@ ios)
   dir=$([ "$profile" = dev ] && echo debug || echo "$profile")
   out="$root/target/boltffi/apple"
   export IPHONEOS_DEPLOYMENT_TARGET=17.0
-  # From the crate's directory: Cargo reads its .cargo/config.toml (target/ffi, -ObjC) from
+  # From the crate's directory: Cargo reads its .cargo/config.toml (target/ffi) from
   # where it runs, not from --manifest-path. Each target links its own libwebrtc.
   cd "$ffi"
   for pair in aarch64-apple-ios:ios-device-arm64-release aarch64-apple-ios-sim:ios-simulator-arm64-release; do
