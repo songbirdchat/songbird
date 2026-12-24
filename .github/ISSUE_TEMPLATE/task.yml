@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose a change to Songbird.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem should this solve?
+      description: Describe the affected workflow and the current behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected behavior
+      description: Include an example of a successful outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and alternatives
+      description: Note platform requirements, privacy concerns, or workarounds.
