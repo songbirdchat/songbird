@@ -16,7 +16,12 @@ import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -86,88 +91,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.abs
-import kotlin.math.asin
-import kotlin.math.atan
-import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.ln
-import kotlin.math.log2
 import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sinh
-import kotlin.math.sqrt
-import kotlin.math.tan
 
 // Maps: OpenStreetMap vector tiles from
 // Songbird's own server, decoded and styled by the core (`core.mapTile`) and drawn here on a
 // canvas. No map company is asked anything; the server sees which tiles an address asks for,
 // never which account. A port of the iOS app's Maps.swift (itself NSH's `features/maps.rs`).
 
-/** A place on Earth, in degrees. */
-data class GeoPoint(val lat: Double, val lon: Double)
-
-/** Web Mercator, as `crates/app-core/src/maps.rs` has it: tile coordinates at zoom `z`. */
-internal object WebMercator {
-    /** A tile's side in dp. */
-    const val TILE = 256.0
-
-    fun project(p: GeoPoint, z: Double): Pair<Double, Double> {
-        val n = 2.0.pow(z)
-        val lat = p.lat.coerceIn(-85.051_128, 85.051_128) * Math.PI / 180
-        val x = (p.lon + 180) / 360 * n
-        val y = (1 - ln(tan(lat) + 1 / cos(lat)) / Math.PI) / 2 * n
-        return x to y
-    }
-
-    fun unproject(x: Double, y: Double, z: Double): GeoPoint {
-        val n = 2.0.pow(z)
-        val lon = x / n * 360 - 180
-        val lat = atan(sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI
-        return GeoPoint(lat, lon)
-    }
-
-    /** Where the centre is once the map has been dragged by (`dx`, `dy`) dp at `zoom` (NSH's pan end). */
-    fun moved(center: GeoPoint, dx: Double, dy: Double, zoom: Double): GeoPoint {
-        val fz = floor(zoom)
-        val scale = TILE * 2.0.pow(zoom - fz)
-        val (x, y) = project(center, fz)
-        return unproject(x - dx / scale, y - dy / scale, fz)
-    }
-
-    /** Metres one dp spans at `lat` and `zoom` (a tile is 256 dp). */
-    fun metersPerDp(lat: Double, zoom: Double): Double =
-        156_543.033_92 * cos(lat.coerceIn(-85.0, 85.0) * Math.PI / 180) / 2.0.pow(zoom)
-
-    /**
-     * The centre and zoom that show every place in a `w` × `h` dp map, the spread over 70% of
-     * its shorter side (as the iOS app fits); one place alone at the deepest. Zoom from 2 to 17.
-     */
-    fun fit(places: List<GeoPoint>, w: Double, h: Double): Pair<GeoPoint, Double> {
-        val xy = places.map { project(it, 0.0) }
-        val x0 = xy.minOf { it.first }
-        val x1 = xy.maxOf { it.first }
-        val y0 = xy.minOf { it.second }
-        val y1 = xy.maxOf { it.second }
-        val center = unproject((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
-        val span = maxOf(x1 - x0, y1 - y0, 1e-9) * TILE
-        val fit = log2(minOf(w, h) * 0.7 / span)
-        return center to floor(fit).coerceIn(2.0, 17.0)
-    }
-
-    /** Metres between two places (haversine). */
-    fun distance(a: GeoPoint, b: GeoPoint): Double {
-        val r = 6_371_008.8
-        val p1 = a.lat * Math.PI / 180
-        val p2 = b.lat * Math.PI / 180
-        val dp = p2 - p1
-        val dl = (b.lon - a.lon) * Math.PI / 180
-        val h = sin(dp / 2).pow(2) + cos(p1) * cos(p2) * sin(dl / 2).pow(2)
-        return 2 * r * asin(sqrt(minOf(1.0, h)))
-    }
-
-    /** The server's deepest zoom. */
-    fun maxZoom(): Double = AppModel.core?.let { runCatching { it.mapMaxZoom().toDouble() }.getOrNull() } ?: 14.0
-}
+private fun maxZoom(): Double = AppModel.core?.let { runCatching { it.mapMaxZoom().toDouble() }.getOrNull() } ?: 14.0
 
 // MARK: - Tiles
 
@@ -293,7 +225,7 @@ private object MapTiles {
      */
     fun scene(center: GeoPoint, zoom: Double, w: Double, h: Double, dark: Boolean): MapScene {
         val core = AppModel.core ?: return MapScene(dark, 0.0, WebMercator.TILE, 0.0, 0.0, emptyList(), emptyMap())
-        val iz = floor(zoom).coerceIn(0.0, WebMercator.maxZoom())
+        val iz = floor(zoom).coerceIn(0.0, maxZoom())
         val scale = WebMercator.TILE * 2.0.pow(zoom - iz)
         val (cx, cy) = WebMercator.project(center, iz)
         val tiles = ArrayList<MapScene.Tile>()
@@ -433,7 +365,7 @@ private class MapScene(
  * top left, and how many metres a dp spans.
  */
 internal class MapView(val center: GeoPoint, val zoom: Double, val width: Double, val height: Double) {
-    private val iz = floor(zoom).coerceIn(0.0, WebMercator.maxZoom())
+    private val iz = floor(zoom).coerceIn(0.0, maxZoom())
     private val scale = WebMercator.TILE * 2.0.pow(zoom - iz)
     private val c = WebMercator.project(center, iz)
 
@@ -447,7 +379,7 @@ internal class MapView(val center: GeoPoint, val zoom: Double, val width: Double
 
 /**
  * A map centred on `center` at `zoom`; `interactive` lets the person pan it (the centre follows
- * on release; `onMoving` says when a drag starts and ends) and zoom with buttons (2…18). `pin`
+ * on release; `onMoving` tracks gestures) and zoom by pinching or with buttons (2…18). `pin`
  * marks a place on it; `overlay` draws more over the tiles (people, the "you" dot).
  */
 @Composable
@@ -460,45 +392,76 @@ internal fun SongbirdMap(
     onCenter: (GeoPoint) -> Unit = {},
     onZoom: (Double) -> Unit = {},
     onMoving: (Boolean) -> Unit = {},
+    fixedPin: Boolean = false,
     overlay: (@Composable BoxScope.(MapView) -> Unit)? = null,
 ) {
     val t = sb
     val density = LocalDensity.current.density
     val measurer = rememberTextMeasurer(cacheSize = 64)
-    var drag by remember { mutableStateOf(Offset.Zero) }
-    val now by rememberUpdatedState(center)
-    val zoomNow by rememberUpdatedState(zoom)
+    var preview by remember { mutableStateOf<MapCamera?>(null) }
+    val now by rememberUpdatedState(MapCamera(center, zoom))
     val centerTo by rememberUpdatedState(onCenter)
+    val zoomTo by rememberUpdatedState(onZoom)
     val moving by rememberUpdatedState(onMoving)
     BoxWithConstraints(
         modifier
             .clipToBounds()
             .then(
                 if (!interactive) Modifier
-                else Modifier.pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { moving(true) },
-                        onDragEnd = {
-                            centerTo(WebMercator.moved(now, drag.x.toDouble(), drag.y.toDouble(), zoomNow))
-                            drag = Offset.Zero
-                            moving(false)
-                        },
-                        onDragCancel = { drag = Offset.Zero; moving(false) },
-                    ) { change, amount ->
-                        change.consume()
-                        drag += amount / density
+                else Modifier.pointerInput(density, fixedPin) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var multi = false
+                        var pan = Offset.Zero
+                        var scale = 1f
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.any { it.isConsumed }) return@awaitEachGesture
+                                if (!multi && event.changes.count { it.pressed } > 1) {
+                                    multi = true
+                                    pan = Offset.Zero
+                                }
+                                // Never treat the last finger lifting after a pinch as a new pin.
+                                if (multi && event.changes.count { it.pressed } < 2) break
+                                val locked = multi && fixedPin
+                                if (!locked) pan += event.calculatePan()
+                                scale *= event.calculateZoom()
+                                val distance = abs(1 - scale) * event.calculateCentroidSize(useCurrent = false)
+                                if (preview == null && maxOf(pan.getDistance(), distance) <= viewConfiguration.touchSlop) continue
+                                val from = preview ?: now.also { moving(true) }
+                                val anchor = if (locked || !multi) Offset.Zero else
+                                    event.calculateCentroid(useCurrent = false) - Offset(size.width / 2f, size.height / 2f)
+                                if (pan != Offset.Zero || scale != 1f) {
+                                    preview = from.transformed(
+                                        pan.x / density.toDouble(), pan.y / density.toDouble(), scale.toDouble(),
+                                        anchor.x / density.toDouble(), anchor.y / density.toDouble(),
+                                    )
+                                }
+                                pan = Offset.Zero
+                                scale = 1f
+                                event.changes.forEach { if (it.position != it.previousPosition) it.consume() }
+                            } while (event.changes.any { it.pressed })
+                            preview?.let {
+                                zoomTo(it.zoom)
+                                if (it.center != now.center) centerTo(it.center)
+                            }
+                        } finally {
+                            if (preview != null) moving(false)
+                            preview = null
+                        }
                     }
                 },
             ),
     ) {
-        val shown = if (drag == Offset.Zero) center else WebMercator.moved(center, drag.x.toDouble(), drag.y.toDouble(), zoom)
+        val shown = preview ?: now
         val dark = t.dark
         Canvas(Modifier.fillMaxSize().clearAndSetSemantics {}) {
             // Read here so a tile's arrival draws the map again.
             MapTiles.revision
-            MapTiles.scene(shown, zoom, size.width / density.toDouble(), size.height / density.toDouble(), dark).paint(this, measurer)
+            MapTiles.scene(shown.center, shown.zoom, size.width / density.toDouble(), size.height / density.toDouble(), dark).paint(this, measurer)
         }
-        val view = MapView(shown, zoom, maxWidth.value.toDouble(), maxHeight.value.toDouble())
+        val view = MapView(shown.center, shown.zoom, maxWidth.value.toDouble(), maxHeight.value.toDouble())
         overlay?.invoke(this, view)
         if (pin != null) {
             val (x, y) = view.at(pin)

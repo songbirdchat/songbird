@@ -7,15 +7,17 @@
 //! - [`moving_map`]: the map a person moves, which the location sheet (`locate.rs`) and the
 //!   live map (`live.rs`) hold, with their own marks over it ([`spot`] says where).
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, Font, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Role,
-    ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point, prelude::*,
-    px, rgb,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels,
+    Point, Role, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point,
+    prelude::*, px, rgb,
 };
 use songbird_design_tokens as dt;
 use songbird_session::{MAP_MAX_ZOOM, MapClass, MapShape};
@@ -72,6 +74,22 @@ fn moved(center: Geo, dx: f64, dy: f64, zoom: f64) -> Geo {
         (x - dx / scale).clamp(0., n),
         (y - dy / scale).clamp(0., n),
         fz,
+    )
+}
+
+/// Keep the same world point under the pointer. The picker uses the fixed pin at (0, 0).
+fn pinch(center: Geo, zoom: f64, factor: f64, anchor: (f64, f64)) -> (Geo, f64) {
+    if !factor.is_finite() || factor <= 0. {
+        return (center, zoom);
+    }
+    let level = (zoom + factor.log2()).clamp(MIN_ZOOM, MAX_ZOOM);
+    let shift = 1. - (level - zoom).exp2();
+    if shift == 0. || anchor == (0., 0.) {
+        return (center, level);
+    }
+    (
+        moved(center, anchor.0 * shift, anchor.1 * shift, level),
+        level,
     )
 }
 
@@ -645,10 +663,11 @@ impl MapIntent {
     }
 }
 
-/// A map a person moves: drag it, turn the wheel, or with the keyboard on it use the arrows
+/// A map a person moves: drag it, pinch, turn the wheel, or with the keyboard on it use the arrows
 /// and plus and minus.
 pub(super) struct Moving {
     pub(super) intent: MapIntent,
+    pub(super) fixed_pin: bool,
     pub(super) center: Geo,
     pub(super) zoom: f64,
     /// Where a drag began, and the centre then.
@@ -662,6 +681,7 @@ impl Moving {
             center,
             zoom,
             intent: MapIntent::Preview,
+            fixed_pin: false,
             drag: None,
             focus: cx.focus_handle(),
         }
@@ -691,7 +711,25 @@ pub(super) fn moving_map<V: 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let picture = map(state.center, state.zoom, w, h, pin, false, l, cx);
+    map_surface((w, h), picture, label, get, state, l, cx)
+}
+
+/// The interaction layer can be exercised with a local canvas without fetching any tiles.
+fn map_surface<V: 'static>(
+    (w, h): (f32, f32),
+    picture: gpui_kit::Div,
+    label: &str,
+    get: fn(&mut V) -> &mut Moving,
+    state: &Moving,
+    l: Look,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let midpoint = Rc::new(Cell::new(None));
+    let measured = midpoint.clone();
     div()
+        .on_children_prepainted(move |children, _, _| {
+            measured.set(children.first().map(Bounds::center));
+        })
         .id("map")
         .role(Role::Group)
         .aria_label(SharedString::from(format!(
@@ -756,6 +794,24 @@ pub(super) fn moving_map<V: 'static>(
             get(this).zoom_by(dy / 120.);
             cx.stop_propagation();
             cx.notify();
+        }))
+        .on_pinch(cx.listener(move |this, event: &PinchEvent, _, cx| {
+            let m = get(this);
+            let anchor = if m.fixed_pin {
+                (0., 0.)
+            } else {
+                let offset = event.position - midpoint.get().unwrap_or(event.position);
+                (f64::from(offset.x), f64::from(offset.y))
+            };
+            let (center, zoom) = pinch(m.center, m.zoom, 1. + f64::from(event.delta), anchor);
+            if (zoom - m.zoom).abs() > f64::EPSILON {
+                m.intent.zoom();
+                m.drag = None;
+                m.center = center;
+                m.zoom = zoom;
+                cx.notify();
+            }
+            cx.stop_propagation();
         }))
         .child(picture)
         .child(
@@ -939,6 +995,74 @@ mod tests {
         intent = MapIntent::Pinned;
         intent.zoom();
         assert_eq!(intent, MapIntent::Pinned);
+    }
+
+    #[cfg(feature = "dev-shots")]
+    #[test]
+    fn trackpad_pinch_reaches_map_and_preserves_picker_pin() {
+        struct Surface(Moving);
+        impl Render for Surface {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                map_surface(
+                    (400., 300.),
+                    div().size_full(),
+                    "Map",
+                    |v: &mut Self| &mut v.0,
+                    &self.0,
+                    look(window, cx),
+                    cx,
+                )
+            }
+        }
+        let mut app = gpui_kit::TestAppContext::single();
+        let start = Geo {
+            lat: 48.2,
+            lon: 16.3,
+        };
+        let (view, cx) = app.add_window_view(|_, cx| Surface(Moving::new(start, 12., cx)));
+        let position = point(px(280.), px(120.));
+        cx.simulate_mouse_move(position, None, gpui_kit::Modifiers::default());
+        cx.simulate_event(PinchEvent {
+            position,
+            delta: 1.,
+            ..Default::default()
+        });
+        let center = view.update(cx, |v, _| {
+            assert!((v.0.zoom - 13.).abs() < 1e-8);
+            let at = moved(start, -80., 30., 12.);
+            let (x, y) = spot(v.0.center, v.0.zoom, 400., 300., at);
+            assert!((x - 280.).abs() < 1e-5 && (y - 120.).abs() < 1e-5);
+            v.0.fixed_pin = true;
+            v.0.intent = MapIntent::Pinned;
+            v.0.center
+        });
+        cx.simulate_event(PinchEvent {
+            position,
+            delta: -0.5,
+            ..Default::default()
+        });
+        view.update(cx, |v, _| {
+            assert!((v.0.zoom - 12.).abs() < 1e-8);
+            assert_eq!(v.0.center, center);
+            assert_eq!(v.0.intent, MapIntent::Pinned);
+        });
+    }
+
+    #[test]
+    fn pinch_preserves_the_location_under_the_cursor_even_at_a_zoom_limit() {
+        let start = Geo {
+            lat: 48.2,
+            lon: 16.3,
+        };
+        for (zoom, factor, expected) in [(12., 2., 13.), (17.5, 2., 18.), (2.5, 0.25, 2.)] {
+            let at = moved(start, -80., 30., zoom);
+            let (center, level) = pinch(start, zoom, factor, (80., -30.));
+            assert!((level - expected).abs() < 1e-9);
+            let (x, y) = spot(center, level, 0., 0., at);
+            assert!((x - 80.).abs() < 1e-6 && (y + 30.).abs() < 1e-6);
+            assert_eq!(pinch(start, zoom, factor, (0., 0.)).0, start);
+        }
+        assert_eq!(pinch(start, 15., 0., (80., -30.)), (start, 15.));
     }
 
     #[test]

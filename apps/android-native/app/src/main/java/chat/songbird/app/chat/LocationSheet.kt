@@ -153,9 +153,10 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
                 if (!LocationPicker.fresh(android.os.SystemClock.elapsedRealtimeNanos(), f.elapsedRealtimeNanos) ||
                     !LocationFix.better(f, fix)
                 ) return@launch
+                val fixWasMissing = fix == null
                 fix = f
                 val p = GeoPoint(f.latitude, f.longitude)
-                if (!browsing && !moved && (zoom < 15.0 || WebMercator.distance(center, p) > 25.0)) {
+                if (!browsing && !moved && !dragging && (fixWasMissing || WebMercator.distance(center, p) > 25.0)) {
                     center = p
                     zoom = maxOf(zoom, 16.0)
                 }
@@ -295,6 +296,7 @@ internal fun LocationSheet(chatId: ByteArray, done: () -> Unit, onBack: () -> Un
                         onCenter = { if (picker.interactive && it != center) { center = it; moved = true } },
                         onZoom = { zoom = it },
                         onMoving = { dragging = it },
+                        fixedPin = true,
                         overlay = { view ->
                             here?.let { p ->
                                 val (x, y) = view.at(p)

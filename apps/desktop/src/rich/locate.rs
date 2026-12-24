@@ -97,7 +97,10 @@ pub fn open(chat: songbird_session::SendTarget, window: &mut Window, cx: &mut gp
         );
         let mut sheet = Sheet {
             chat,
-            moving: Moving::new(center, zoom, cx),
+            moving: Moving {
+                fixed_pin: true,
+                ..Moving::new(center, zoom, cx)
+            },
             input,
             search: None,
             typed_turn: 0,

@@ -3,52 +3,17 @@ import MapKit
 import Observation
 import SongbirdCore
 import SwiftUI
+import UIKit
 
 // Maps: OpenStreetMap vector tiles from Songbird's own
 // server, decoded and styled by the core (`core.mapTile`) and drawn here on a canvas. No map
 // company is asked anything; the server sees which tiles an address asks for, never which
 // account. A port of the NSH app's `features/maps.rs`.
 //
-// - `SongbirdMap`: a map at a centre and zoom; interactive (pan, zoom buttons) or a still
+// - `SongbirdMap`: a map at a centre and zoom; interactive (pan, pinch, zoom buttons) or a still
 //   preview (a location bubble).
 // - `LocationPicker`: the user moves the map under a fixed pin and sends that place.
 // - `PlaceMap`: a place's map, full screen, with its pin.
-
-/// A place on Earth, in degrees.
-struct GeoPoint: Equatable, Sendable {
-    var lat: Double
-    var lon: Double
-}
-
-/// Web Mercator, as `crates/app-core/src/maps.rs` has it: tile coordinates at zoom `z`.
-enum WebMercator {
-    /// Tile size in points.
-    static let tile: Double = 256
-
-    static func project(_ p: GeoPoint, _ z: Double) -> (x: Double, y: Double) {
-        let n = pow(2, z)
-        let lat = min(max(p.lat, -85.051_128), 85.051_128) * .pi / 180
-        let x = (p.lon + 180) / 360 * n
-        let y = (1 - log(tan(lat) + 1 / cos(lat)) / .pi) / 2 * n
-        return (x, y)
-    }
-
-    /// The inverse of `project`.
-    static func unproject(_ x: Double, _ y: Double, _ z: Double) -> GeoPoint {
-        let n = pow(2, z)
-        let lon = x / n * 360 - 180
-        let lat = atan(sinh(.pi * (1 - 2 * y / n))) * 180 / .pi
-        return GeoPoint(lat: lat, lon: lon)
-    }
-
-    /// Where the centre is once the map has been dragged by `t` points at `zoom` (NSH's pan end).
-    static func moved(_ center: GeoPoint, by t: CGSize, zoom: Double) -> GeoPoint {
-        let fz = zoom.rounded(.down)
-        let scale = tile * pow(2, zoom - fz)
-        let (x, y) = project(center, fz)
-        return unproject(x - Double(t.width) / scale, y - Double(t.height) / scale, fz)
-    }
-}
 
 // MARK: - Tiles
 
@@ -337,7 +302,7 @@ struct MapScene {
 // MARK: - The map
 
 /// A map centred on `center` at `zoom`; `interactive` lets the person pan it (the centre follows
-/// on release) and zoom with buttons (2…18). `pin` marks a place on it.
+/// on release) and zoom by pinching or with buttons (2…18). `pin` marks a place on it.
 struct SongbirdMap: View {
     @Binding var center: GeoPoint
     @Binding var zoom: Double
@@ -347,7 +312,9 @@ struct SongbirdMap: View {
     var marks: [MapMark] = []
     /// The person moved the map by hand (a live map stops following someone then).
     var onPan: (() -> Void)?
-    @State private var drag: CGSize = .zero
+    /// In the picker, pinch about the fixed pin. Only a drag may choose a new destination.
+    var fixedPin = false
+    @State private var preview: MapCamera?
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -357,13 +324,13 @@ struct SongbirdMap: View {
             // without running the reader's content again, so a map already on screen (a
             // location bubble) stayed empty once its tiles had come.
             let _ = tiles.revision
-            let shown = drag == .zero ? center : WebMercator.moved(center, by: drag, zoom: zoom)
-            let scene = tiles.scene(center: shown, zoom: zoom, size: geo.size, dark: sb.dark)
+            let shown = preview ?? MapCamera(center: center, zoom: zoom)
+            let scene = tiles.scene(center: shown.center, zoom: shown.zoom, size: geo.size, dark: sb.dark)
             ZStack(alignment: .bottomTrailing) {
                 Canvas { ctx, size in scene.paint(&ctx, size: size) }
                     .accessibilityHidden(true)
                 ForEach(marks) { mark in
-                    MarkView(mark: mark, at: scene.point(mark.at, in: geo.size), halo: halo(mark, zoom: zoom))
+                    MarkView(mark: mark, at: scene.point(mark.at, in: geo.size), halo: halo(mark, zoom: shown.zoom))
                 }
                 if let pin {
                     PinMark(at: scene.point(pin, in: geo.size))
@@ -374,6 +341,15 @@ struct SongbirdMap: View {
                     .padding(.trailing, 4)
                     .padding(.bottom, 2)
                 if interactive {
+                    MapGestures(camera: MapCamera(center: center, zoom: zoom), fixedPin: fixedPin,
+                                preview: $preview) { result in
+                        zoom = result.zoom
+                        if center != result.center {
+                            center = result.center
+                            onPan?()
+                        }
+                    }
+                    .accessibilityHidden(true)
                     VStack(spacing: 8) {
                         IconButton(.zoomIn, "Zoom in", filled: true) { zoom = min(zoom + 1, 18) }
                         IconButton(.zoomOut, "Zoom out", filled: true) { zoom = max(zoom - 1, 2) }
@@ -386,16 +362,77 @@ struct SongbirdMap: View {
         }
         .clipped()
         .contentShape(Rectangle())
-        .gesture(
-            DragGesture()
-                .onChanged { drag = $0.translation }
-                .onEnded { value in
-                    center = WebMercator.moved(center, by: value.translation, zoom: zoom)
-                    drag = .zero
-                    onPan?()
-                },
-            including: interactive ? .all : .subviews
-        )
+        .onChange(of: interactive) { _, active in if !active { preview = nil } }
+    }
+}
+
+/// Keep transient camera changes local so pin selection and nearby search only run on release.
+private struct MapGestures: UIViewRepresentable {
+    let camera: MapCamera
+    let fixedPin: Bool
+    @Binding var preview: MapCamera?
+    let commit: (MapCamera) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isMultipleTouchEnabled = true
+        let handler = context.coordinator
+        let drag = UIPanGestureRecognizer(target: handler, action: #selector(Coordinator.drag(_:)))
+        drag.maximumNumberOfTouches = 1
+        drag.delegate = handler
+        view.addGestureRecognizer(drag)
+        let pinch = UIPinchGestureRecognizer(target: handler, action: #selector(Coordinator.pinch(_:)))
+        pinch.delegate = handler
+        view.addGestureRecognizer(pinch)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.map = self }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var map: MapGestures
+        private var previous: CGPoint?
+        init(_ map: MapGestures) { self.map = map }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            gestureRecognizer.view === other.view
+        }
+
+        @objc func drag(_ gesture: UIPanGestureRecognizer) {
+            guard previous == nil else { return }
+            if gesture.state == .began || gesture.state == .changed {
+                let t = gesture.translation(in: gesture.view)
+                map.preview = map.camera.transformed(by: CGSize(width: t.x, height: t.y))
+            } else {
+                finish(gesture.state)
+            }
+        }
+
+        @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            switch gesture.state {
+            case .began, .changed:
+                let location = gesture.location(in: view)
+                let point = map.fixedPin ? CGPoint.zero :
+                    CGPoint(x: location.x - view.bounds.midX, y: location.y - view.bounds.midY)
+                let anchor = previous ?? point
+                let pan = CGSize(width: point.x - anchor.x, height: point.y - anchor.y)
+                map.preview = (map.preview ?? map.camera).transformed(by: pan, scale: gesture.scale, anchor: anchor)
+                previous = point
+                gesture.scale = 1
+            default:
+                previous = nil
+                finish(gesture.state)
+            }
+        }
+
+        private func finish(_ state: UIGestureRecognizer.State) {
+            if state == .ended, let result = map.preview { map.commit(result) }
+            map.preview = nil
+        }
     }
 }
 

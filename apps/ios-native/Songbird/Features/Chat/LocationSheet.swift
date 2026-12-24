@@ -163,7 +163,7 @@ struct LocationPicker: View {
             // and nearby results can arrive independently of the tile renderer.
             SongbirdMap(center: Binding(get: { center }, set: { point in
                 if point != center { selectedPoint = true; center = point }
-            }), zoom: $zoom, interactive: browsing || fix != nil, marks: you)
+            }), zoom: $zoom, interactive: browsing || fix != nil, marks: you, fixedPin: true)
             if moved { PinGlyph() }
             if fix == nil && !browsing {
                 VStack(spacing: 4) {
