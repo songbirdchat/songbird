@@ -1,7 +1,5 @@
-//! Profiles (PROTOCOL §4.8, §10.4): this account's, sealed under its
-//! profile key and uploaded so only contacts can open it, and the contacts' own, fetched and
-//! opened with the keys they shared. Carried over from the NSH app's `profile.rs` and
-//! `chat::refresh_profile`.
+//! Encrypted profiles and audience selection (PROTOCOL §4.8 and §10.4).
+//! The client seals its profile locally and opens contacts' profiles with their shared keys.
 //!
 //! - What is uploaded follows the audiences: about and the status go only when their audience
 //!   isn't Nobody; narrowing one to Nobody rotates the profile key, so a contact who had the old
@@ -234,22 +232,34 @@ pub(crate) async fn adopt(
     records: &crate::records::Records,
     view: &crate::observable::Observable<MyProfile>,
 ) {
+    adopt_key(actor, records, false).await;
+    adopt_profile(actor, records, view).await;
+}
+
+/// A synced record may have reached disk just before the app stopped. On
+/// startup fill a missing linked-device key only. A local rotation can be
+/// newer than the saved replica and must survive the restart.
+pub(crate) async fn adopt_key(
+    actor: &crate::actor::Actor,
+    records: &crate::records::Records,
+    startup: bool,
+) {
     if let Some(key) = records
         .get(RECORD_PROFILE_KEY)
         .and_then(|h| wire::unhex_array::<32>(&h))
     {
         let _ = actor
             .with(move |m| {
-                let same = m.profile_key().is_ok_and(|k| *k == key);
-                if same {
-                    Ok(())
-                } else {
-                    m.store.put_secret(PROFILE_KEY, &key)
+                let current = m.store.secret(PROFILE_KEY)?;
+                if (startup && (!m.linked_device || current.is_some()))
+                    || current.as_ref().is_some_and(|k| k.as_slice() == key)
+                {
+                    return Ok(());
                 }
+                m.store.put_secret(PROFILE_KEY, &key)
             })
             .await;
     }
-    adopt_profile(actor, records, view).await;
 }
 
 /// Reconciles just the profile cache, including on launch from an older store.

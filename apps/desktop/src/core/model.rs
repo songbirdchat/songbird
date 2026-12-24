@@ -95,6 +95,10 @@ pub struct AppModel {
 
 impl EventEmitter<CoreEvent> for AppModel {}
 
+/// A lagging receiver must re-read data that has no persistent observable.
+pub(crate) struct EventsMissed;
+impl EventEmitter<EventsMissed> for AppModel {}
+
 impl AppModel {
     fn new(core: &Arc<Core>, cx: &mut Context<Self>) -> Self {
         follow(cx, core.lifecycle().changes(), |this, v, _| {
@@ -157,9 +161,11 @@ impl AppModel {
                             break;
                         }
                     }
-                    // What persists is in the observables; a missed event is only a missed
-                    // moment (a typing dot, a toast).
-                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        if this.update(cx, |_, cx| cx.emit(EventsMissed)).is_err() {
+                            break;
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }

@@ -80,6 +80,7 @@ pub(crate) async fn start(
     // Older backups could checkpoint a merged replica without updating the
     // cached profile. Reconcile from the account record even if the next
     // sync finds no changes. Legacy stores without that record keep `me`.
+    profile::adopt_key(actor, records, true).await;
     profile::adopt_profile(actor, records, &views.profile).await;
     contacts::reload(records, &views.contacts);
     crate::calls_log::load(actor, &views.calls).await;

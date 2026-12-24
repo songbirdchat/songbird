@@ -255,6 +255,8 @@ impl SharedScene {
 /// What a received envelope produced, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Received {
+    /// An incoming or linked-device post was added or removed. Read the local feed.
+    StoriesChanged,
     /// A new message in a chat (1:1: the chat is the other account).
     Message(MessageRow),
     /// Another device on this account read incoming messages. Refresh badges
@@ -512,6 +514,16 @@ pub struct PollResults {
     pub closed: bool,
 }
 
+impl Received {
+    fn story_update(changed: bool) -> Self {
+        if changed {
+            Self::StoriesChanged
+        } else {
+            Self::Nothing
+        }
+    }
+}
+
 /// The client core: identity, keys, sessions and the store, over a network.
 #[derive(Debug)]
 pub struct Messenger<N> {
@@ -535,6 +547,9 @@ pub struct Messenger<N> {
     /// "Only send sealed": nothing that would name this account to a recipient goes
     /// identified. Set by the host from the synced setting.
     pub sealed_only: bool,
+    /// Linked clients receive the account profile key from synced records.
+    /// They cannot bootstrap a different key while the first sync is in flight.
+    pub linked_device: bool,
     /// The reciprocal read/play preference, applied on this actor before publishing it.
     pub(crate) read_receipts: bool,
 }
@@ -769,6 +784,7 @@ impl<N: Net> Messenger<N> {
             private_events: PrivateEvents::default(),
             access_refused: std::collections::HashMap::new(),
             sealed_only: false,
+            linked_device: false,
             read_receipts: true,
         })
     }
@@ -836,16 +852,25 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
-    /// This account's profile key, drawn on first use and kept in the store.
+    /// The main device creates the initial profile key. A linked device must
+    /// wait for the account record before doing anything that requires this key.
     pub fn profile_key(&self) -> Result<Zeroizing<[u8; 32]>> {
-        if let Some(k) = self.store.secret("profile_key")?
-            && let Ok(k) = <[u8; 32]>::try_from(k.as_slice())
-        {
-            return Ok(Zeroizing::new(k));
+        self.outgoing_profile_key()?.ok_or(Error::KeysPending)
+    }
+
+    /// The profile field on a chat message is optional. Until initial sync,
+    /// omit it so contacts keep their working key for replies and group updates.
+    fn outgoing_profile_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
+        if let Some(bytes) = self.store.secret("profile_key")? {
+            let key = bytes.as_slice().try_into().map_err(|_| Error::Storage)?;
+            return Ok(Some(Zeroizing::new(key)));
+        }
+        if self.linked_device {
+            return Ok(None);
         }
         let k = random::<32>()?;
         self.store.put_secret("profile_key", k.as_ref())?;
-        Ok(k)
+        Ok(Some(k))
     }
 
     /// Publishes the encrypted profile with this account's access key (`PUT /v1/profile`,
@@ -2507,7 +2532,7 @@ impl<N: Net> Messenger<N> {
         if *to != self.local.account {
             self.store.set_accepted(to)?;
         }
-        let profile_key = Some(*self.profile_key()?);
+        let profile_key = self.outgoing_profile_key()?.map(|k| *k);
         let (padded, commitment) =
             songbird_content::seal_with_profile_key(content, Some(franking), profile_key)
                 .map_err(|_| Error::Malformed)?;
@@ -4438,8 +4463,8 @@ impl<N: Net> Messenger<N> {
             Some(Body::Sync(SyncMessage {
                 kind: Some(sync_message::Kind::OwnStory(update)),
             })) if account == self.local.account && dec.device != self.local.device => {
-                self.store.receive_own_story(&account, update, now_ms())?;
-                Ok(Received::Nothing)
+                let changed = self.store.receive_own_story(&account, update, now_ms())?;
+                Ok(Received::story_update(changed))
             }
             Some(Body::StoryView(id)) if account != self.local.account => {
                 self.store.receive_story_view(
@@ -4450,19 +4475,19 @@ impl<N: Net> Messenger<N> {
                 Ok(Received::Nothing)
             }
             Some(Body::StoryDelete(id)) if account != self.local.account => {
-                self.store.retract_story(
+                let changed = self.store.retract_story(
                     &account,
                     id.as_slice().try_into().map_err(|_| Error::Malformed)?,
                     now_ms(),
                 )?;
-                Ok(Received::Nothing)
+                Ok(Received::story_update(changed))
             }
             Some(Body::Story(s)) if account != self.local.account => {
                 if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
                     dropped!("a story without a valid franking stamp");
                     return Ok(Received::Nothing);
                 }
-                self.store.receive_story(
+                let changed = self.store.receive_story(
                     &account,
                     &content
                         .message_id
@@ -4473,7 +4498,7 @@ impl<N: Net> Messenger<N> {
                     now_ms(),
                     s,
                 )?;
-                Ok(Received::Nothing)
+                Ok(Received::story_update(changed))
             }
             Some(Body::ProfileChanged(c)) if account != self.local.account => {
                 Ok(Received::ProfileChanged {

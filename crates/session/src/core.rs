@@ -941,6 +941,7 @@ pub(crate) async fn open_session(
                 // The vault has an account but its store is gone: nothing to open.
                 None => Err(songbird_app_core::Error::NoSession),
             }?;
+            messenger.linked_device = !primary;
             messenger.on_outbox_waiting(move |ms| {
                 let _ = waiting.send(ms);
             });

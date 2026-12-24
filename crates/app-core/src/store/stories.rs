@@ -60,20 +60,21 @@ impl Store {
         me: &[u8; 16],
         update: &songbird_content::schema::OwnStorySync,
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let start = self.story_start()?;
         let sent = update.sent_at_ms;
         let expires = sent.min(now).saturating_add(86_400_000);
         if start < 0 || sql_ms(sent) <= start || expires <= now || sent > now.saturating_add(60_000)
         {
-            return Ok(());
+            return Ok(false);
         }
         let id = arr16(&update.id)?;
         if update.deleted {
             let tx = db(self.db.transaction())?;
-            db(tx.execute("DELETE FROM my_stories WHERE id=?1", [&id]))?;
+            let deleted = db(tx.execute("DELETE FROM my_stories WHERE id=?1", [&id]))?;
             Self::remember_story_removal(&tx, me, &id, now)?;
-            return db(tx.commit());
+            db(tx.commit())?;
+            return Ok(deleted != 0);
         }
         let post = update.post.as_ref().ok_or(crate::Error::Malformed)?;
         let tx = db(self.db.transaction())?;
@@ -101,7 +102,8 @@ impl Store {
             }
             db(tx.execute("DELETE FROM my_stories WHERE rowid IN (SELECT rowid FROM my_stories ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 24)",[]))?;
         }
-        db(tx.commit())
+        db(tx.commit())?;
+        Ok(inserted != 0)
     }
 
     pub(crate) fn story_recipients(&self, id: &[u8; 16], now: u64) -> Result<Vec<Vec<u8>>> {
@@ -134,7 +136,7 @@ impl Store {
         sent: u64,
         now: u64,
         post: &Story,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let start = self.story_start()?;
         let expires = sent.min(now).saturating_add(86_400_000);
         if start < 0
@@ -144,17 +146,18 @@ impl Store {
             || !self.is_accepted(author)?
             || self.is_blocked(author)?
         {
-            return Ok(());
+            return Ok(false);
         }
         let tx = db(self.db.transaction())?;
-        db(tx.execute(
+        let inserted = db(tx.execute(
             "INSERT OR IGNORE INTO stories(author,id,expires,post) SELECT ?1,?2,?3,?4
              WHERE NOT EXISTS (SELECT 1 FROM story_removed WHERE author=?1 AND id=?2)",
             params![author, id, sql_ms(expires), post.encode_to_vec()],
         ))?;
         db(tx.execute("DELETE FROM stories WHERE rowid IN (SELECT rowid FROM stories WHERE author=?1 ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 24)",[author]))?;
         db(tx.execute("DELETE FROM stories WHERE rowid IN (SELECT rowid FROM stories ORDER BY expires DESC,rowid DESC LIMIT -1 OFFSET 512)",[]))?;
-        db(tx.commit())
+        db(tx.commit())?;
+        Ok(inserted != 0)
     }
 
     /// Save a single copy after the first successful submission. Later submissions only
@@ -287,17 +290,18 @@ impl Store {
         author: &[u8; 16],
         id: &[u8; 16],
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if !self.stories_enabled()? || !self.is_accepted(author)? || self.is_blocked(author)? {
-            return Ok(());
+            return Ok(false);
         }
         let tx = db(self.db.transaction())?;
-        db(tx.execute(
+        let deleted = db(tx.execute(
             "DELETE FROM stories WHERE author=?1 AND id=?2",
             params![author, id],
         ))?;
         Self::remember_story_removal(&tx, author, id, now)?;
-        db(tx.commit())
+        db(tx.commit())?;
+        Ok(deleted != 0)
     }
 
     fn remember_story_removal(
@@ -403,19 +407,18 @@ mod tests {
             audience: vec![peer.to_vec()],
             deleted: false,
         };
-        s.receive_own_story(&me, &u, 86_400_100)?;
+        assert!(!s.receive_own_story(&me, &u, 86_400_100)?);
         assert!(s.my_stories(me, 101)?.is_empty());
         s.set_stories_enabled(false, 101)?;
-        s.receive_own_story(&me, &u, 102)?;
+        assert!(!s.receive_own_story(&me, &u, 102)?);
         s.set_stories_enabled(true, 103)?;
-        s.receive_own_story(&me, &u, 104)?;
+        assert!(!s.receive_own_story(&me, &u, 104)?);
         assert!(s.my_stories(me, 104)?.is_empty());
         u.sent_at_ms = 105;
-        for _ in 0..2 {
-            s.receive_own_story(&me, &u, 106)?;
-        }
+        assert!(s.receive_own_story(&me, &u, 106)?);
+        assert!(!s.receive_own_story(&me, &u, 106)?);
         u.audience.push(vec![9; 16]);
-        s.receive_own_story(&me, &u, 107)?;
+        assert!(!s.receive_own_story(&me, &u, 107)?);
         assert_eq!(s.story_recipients(&id, 107)?.len(), 2);
         assert_eq!(s.my_stories(me, 107)?.len(), 1);
         assert!(s.my_stories(me, 86_400_105)?.is_empty());
@@ -423,13 +426,13 @@ mod tests {
         deletion.deleted = true;
         deletion.post = None;
         deletion.audience.clear();
-        s.receive_own_story(&me, &deletion, 108)?;
-        s.receive_own_story(&me, &u, 109)?;
+        assert!(s.receive_own_story(&me, &deletion, 108)?);
+        assert!(!s.receive_own_story(&me, &u, 109)?);
         assert!(s.my_stories(me, 109)?.is_empty());
         deletion.id = vec![4; 16];
         u.id.clone_from(&deletion.id);
-        s.receive_own_story(&me, &deletion, 110)?;
-        s.receive_own_story(&me, &u, 111)?;
+        assert!(!s.receive_own_story(&me, &deletion, 110)?);
+        assert!(!s.receive_own_story(&me, &u, 111)?);
         assert!(s.my_stories(me, 111)?.is_empty());
         Ok(())
     }
@@ -496,11 +499,11 @@ mod tests {
             s.receive_story_view(&peer, &id, 102)?;
         }
         assert_eq!(s.story_viewers(&id, 103)?, vec![peer]);
-        s.receive_story(&peer, &id, 100, 103, &post)?;
-        s.retract_story(&other, &id, 103)?;
+        assert!(s.receive_story(&peer, &id, 100, 103, &post)?);
+        assert!(!s.retract_story(&other, &id, 103)?);
         assert_eq!(s.stories(103)?.len(), 1);
-        s.retract_story(&peer, &id, 103)?;
-        s.receive_story(&peer, &id, 100, 104, &post)?;
+        assert!(s.retract_story(&peer, &id, 103)?);
+        assert!(!s.receive_story(&peer, &id, 100, 104, &post)?);
         assert!(s.stories(104)?.is_empty());
         assert_eq!(s.remove_my_story(&[9; 16], &id, 105)?, vec![peer]);
         assert!(s.my_story_media(&id, 106).is_err());
@@ -522,11 +525,11 @@ mod tests {
             ..Story::default()
         };
         let add = |s: &mut Store, t| s.receive_story(&author, &[2; 16], t, t, &post);
-        add(&mut store, 10)?;
+        assert!(!add(&mut store, 10)?);
         assert!(store.stories(10)?.is_empty());
         store.set_accepted(&author)?;
-        add(&mut store, 10)?;
-        add(&mut store, 10)?;
+        assert!(add(&mut store, 10)?);
+        assert!(!add(&mut store, 10)?);
         assert_eq!(store.stories(11)?.len(), 1);
         assert!(store.stories(86_400_010)?.is_empty());
         store.receive_story(&author, &[2; 16], 10, 86_400_010, &post)?;
@@ -534,7 +537,7 @@ mod tests {
         assert!(store.stories(86_400_010)?.is_empty());
         add(&mut store, 90_000_000)?;
         store.set_stories_enabled(false, 90_000_001)?;
-        add(&mut store, 90_000_002)?;
+        assert!(!add(&mut store, 90_000_002)?);
         store.set_stories_enabled(true, 90_000_003)?;
         store.receive_story(&author, &[2; 16], 90_000_002, 90_000_004, &post)?;
         assert!(store.stories(90_000_004)?.is_empty());

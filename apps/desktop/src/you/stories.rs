@@ -1,15 +1,17 @@
 //! The desktop private story sheet. Only fetch media for the frame being opened.
 mod photo;
+mod refresh;
 mod studio;
 
-use crate::core::model::{AppModel, model, run};
+use self::refresh::{Load, Reader};
+use crate::core::model::{AppModel, EventsMissed, model, run};
 use crate::design::{overlay, time::now_ms, toast};
 use crate::rich::sound;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
     App, Context, Entity, PathPromptOptions, RenderImage, Subscription, Window, prelude::*,
 };
-use songbird_session::{ChatItem, ChatKind, CoreError};
+use songbird_session::{ChatItem, ChatKind, CoreError, CoreEvent, Received};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ struct Stories {
     framing: photo::Framing,
     enabled: Option<bool>,
     busy: bool,
+    reader: Reader,
     frames: Vec<Item>,
     photo: Option<Arc<RenderImage>>,
     playing: Option<sound::Player>,
@@ -99,6 +102,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |v, _, event: &CoreEvent, cx| {
+                if matches!(event, CoreEvent::Received(Received::StoriesChanged)) {
+                    v.reload(Load::Feed, cx);
+                }
+            }),
+            cx.subscribe(&model, |v, _, _: &EventsMissed, cx| {
+                v.reload(Load::Feed, cx)
+            }),
             cx.observe(&words, |v, _, cx| {
                 v.align_crop(cx);
                 cx.notify();
@@ -117,6 +128,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             framing: photo::Framing::Fit,
             enabled: None,
             busy: false,
+            reader: Reader::default(),
             frames: vec![],
             photo: None,
             playing: None,
@@ -154,11 +166,7 @@ impl Stories {
         self.frames
             .retain(|f| f.label(me, app.chat(f.author), now).is_some());
         if self.frames.len() != before {
-            if !self
-                .frames
-                .iter()
-                .any(|f| self.viewing == Some((f.author, f.id)))
-            {
+            if refresh::removed(self.viewing, &self.frames) {
                 self.clear();
             }
             cx.notify();
@@ -172,11 +180,22 @@ impl Stories {
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
+        self.reload(Load::Full, cx);
+    }
+
+    fn reload(&mut self, kind: Load, cx: &mut Context<Self>) {
+        if !self.reader.start(kind) {
+            return;
+        }
         run(
             cx,
-            |core| async move {
-                let enabled = core.stories_enabled().await?;
-                let friends = core.close_friends().await?;
+            move |core| async move {
+                let settings = match kind {
+                    Load::Feed => None,
+                    Load::Full => {
+                        Some((core.stories_enabled().await?, core.close_friends().await?))
+                    }
+                };
                 let frames = core
                     .stories()
                     .await?
@@ -191,23 +210,37 @@ impl Stories {
                         mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
                     })
                     .collect::<Vec<_>>();
-                Ok::<_, CoreError>((enabled, friends, frames))
+                Ok::<_, CoreError>((settings, frames))
             },
-            |this, result, cx| {
-                this.busy = false;
+            move |this, result, cx| {
+                if let Some(next) = this.reader.finish() {
+                    this.reload(next, cx);
+                    return;
+                }
+                // A background read must never unlock another action in flight.
+                if kind == Load::Full {
+                    this.busy = false;
+                }
                 match result {
-                    Ok((enabled, friends, frames)) => {
-                        this.enabled = Some(enabled);
-                        this.friends = friends.into_iter().collect();
+                    Ok((settings, frames)) => {
+                        if let Some((enabled, friends)) = settings {
+                            this.enabled = Some(enabled);
+                            this.friends = friends.into_iter().collect();
+                        }
                         this.frames = frames;
+                        if refresh::removed(this.viewing, &this.frames) {
+                            this.clear();
+                        }
                     }
                     Err(_) => {
                         this.frames.clear();
-                        this.enabled = None;
+                        this.clear();
+                        if kind == Load::Full {
+                            this.enabled = None;
+                        }
                         toast::show("Couldn’t load stories", cx);
                     }
                 }
-                this.clear();
                 cx.notify();
             },
         );

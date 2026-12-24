@@ -554,3 +554,80 @@ fn provisioning_uses_the_account_key_when_a_record_sync_has_the_replica() {
     drop(session);
     assert!(core.stop());
 }
+
+#[test]
+fn linked_send_before_record_sync_does_not_invent_an_account_profile_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = offline(dir.path());
+    core.handle().block_on(async {
+        let session = core.session().unwrap();
+        core.send_text(PEER, "before sync".into(), None)
+            .await
+            .unwrap();
+        let (queued, waiting) = session
+            .actor
+            .with(|m| {
+                (
+                    m.store.outbox().unwrap().len(),
+                    matches!(m.profile_key(), Err(songbird_app_core::Error::KeysPending)),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(queued, 1);
+        assert!(waiting);
+
+        let key = [47; 32];
+        session.records.put(
+            crate::profile::RECORD_PROFILE_KEY,
+            Some(crate::wire::hex(&key)),
+        );
+        crate::profile::adopt(
+            &session.actor,
+            &session.records,
+            &core.shared_arc().views.profile,
+        )
+        .await;
+        core.send_text(PEER, "after sync".into(), None)
+            .await
+            .unwrap();
+        let adopted = session
+            .actor
+            .with(move |m| m.profile_key().is_ok_and(|k| *k == key))
+            .await
+            .unwrap();
+        assert!(adopted);
+    });
+    core.stop();
+}
+
+#[test]
+fn linked_restart_can_use_a_profile_record_saved_before_adoption() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = offline(dir.path());
+    let session = core.session().unwrap();
+    let key = [73; 32];
+    session.records.put(
+        crate::profile::RECORD_PROFILE_KEY,
+        Some(crate::wire::hex(&key)),
+    );
+    core.handle().block_on(session.records.save_job());
+    drop(session);
+    assert!(core.stop());
+
+    let mut config = local(dir.path());
+    config.headless = true;
+    let pass = Core::start(keychain(Ok([7; 32])), config).unwrap();
+    assert_eq!(settled(&pass), Some(Lifecycle::Ready));
+    let adopted = pass
+        .handle()
+        .block_on(
+            pass.session()
+                .unwrap()
+                .actor
+                .with(move |m| m.profile_key().is_ok_and(|k| *k == key)),
+        )
+        .unwrap();
+    assert!(adopted);
+    assert!(pass.stop());
+}

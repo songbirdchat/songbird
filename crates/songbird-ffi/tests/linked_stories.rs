@@ -11,7 +11,11 @@ mod common;
 
 use common::phone::Phone;
 use common::{random_key, servers, until};
-use songbird_session::{HistoryState, LinkStep};
+use songbird_session::{CoreEvent, HistoryState, LinkStep, Received};
+
+fn feed_changed(event: &CoreEvent) -> Option<()> {
+    matches!(event, CoreEvent::Received(Received::StoriesChanged)).then_some(())
+}
 
 /// Ben's photo: the core seals whatever bytes it is given.
 const PHOTO: &[u8] = b"\xff\xd8\xff\xe0 ben's photo \xff\xd9";
@@ -72,6 +76,7 @@ async fn own_stories_follow_the_account_across_devices() {
         .await
         .unwrap();
     assert_eq!(posted, 1);
+    ben.event(12, feed_changed).await;
     let first = ana.core.stories().await.unwrap().pop().unwrap();
     // Link after publication. Only the active frame and its delivery snapshot travel.
     let key = random_key();
@@ -128,7 +133,9 @@ async fn own_stories_follow_the_account_across_devices() {
         .find(|f| f.author == a.id && f.post.text == post)
         .unwrap()
         .id;
-    let tab = Phone::start_keyed("tablet", data.path().join("tab"), ep, key).await;
+    ben.event(12, feed_changed).await;
+    let mut tab = Phone::start_keyed("tablet", data.path().join("tab"), ep, key).await;
+    tab.event(12, feed_changed).await;
     let wait = tokio::time::timeout(std::time::Duration::from_secs(12), async {
         loop {
             if tab
@@ -150,6 +157,8 @@ async fn own_stories_follow_the_account_across_devices() {
     assert_eq!(tab.core.story_media(a.id, id).await.unwrap(), PHOTO);
     assert_eq!(tab.core.delete_story(id).await.unwrap(), 0);
     assert!(tab.core.story_media(a.id, id).await.is_err());
+    ana.event(12, feed_changed).await;
+    ben.event(12, feed_changed).await;
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
         while ana.core.stories().await.unwrap().iter().any(|f| f.id == id)
             || ben.core.stories().await.unwrap().iter().any(|f| f.id == id)
