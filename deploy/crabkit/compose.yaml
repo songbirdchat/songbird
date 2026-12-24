@@ -1,0 +1,19 @@
+# Standalone control-plane test only. Never overlay the normal calls stack.
+services:
+  crabkit:
+    image: ${CRABKIT_TEST_IMAGE:?use check.sh}
+    command: ["--threads", "1"]
+    environment:
+      LIVEKIT_KEYS: "songbirdtest: ${CRABKIT_TEST_SECRET:?use check.sh}"
+      LIVEKIT_CONFIG: ${CRABKIT_TEST_CONFIG:?use check.sh}
+    ports:
+      - "127.0.0.1::7880"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${CRABKIT_TEST_SECCOMP:?use check.sh}
+    pids_limit: 64
+    mem_limit: 512m
+    logging:
+      driver: "none"

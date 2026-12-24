@@ -1,6 +1,6 @@
 [package]
 name = "songbird-calls"
-description = "Songbird calls: LiveKit rooms, least-privilege tokens with pseudonymous identities, live call records."
+description = "Call coordination, LiveKit access tokens, and room events"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -44,6 +44,9 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# Signalling-only SFU compatibility probe, matching the calls live tests.
+futures-util.workspace = true
+sockudo-ws = { workspace = true, features = ["tokio-runtime"] }
 tokio = { workspace = true, features = ["io-util"] }
 
 [lints]

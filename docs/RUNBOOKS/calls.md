@@ -1,8 +1,50 @@
-# Calls: LiveKit, its Valkey, TURN and webhooks
+# Call connectivity and provider failures
 
-PROTOCOL §8. Covers the SFU, LiveKit's own Valkey, TURN over TLS, webhooks and
-the LiveKit API secret. **No server holds a media key**: none of these failures exposes a call's
-content; they stop or degrade calls.
+Check the LiveKit media server, its Valkey instance, TURN over TLS and webhook
+delivery independently. A failed component may interrupt calls or prevent a new
+connection. Media keys remain on the devices. See the [call protocol](../PROTOCOL.md#8-calls-and-the-call-key-schedule).
+
+## Evaluate CrabKit locally
+
+Run from the Songbird root with **a local** Docker Compose v2+ or Podman engine,
+a Linux kernel with io_uring, Git, OpenSSL and Rust. The source build uses two CPU
+cores and needs access to its upstream base images, Debian packages and Rust crates.
+Use an existing [CrabKit](https://github.com/sockudo/crabkit) checkout containing
+the revision in `deploy/crabkit/check.sh`. Its working files stay untouched.
+
+```sh
+export CRABKIT_SRC=/path/to/crabkit
+# Set CONTAINER_ENGINE=podman in the environment for native Podman.
+./deploy/crabkit/check.sh
+./deploy/crabkit/check.sh --baseline
+```
+
+The first invocation builds a local image from the pinned commit. The second runs
+the earlier image by digest. Each run generates independent test keys, starts one SFU,
+publishes one dynamic loopback signalling port and invokes the ignored `control_plane`
+test explicitly. Expect `test control_plane ... ok`. The process removes its own
+container and transient profile on exit. The local build image and build cache remain.
+Podman uses its native CLI because its Compose compatibility API interprets inline
+seccomp JSON as a filename. If io_uring is denied, stop and check the kernel and
+profile support. Never switch to privileged mode or disable seccomp.
+
+Keep this stack separate from live traffic. Do not mount Songbird service configs,
+reuse keys, point a mobile app at it or attach it to the calls Valkey. After an abrupt
+host shutdown check for the specific `songbird-crabkit-<random>` test container or
+Compose project and remove only that resource. No production rollback is necessary.
+
+Before any rollout, require all of the following.
+
+1. Prove Valkey mutual TLS with the internal CA, including refusal of invalid
+   client certificates. Re-run the two-node routing and removal test
+   in `tests/e2e/tests/calls.rs` and test node failover separately.
+2. Restrict events to the existing six webhook types and verify signatures, retries,
+   replay rejection and cleanup against `calls`. The pinned parser ignores unknown keys.
+3. Exercise TURN/TLS and UDP, verify port allocation per shard, test sender keys,
+   rotation and wrong-key failures with `tools/calls-harness`, and verify audio
+   including RED, video and screen sharing on both mobile clients.
+4. Review logs and metrics for privacy, repeat the call capacity tests under the
+   same CPU and bandwidth limits and rehearse draining and rollback before switching.
 
 ## A LiveKit node is down
 
