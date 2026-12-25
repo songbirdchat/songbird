@@ -1,6 +1,7 @@
 # Native desktop verification
 
 Use the Rust version in `rust-toolchain.toml` from the desktop directory.
+Install the Protocol Buffers compiler (`protoc`) on the build host for libsignal.
 Use a fresh development checkout and an empty account directory for testing.
 Keep the desktop lockfile, the WebRTC archive and the SQLCipher provider in sync.
 

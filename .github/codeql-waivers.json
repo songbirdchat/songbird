@@ -3,18 +3,6 @@
   "waivers": [
     {
       "rule": "rust/hard-coded-cryptographic-value",
-      "path": "crates/app-core/src/crypto/pqxdh.rs",
-      "line": "hkdf(&[0u8; 32], &ikm, &[INFO], sk.as_mut())?;",
-      "reason": "PQXDH's KDF: the HKDF salt is a zero-filled hash-length byte sequence by specification (Signal PQXDH §2.5)."
-    },
-    {
-      "rule": "rust/hard-coded-cryptographic-value",
-      "path": "crates/app-core/src/crypto/ratchet.rs",
-      "line": "hkdf(&[0u8; 32], mk, &[INFO_MK], out.as_mut())?;",
-      "reason": "The Double Ratchet's message-key expansion: a zero salt by specification (Signal Double Ratchet §5.2); the input is a single-use message key."
-    },
-    {
-      "rule": "rust/hard-coded-cryptographic-value",
       "path": "crates/app-core/src/mls/crypto.rs",
       "line": "let psk_id_hash = labeled_extract(b\"\", b\"psk_id_hash\", b\"\");",
       "reason": "HPKE's base-mode key schedule: the empty salt is mandated by RFC 9180 §5.1."

@@ -33,6 +33,8 @@ jobs:
       matrix:
         target: [client_hello, proxy_link, config_toml, id_parse, proto_client_frame, proto_server_frame, surreal_cbor, iggy_record, registration_request, pow_challenge, ed25519_key, username, prekeys, keypackages, devices, profile, kt, content, franking, mls_wire, mls_commit, group_records, attachment_decrypt, upload_grant, s3_multipart_xml, media_url, pack_manifest, gif_proxy, call_message, call_records, metadata_strip, tokens, billing_inputs, invite_link]
     steps:
+      - name: Install protoc for libsignal
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -70,6 +72,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Install protoc for libsignal
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -91,6 +95,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Install protoc for libsignal
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -111,6 +117,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Install protoc for libsignal
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

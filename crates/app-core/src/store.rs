@@ -95,7 +95,7 @@ pub struct MapTileRow {
 /// The schema version this code writes. Step 20 brings stickers, emoji and reactions
 /// and repeats steps 16 to 18, so a store from either line of work
 /// ends up whole.
-pub const SCHEMA: i64 = 22;
+pub const SCHEMA: i64 = 23;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -436,8 +436,6 @@ pub struct LocationReplyRow {
     pub at_ms: u64,
 }
 
-/// An address and its sessions, as read back.
-type Grouped = Option<(([u8; 16], [u8; 16]), Vec<Session>)>;
 /// A kept franking proof: the stamp, the franking key, the content as received.
 pub type Frank = (Vec<u8>, Vec<u8>, Vec<u8>);
 /// An installed pack as kept: (id, pack key, the manifest's encoding).
@@ -720,7 +718,15 @@ impl Store {
             ))?;
             db(tx.commit())?;
         }
-        self.migrate_newest(v)
+        self.migrate_newest(v)?;
+        if v < 23 {
+            // Previous pairwise chains cannot be imported into libsignal.
+            // Keep the device keys, prekeys, history and MLS state intact.
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch("DELETE FROM sessions; PRAGMA user_version=23;"))?;
+            db(tx.commit())?;
+        }
+        Ok(())
     }
 
     /// Schema steps 13 and later, each its own function.
@@ -2216,7 +2222,7 @@ impl Store {
         self.meta(&format!("s.{key}"))
     }
 
-    /// Saves every session with one device (newest first).
+    /// Saves the active and archived chains for one device.
     pub fn save_sessions(
         &mut self,
         sessions: &Sessions,
@@ -2224,6 +2230,21 @@ impl Store {
     ) -> Result<()> {
         let tx = db(self.db.transaction())?;
         Self::write_sessions(&tx, sessions, addr)?;
+        db(tx.commit())
+    }
+
+    /// Commit the receiving chain and any prekey consumption together.
+    pub(crate) fn save_received(
+        &self,
+        sessions: &Sessions,
+        addr: &crate::session::Address,
+        prekeys: Option<&Prekeys>,
+    ) -> Result<()> {
+        let tx = db(self.db.unchecked_transaction())?;
+        Self::write_sessions(&tx, sessions, addr)?;
+        if let Some(keys) = prekeys {
+            self.save_prekeys(keys)?;
+        }
         db(tx.commit())
     }
 
@@ -2236,15 +2257,10 @@ impl Store {
             "DELETE FROM sessions WHERE account = ?1 AND device = ?2",
             params![&addr.0[..], &addr.1[..]],
         ))?;
-        for (i, s) in sessions.get(addr).unwrap_or(&[]).iter().enumerate() {
+        if let Some(s) = sessions.get(addr) {
             db(tx.execute(
                 "INSERT INTO sessions (account, device, idx, record) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    &addr.0[..],
-                    &addr.1[..],
-                    i64::try_from(i).unwrap_or(0),
-                    &s.encode()?[..]
-                ],
+                params![&addr.0[..], &addr.1[..], 0, s.encode()],
             ))?;
         }
         Ok(())
@@ -2263,23 +2279,9 @@ impl Store {
             ))
         }))?;
         let mut out = Sessions::default();
-        let mut cur: Grouped = None;
         for row in rows {
             let (account, device, rec) = db(row)?;
-            let addr = (arr16(&account)?, arr16(&device)?);
-            let s = Session::decode(&rec)?;
-            match &mut cur {
-                Some((k, v)) if *k == addr => v.push(s),
-                _ => {
-                    if let Some((k, v)) = cur.take() {
-                        out.put(k, v);
-                    }
-                    cur = Some((addr, vec![s]));
-                }
-            }
-        }
-        if let Some((k, v)) = cur {
-            out.put(k, v);
+            out.put((arr16(&account)?, arr16(&device)?), Session::decode(&rec)?);
         }
         Ok(out)
     }
@@ -4189,6 +4191,50 @@ mod tests {
         );
         assert_eq!(s.set_devices(&a, 2, &[]).unwrap_err(), Error::Verify);
         assert_eq!(s.devices(&a).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrading_to_libsignal_discards_only_pairwise_chains() {
+        let mut store = Store::memory(&[1; 32]).unwrap();
+        let local = Local {
+            account: [1; 16],
+            device: [2; 16],
+            identity: X25519Pair::generate().unwrap(),
+        };
+        store.save_local(&local).unwrap();
+        let mut keys = Prekeys::default();
+        keys.upload(&local, true, 1, 1).unwrap();
+        let mut legacy = keys.encode().unwrap();
+        *legacy.first_mut().unwrap() = 1;
+        store.put_meta("prekeys", &legacy).unwrap();
+        let saved = msg(1, 2, 3, 10, "before upgrade");
+        store.insert_message(&saved, false).unwrap();
+        store
+            .outbox_put(&[1; 16], &[2; 16], &[3; 16], b"pending", 5)
+            .unwrap();
+        store
+            .db
+            .execute_batch(
+                "INSERT INTO sessions VALUES (zeroblob(16), zeroblob(16), 0, x'01');
+            PRAGMA user_version=22;",
+            )
+            .unwrap();
+        store.migrate().unwrap();
+        assert_eq!(store.sessions().unwrap().addresses().count(), 0);
+        assert_eq!(
+            store.local().unwrap().unwrap().identity.public(),
+            local.identity.public()
+        );
+        assert_eq!(store.prekeys().unwrap().counts(), (1, 1));
+        assert_eq!(
+            store
+                .message(&saved.author, &saved.id)
+                .unwrap()
+                .unwrap()
+                .text,
+            saved.text
+        );
+        assert_eq!(store.outbox().unwrap().len(), 1);
     }
 
     #[test]

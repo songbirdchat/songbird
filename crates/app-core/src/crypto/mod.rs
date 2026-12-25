@@ -7,12 +7,11 @@
 
 pub mod envelope;
 pub mod pqxdh;
-pub mod ratchet;
 pub mod safety;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::agreement::{self, PrivateKey, UnparsedPublicKey, X25519};
-use aws_lc_rs::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768, ML_KEM_1024};
+use aws_lc_rs::kem::{DecapsulationKey, EncapsulationKey, ML_KEM_1024};
 use aws_lc_rs::{hkdf, hmac};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -130,62 +129,23 @@ pub fn parse_x25519(bytes: &[u8]) -> Result<[u8; X25519_LEN]> {
     }
 }
 
-/// Which ML-KEM parameter set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kem {
-    /// PQXDH's prekeys (PROTOCOL §4.4).
-    MlKem1024,
-    /// The ratchet's periodic re-keying: smaller, still NIST level 3.
-    MlKem768,
-}
-
-impl Kem {
-    fn alg(self) -> &'static aws_lc_rs::kem::Algorithm<aws_lc_rs::kem::AlgorithmId> {
-        match self {
-            Self::MlKem1024 => &ML_KEM_1024,
-            Self::MlKem768 => &ML_KEM_768,
-        }
-    }
-
-    /// Encapsulation key length.
-    #[must_use]
-    pub const fn public_len(self) -> usize {
-        match self {
-            Self::MlKem1024 => 1568,
-            Self::MlKem768 => 1184,
-        }
-    }
-
-    /// Ciphertext length.
-    #[must_use]
-    pub const fn ciphertext_len(self) -> usize {
-        match self {
-            Self::MlKem1024 => 1568,
-            Self::MlKem768 => 1088,
-        }
-    }
-}
-
-/// An ML-KEM key pair: the decapsulation key's bytes (zeroed on drop) and the public key.
+/// An ML-KEM-1024 prekey pair: the decapsulation key's bytes (zeroed on drop) and the public key.
 #[derive(Clone)]
 pub struct KemPair {
-    kem: Kem,
     secret: Vec<u8>,
     public: Vec<u8>,
 }
 
 impl std::fmt::Debug for KemPair {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KemPair")
-            .field("kem", &self.kem)
-            .finish_non_exhaustive()
+        f.debug_struct("KemPair").finish_non_exhaustive()
     }
 }
 
 impl KemPair {
     /// A fresh key pair.
-    pub fn generate(kem: Kem) -> Result<Self> {
-        let dk = DecapsulationKey::generate(kem.alg()).map_err(|_| Error::Random)?;
+    pub fn generate() -> Result<Self> {
+        let dk = DecapsulationKey::generate(&ML_KEM_1024).map_err(|_| Error::Random)?;
         let public = dk
             .encapsulation_key()
             .and_then(|e| e.key_bytes())
@@ -193,28 +153,14 @@ impl KemPair {
             .as_ref()
             .to_vec();
         let secret = dk.key_bytes().map_err(|_| Error::Random)?.as_ref().to_vec();
-        Ok(Self {
-            kem,
-            secret,
-            public,
-        })
+        Ok(Self { secret, public })
     }
 
     /// From stored parts.
-    pub fn from_parts(kem: Kem, secret: Vec<u8>, public: Vec<u8>) -> Result<Self> {
-        DecapsulationKey::new(kem.alg(), &secret).map_err(|_| Error::Malformed)?;
-        EncapsulationKey::new(kem.alg(), &public).map_err(|_| Error::Malformed)?;
-        Ok(Self {
-            kem,
-            secret,
-            public,
-        })
-    }
-
-    /// The parameter set.
-    #[must_use]
-    pub fn kem(&self) -> Kem {
-        self.kem
+    pub fn from_parts(secret: Vec<u8>, public: Vec<u8>) -> Result<Self> {
+        DecapsulationKey::new(&ML_KEM_1024, &secret).map_err(|_| Error::Malformed)?;
+        EncapsulationKey::new(&ML_KEM_1024, &public).map_err(|_| Error::Malformed)?;
+        Ok(Self { secret, public })
     }
 
     /// The encapsulation key.
@@ -228,39 +174,6 @@ impl KemPair {
     pub fn secret(&self) -> &[u8] {
         &self.secret
     }
-
-    /// Decapsulates `ciphertext`.
-    pub fn decapsulate(&self, ciphertext: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-        if ciphertext.len() != self.kem.ciphertext_len() {
-            return Err(Error::Malformed);
-        }
-        let dk =
-            DecapsulationKey::new(self.kem.alg(), &self.secret).map_err(|_| Error::Malformed)?;
-        let ss = dk
-            .decapsulate(Ciphertext::from(ciphertext))
-            .map_err(|_| Error::Verify)?;
-        let mut out = Zeroizing::new([0u8; 32]);
-        out.copy_from_slice(ss.as_ref().get(..32).ok_or(Error::Verify)?);
-        Ok(out)
-    }
-}
-
-/// Encapsulates to `public` (FIPS 203's modulus check first, as the server does).
-pub fn encapsulate(kem: Kem, public: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>)> {
-    if public.len() != kem.public_len() {
-        return Err(Error::Malformed);
-    }
-    if kem == Kem::MlKem1024 {
-        let key: &[u8; 1568] = public.try_into().map_err(|_| Error::Malformed)?;
-        if !songbird_keys::kem::modulus_check(key) {
-            return Err(Error::Verify);
-        }
-    }
-    let ek = EncapsulationKey::new(kem.alg(), public).map_err(|_| Error::Verify)?;
-    let (ct, ss) = ek.encapsulate().map_err(|_| Error::Random)?;
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(ss.as_ref().get(..32).ok_or(Error::Verify)?);
-    Ok((ct.as_ref().to_vec(), out))
 }
 
 struct Len(usize);
@@ -459,17 +372,6 @@ mod tests {
         let a = X25519Pair::generate().unwrap();
         let sig = a.sign(b"m").unwrap();
         assert!(songbird_keys::xeddsa::verify(&a.public(), b"m", &sig));
-    }
-
-    #[test]
-    fn kem_round_trips_from_stored_parts() {
-        for kem in [Kem::MlKem768, Kem::MlKem1024] {
-            let k = KemPair::generate(kem).unwrap();
-            let k2 = KemPair::from_parts(kem, k.secret().to_vec(), k.public().to_vec()).unwrap();
-            let (ct, ss) = encapsulate(kem, k.public()).unwrap();
-            assert_eq!(*k2.decapsulate(&ct).unwrap(), *ss);
-            assert_eq!(k.decapsulate(&ct[1..]), Err(Error::Malformed));
-        }
     }
 
     #[test]

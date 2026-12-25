@@ -3355,11 +3355,11 @@ impl<N: Net> Messenger<N> {
         else {
             return Ok(Received::Nothing);
         };
-        self.store
-            .save_sessions(&self.sessions, &(account, device))?;
-        if dec.new_session {
-            self.store.save_prekeys(&self.prekeys)?;
-        }
+        self.store.save_received(
+            &self.sessions,
+            &(account, device),
+            dec.new_session.then_some(&self.prekeys),
+        )?;
         let Ok(opened) = songbird_content::open(&dec.plaintext) else {
             return Ok(Received::Nothing);
         };
@@ -4435,11 +4435,11 @@ impl<N: Net> Messenger<N> {
                 return Ok(Received::Nothing);
             }
         };
-        self.store
-            .save_sessions(&self.sessions, &(account, device))?;
-        if dec.new_session {
-            self.store.save_prekeys(&self.prekeys)?;
-        }
+        self.store.save_received(
+            &self.sessions,
+            &(account, device),
+            dec.new_session.then_some(&self.prekeys),
+        )?;
         let Ok(opened) = songbird_content::open(&dec.plaintext) else {
             dropped!("a message whose content doesn't open");
             return Ok(Received::Nothing);

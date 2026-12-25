@@ -4,27 +4,24 @@
 //! - **Prekeys** are generated here and uploaded in the server's format (PROTOCOL §4.4); one-time
 //!   keys leave this store when a message uses them, the signed and last-resort keys are kept
 //!   with their predecessor so messages begun against a rotated key still open.
-//! - **Sessions**: sending uses the newest session with a device; receiving tries the newest,
-//!   then up to [`ARCHIVED`] earlier ones (simultaneous starts and re-starts converge without
-//!   losing messages). An initiator repeats its PQXDH initiation on every message until the peer
-//!   answers, as libsignal does, so the first message lost does not strand the session.
+//! - **Sessions**: libsignal manages the active and archived states for each remote
+//!   device, including simultaneous starts and retransmitted initiations.
 //! - **Who sent**: [`Sessions::open`] returns the sealed layer's claim; the caller resolves the
 //!   claimed device's identity key from the sender's signed device list and passes it to
 //!   [`Sessions::decrypt`], which refuses a prekey message from any other identity and a session
 //!   message that does not authenticate under the session's keys.
 
-use std::collections::{BTreeMap, HashMap};
+mod signal;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use zeroize::Zeroizing;
 
 use crate::crypto::envelope::{self, Inner, Kind};
-use crate::crypto::pqxdh::{self, Bundle, Initiation};
-use crate::crypto::ratchet::State;
-use crate::crypto::{Kem, KemPair, Reader, X25519Pair, serialize_x25519};
+use crate::crypto::pqxdh::Bundle;
+use crate::crypto::{KemPair, Reader, X25519Pair, serialize_x25519};
 use crate::{Error, Result};
 
-/// Earlier sessions kept per device for decryption.
-pub const ARCHIVED: usize = 3;
 /// One-time keys of each kind the server holds at most (PROTOCOL §4.4).
 pub const MAX_ONE_TIME: usize = 200;
 /// One-time keys per upload at most.
@@ -50,6 +47,9 @@ pub struct Prekeys {
     one_time: BTreeMap<u32, X25519Pair>,
     one_time_kem: BTreeMap<u32, KemPair>,
     uploaded_identity: bool,
+    // Last-resort keys survive a successful initiation. Keep libsignal's
+    // (KEM id, signed key id, base key) replay markers for their lifetime.
+    seen: BTreeSet<(u32, u32, [u8; 32])>,
 }
 
 impl Prekeys {
@@ -93,13 +93,17 @@ impl Prekeys {
             self.signed.insert(0, (id, k));
             self.signed.truncate(2);
             let id = self.id();
-            let k = KemPair::generate(Kem::MlKem1024)?;
+            let k = KemPair::generate()?;
             let ser = kem_serialized(&k);
             o.extend_from_slice(&id.to_be_bytes());
             o.extend_from_slice(&ser);
             o.extend_from_slice(&local.identity.sign(&ser)?);
             self.kem.insert(0, (id, k));
             self.kem.truncate(2);
+            self.seen.retain(|(kem, signed, _)| {
+                self.kem.iter().any(|(i, _)| i == kem)
+                    && self.signed.iter().any(|(i, _)| i == signed)
+            });
         }
         if let Some(f) = o.get_mut(1) {
             *f = flags;
@@ -123,7 +127,7 @@ impl Prekeys {
         );
         for _ in 0..kem {
             let id = self.id();
-            let k = KemPair::generate(Kem::MlKem1024)?;
+            let k = KemPair::generate()?;
             let ser = kem_serialized(&k);
             o.extend_from_slice(&id.to_be_bytes());
             o.extend_from_slice(&ser);
@@ -158,7 +162,7 @@ impl Prekeys {
 
     /// Serialized for the encrypted store.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let mut o = Zeroizing::new(vec![1]);
+        let mut o = Zeroizing::new(vec![2]);
         o.extend_from_slice(&self.next_id.to_be_bytes());
         o.push(u8::from(self.uploaded_identity));
         let put_ec =
@@ -190,13 +194,19 @@ impl Prekeys {
                 crate::crypto::put_bytes32(&mut o, k.public())?;
             }
         }
+        for (kem, signed, base) in &self.seen {
+            o.extend_from_slice(&kem.to_be_bytes());
+            o.extend_from_slice(&signed.to_be_bytes());
+            o.extend_from_slice(base);
+        }
         Ok(o)
     }
 
     /// Reads what [`Self::encode`] wrote.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
-        if r.u8()? != 1 {
+        let version = r.u8()?;
+        if !matches!(version, 1 | 2) {
             return Err(Error::Malformed);
         }
         let next_id = r.u32()?;
@@ -221,13 +231,24 @@ impl Prekeys {
                 .map(|_| {
                     let id = r.u32()?;
                     let s = r.bytes32(4096)?.to_vec();
-                    let p = r.bytes32(Kem::MlKem1024.public_len())?.to_vec();
-                    Ok((id, KemPair::from_parts(Kem::MlKem1024, s, p)?))
+                    let p = r.bytes32(songbird_keys::kem::KEY_LEN)?.to_vec();
+                    Ok((id, KemPair::from_parts(s, p)?))
                 })
                 .collect()
         };
         let kem = kems(&mut r, 2)?;
         let one_time_kem = kems(&mut r, MAX_ONE_TIME)?.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        if version == 2 {
+            let (markers, tail) = r.rest().as_chunks::<40>();
+            for bytes in markers {
+                let mut marker = Reader::new(bytes);
+                seen.insert((marker.u32()?, marker.u32()?, marker.array()?));
+            }
+            if !tail.is_empty() {
+                return Err(Error::Malformed);
+            }
+        }
         r.finish()?;
         Ok(Self {
             next_id,
@@ -236,6 +257,7 @@ impl Prekeys {
             one_time,
             one_time_kem,
             uploaded_identity,
+            seen,
         })
     }
 }
@@ -246,74 +268,24 @@ fn kem_serialized(k: &KemPair) -> Vec<u8> {
     v
 }
 
-/// A session with one remote device.
+/// One libsignal session record, including its archived states.
 #[derive(Debug, Clone)]
 pub struct Session {
     /// The remote device's identity key.
     pub remote_identity: [u8; 32],
-    state: State,
-    /// Our initiation, repeated until the peer answers.
-    pending: Option<Initiation>,
-    /// The initiation that created this session on the responder's side (to recognise repeats).
-    started_by: Option<[u8; 32]>,
+    state: signal::Record,
 }
 
 impl Session {
-    /// Serialized for the encrypted store.
-    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let mut o = Zeroizing::new(vec![1]);
-        o.extend_from_slice(&self.remote_identity);
-        match &self.pending {
-            Some(i) => {
-                let mut b = Vec::new();
-                i.encode(&mut b);
-                o.push(1);
-                crate::crypto::put_bytes32(&mut o, &b)?;
-            }
-            None => o.push(0),
-        }
-        match &self.started_by {
-            Some(b) => {
-                o.push(1);
-                o.extend_from_slice(b);
-            }
-            None => o.push(0),
-        }
-        crate::crypto::put_bytes32(&mut o, &self.state.encode()?)?;
-        Ok(o)
+    /// The opaque libsignal record for encrypted local storage.
+    #[must_use]
+    pub fn encode(&self) -> &[u8] {
+        self.state.bytes()
     }
 
-    /// Reads what [`Self::encode`] wrote.
+    /// Restore and validate the session's identity and ratchet suite.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(bytes);
-        if r.u8()? != 1 {
-            return Err(Error::Malformed);
-        }
-        let remote_identity = r.array()?;
-        let pending = match r.u8()? {
-            0 => None,
-            1 => {
-                let b = r.bytes32(4096)?;
-                let mut ir = Reader::new(b);
-                let i = Initiation::decode(&mut ir)?;
-                ir.finish()?;
-                Some(i)
-            }
-            _ => return Err(Error::Malformed),
-        };
-        let started_by = match r.u8()? {
-            0 => None,
-            1 => Some(r.array()?),
-            _ => return Err(Error::Malformed),
-        };
-        let state = State::decode(r.bytes32(1 << 20)?)?;
-        r.finish()?;
-        Ok(Self {
-            remote_identity,
-            state,
-            pending,
-            started_by,
-        })
+        signal::Record::decode(bytes)
     }
 }
 
@@ -333,29 +305,23 @@ pub struct Decrypted {
     pub new_session: bool,
 }
 
-/// Every session of this device, newest first per remote device.
+/// One record per remote device.
 #[derive(Debug, Default, Clone)]
 pub struct Sessions {
-    map: HashMap<Address, Vec<Session>>,
+    map: HashMap<Address, Session>,
 }
 
 impl Sessions {
     /// Whether there is a session with `to` we can send on.
     #[must_use]
     pub fn has(&self, to: &Address) -> bool {
-        self.map
-            .get(to)
-            .and_then(|v| v.first())
-            .is_some_and(|s| s.state.can_send())
+        self.map.get(to).is_some_and(|s| s.state.can_send())
     }
 
     /// The remote identity of the current session with `to`.
     #[must_use]
     pub fn identity(&self, to: &Address) -> Option<[u8; 32]> {
-        self.map
-            .get(to)
-            .and_then(|v| v.first())
-            .map(|s| s.remote_identity)
+        self.map.get(to).map(|s| s.remote_identity)
     }
 
     /// Every address with a session.
@@ -368,69 +334,56 @@ impl Sessions {
         self.map.remove(to);
     }
 
-    /// The sessions with `to`, for the store.
+    /// The record for the store.
     #[must_use]
-    pub fn get(&self, to: &Address) -> Option<&[Session]> {
-        self.map.get(to).map(Vec::as_slice)
+    pub fn get(&self, to: &Address) -> Option<&Session> {
+        self.map.get(to)
     }
 
-    /// Restores sessions read from the store.
-    pub fn put(&mut self, to: Address, sessions: Vec<Session>) {
-        self.map.insert(to, sessions);
+    /// Restores a record read from the store.
+    pub fn put(&mut self, to: Address, session: Session) {
+        self.map.insert(to, session);
     }
 
-    /// Starts a session with a device from its fetched bundle (verifying both signatures).
+    /// Start a session after verifying both prekey signatures.
     pub fn start(&mut self, local: &Local, account: [u8; 16], bundle: &Bundle) -> Result<()> {
-        let (agreement, init) = pqxdh::initiate(&local.identity, bundle)?;
-        let state = State::initiator(&agreement.secret, agreement.ad, bundle.signed)?;
-        self.push(
-            (account, bundle.device),
+        let addr = (account, bundle.device);
+        let remote_identity = bundle.identity;
+        let prior = self
+            .get(&addr)
+            .filter(|s| s.remote_identity == remote_identity);
+        let state = signal::start(local, bundle, prior.map(|s| &s.state))?;
+        self.put(
+            addr,
             Session {
-                remote_identity: bundle.identity,
+                remote_identity,
                 state,
-                pending: Some(init),
-                started_by: None,
             },
         );
         Ok(())
     }
 
-    fn push(&mut self, to: Address, s: Session) {
-        let v = self.map.entry(to).or_default();
-        v.insert(0, s);
-        v.truncate(1 + ARCHIVED);
-    }
-
-    /// Encrypts `plaintext` for `to` (needs a session: [`Self::start`] it from a bundle first).
+    /// Advance the sender chain only after sealing succeeds.
     pub fn encrypt(&mut self, local: &Local, to: &Address, plaintext: &[u8]) -> Result<Vec<u8>> {
-        let s = self
-            .map
-            .get_mut(to)
-            .and_then(|v| v.first_mut())
-            .filter(|s| s.state.can_send())
-            .ok_or(Error::NoSession)?;
-        if s.state.peer_answered() {
-            s.pending = None;
-        }
-        let msg = s.state.encrypt(plaintext)?;
-        let (kind, body) = match &s.pending {
-            Some(init) => {
-                let mut b = Vec::with_capacity(1600 + msg.len());
-                init.encode(&mut b);
-                b.extend_from_slice(&msg);
-                (Kind::Prekey, b)
-            }
-            None => (Kind::Message, msg),
-        };
-        envelope::seal_to(
-            &s.remote_identity,
+        let session = self.map.get_mut(to).ok_or(Error::NoSession)?;
+        let (next, kind, body) = signal::encrypt(
+            local,
+            to,
+            &session.remote_identity,
+            &session.state,
+            plaintext,
+        )?;
+        let envelope = envelope::seal_to(
+            &session.remote_identity,
             &Inner {
                 account: local.account,
                 device: local.device,
                 kind,
                 body,
             },
-        )
+        )?;
+        session.state = next;
+        Ok(envelope)
     }
 
     /// Opens the sealed layer: who claims to have sent it.
@@ -452,101 +405,7 @@ impl Sessions {
         inner: Inner,
         sender_identity: Option<[u8; 32]>,
     ) -> Result<Decrypted> {
-        let addr = (inner.account, inner.device);
-        let (msg, init) = match inner.kind {
-            Kind::Message => (inner.body.as_slice(), None),
-            Kind::Prekey => {
-                let mut r = Reader::new(&inner.body);
-                let init = Initiation::decode(&mut r)?;
-                (r.rest(), Some(init))
-            }
-        };
-        if let Some(id) = sender_identity
-            && init.as_ref().is_some_and(|i| i.identity != id)
-        {
-            return Err(Error::Verify);
-        }
-        // Existing sessions first (an initiation is repeated until answered).
-        // Keep looking through simultaneous sessions before classifying a reused
-        // counter. It does not authenticate the envelope.
-        let mut reused = false;
-        if let Some(list) = self.map.get_mut(&addr) {
-            for i in 0..list.len() {
-                let Some(s) = list.get_mut(i) else { break };
-                if sender_identity.is_some_and(|id| id != s.remote_identity) {
-                    continue;
-                }
-                if let Some(init) = &init
-                    && s.started_by != Some(init.base)
-                {
-                    continue;
-                }
-                let result = s.state.decrypt(msg);
-                reused |= matches!(result, Err(Error::Duplicate));
-                if let Ok(pt) = result {
-                    if i != 0 {
-                        let s = list.remove(i);
-                        list.insert(0, s);
-                    }
-                    return Ok(Decrypted {
-                        account: inner.account,
-                        device: inner.device,
-                        plaintext: Zeroizing::new(pt),
-                        new_session: false,
-                    });
-                }
-            }
-        }
-        if reused {
-            return Err(Error::Duplicate);
-        }
-        let Some(init) = init else {
-            return Err(Error::NoSession);
-        };
-        let Some(identity) = sender_identity else {
-            return Err(Error::Verify);
-        };
-        let signed = prekeys
-            .signed(init.signed_id)
-            .ok_or(Error::UnknownPrekey)?
-            .clone();
-        let kem = prekeys
-            .kem(init.kem_id)
-            .ok_or(Error::UnknownPrekey)?
-            .clone();
-        let one_time = match init.one_time_id {
-            Some(id) => Some(
-                prekeys
-                    .one_time
-                    .get(&id)
-                    .ok_or(Error::UnknownPrekey)?
-                    .clone(),
-            ),
-            None => None,
-        };
-        let agreement = pqxdh::respond(&local.identity, &signed, &kem, one_time.as_ref(), &init)?;
-        let mut state = State::responder(&agreement.secret, agreement.ad, signed)?;
-        let pt = state.decrypt(msg)?;
-        // Only now, with the message authenticated, are one-time keys used up.
-        if let Some(id) = init.one_time_id {
-            prekeys.one_time.remove(&id);
-        }
-        prekeys.one_time_kem.remove(&init.kem_id);
-        self.push(
-            addr,
-            Session {
-                remote_identity: identity,
-                state,
-                pending: None,
-                started_by: Some(init.base),
-            },
-        );
-        Ok(Decrypted {
-            account: inner.account,
-            device: inner.device,
-            plaintext: Zeroizing::new(pt),
-            new_session: true,
-        })
+        self.receive_signal(local, prekeys, &inner, sender_identity)
     }
 }
 
@@ -736,20 +595,145 @@ mod tests {
         b.prekeys = Prekeys::decode(&b.prekeys.encode().unwrap()).unwrap();
         b.recv(&a, &e).unwrap();
         let addr = (a.local.account, a.local.device);
-        let stored: Vec<_> = b
-            .sessions
-            .get(&addr)
-            .unwrap()
-            .iter()
-            .map(|s| s.encode().unwrap())
-            .collect();
+        let stored = b.sessions.get(&addr).unwrap().encode();
         let mut fresh = Sessions::default();
-        fresh.put(
-            addr,
-            stored.iter().map(|s| Session::decode(s).unwrap()).collect(),
-        );
+        fresh.put(addr, Session::decode(stored).unwrap());
         b.sessions = fresh;
         let r = b.send(&a, b"back");
         assert_eq!(&*a.recv(&b, &r).unwrap().plaintext, b"back");
+    }
+
+    #[test]
+    fn lost_first_message_and_reordered_delivery_survive_restart() {
+        let mut a = Dev::new(1, 1);
+        let mut b = Dev::new(2, 2);
+        let bundle = b.bundle();
+        a.sessions
+            .start(&a.local, b.local.account, &bundle)
+            .unwrap();
+        let first = a.send(&b, b"one");
+        let second = a.send(&b, b"two");
+        assert!(b.recv(&a, &second).unwrap().new_session);
+        let addr = (a.local.account, a.local.device);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("client.db");
+        let store = crate::store::Store::open(&db, &[9; 32]).unwrap();
+        store
+            .save_received(&b.sessions, &addr, Some(&b.prekeys))
+            .unwrap();
+        drop(store);
+        let store = crate::store::Store::open(&db, &[9; 32]).unwrap();
+        b.sessions = store.sessions().unwrap();
+        b.prekeys = store.prekeys().unwrap();
+        let delayed = Sessions::open(&b.local, &first).unwrap();
+        let opened = b
+            .sessions
+            .decrypt(&b.local, &mut b.prekeys, delayed, None)
+            .unwrap();
+        assert_eq!(&*opened.plaintext, b"one");
+        assert!(!opened.new_session);
+        assert_eq!(b.prekeys.counts(), (1, 1));
+        let reply = b.send(&a, b"reply");
+        a.recv(&b, &reply).unwrap();
+        let early = a.send(&b, b"early");
+        let late = a.send(&b, b"late");
+        assert_eq!(&*b.recv(&a, &late).unwrap().plaintext, b"late");
+        assert_eq!(&*b.recv(&a, &early).unwrap().plaintext, b"early");
+    }
+
+    #[test]
+    fn unauthenticated_starts_leave_no_state() {
+        let mut a = Dev::new(1, 1);
+        let mut b = Dev::new(2, 2);
+        let bundle = b.bundle();
+        a.sessions
+            .start(&a.local, b.local.account, &bundle)
+            .unwrap();
+        let first = a.send(&b, b"one");
+        let mut inner = Sessions::open(&b.local, &first).unwrap();
+        assert_eq!(
+            b.sessions
+                .decrypt(&b.local, &mut b.prekeys, inner.clone(), None)
+                .unwrap_err(),
+            Error::Verify
+        );
+        let wire =
+            libsignal_protocol::PreKeySignalMessage::try_from(inner.body.as_slice()).unwrap();
+        assert_ne!(wire.message().pq_ratchet().as_slice(), [0u8; 0]);
+        // Damage the embedded SignalMessage, keeping the outer prekey fields intact.
+        let embedded = wire.message().serialized();
+        let pos = inner
+            .body
+            .windows(embedded.len())
+            .position(|w| w == embedded)
+            .unwrap();
+        inner.body[pos + embedded.len() - 1] ^= 1;
+        assert!(
+            b.sessions
+                .decrypt(
+                    &b.local,
+                    &mut b.prekeys,
+                    inner,
+                    Some(a.local.identity.public())
+                )
+                .is_err()
+        );
+        assert_eq!(b.prekeys.counts(), (2, 2));
+        assert_eq!(b.sessions.addresses().count(), 0);
+        assert!(b.recv(&a, &first).unwrap().new_session);
+    }
+
+    #[test]
+    fn last_resort_replay_marker_survives_session_removal_and_rotation() {
+        let mut a = Dev::new(1, 1);
+        let mut b = Dev::new(2, 2);
+        let mut bundle = b.bundle();
+        bundle.one_time = None;
+        let (id, key) = &b.prekeys.kem[0];
+        bundle.kem_id = *id;
+        bundle.kem = kem_serialized(key);
+        bundle.kem_sig = b.local.identity.sign(&bundle.kem).unwrap();
+        bundle.kem_one_time = false;
+        a.sessions
+            .start(&a.local, b.local.account, &bundle)
+            .unwrap();
+        let first = a.send(&b, b"first");
+        assert!(b.recv(&a, &first).unwrap().new_session);
+        b.sessions.remove(&(a.local.account, a.local.device));
+        b.prekeys.upload(&b.local, true, 0, 0).unwrap();
+        b.prekeys = Prekeys::decode(&b.prekeys.encode().unwrap()).unwrap();
+        assert_eq!(b.recv(&a, &first).unwrap_err(), Error::Duplicate);
+        a.sessions
+            .start(&a.local, b.local.account, &bundle)
+            .unwrap();
+        let next = a.send(&b, b"second");
+        assert!(b.recv(&a, &next).unwrap().new_session);
+        assert_eq!(b.prekeys.counts(), (2, 2));
+        b.prekeys.upload(&b.local, true, 0, 0).unwrap();
+        assert!(b.prekeys.seen.is_empty());
+    }
+    #[test]
+    fn pairwise_wire_size() {
+        let mut a = Dev::new(1, 1);
+        let mut b = Dev::new(2, 2);
+        let bundle = b.bundle();
+        a.sessions
+            .start(&a.local, b.local.account, &bundle)
+            .unwrap();
+        let body = [42; 256];
+        let first = a.send(&b, &body);
+        b.recv(&a, &first).unwrap();
+        let mut total = 0;
+        for _ in 0..50 {
+            let reply = b.send(&a, &body);
+            assert_eq!(a.recv(&b, &reply).unwrap().plaintext.as_slice(), body);
+            let next = a.send(&b, &body);
+            assert_eq!(b.recv(&a, &next).unwrap().plaintext.as_slice(), body);
+            total += reply.len() + next.len();
+        }
+        // Include the sealed envelope. The former format used 266,700
+        // bytes for the same 100 alternating messages after setup.
+        assert!(first.len() < 2500);
+        assert!(total < 50_000, "{total} bytes");
     }
 }
