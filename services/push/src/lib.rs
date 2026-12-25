@@ -6,7 +6,7 @@
 //! (call rings, which a backlog of message wake-ups must never delay). For each job:
 //! 1. the registration is looked up under the keyed hash of the device ID
 //!    ([`songbird_accounts::push_index`]) in the push database, the only store this service
-//! reads (it holds no registry credential); none: done (the device fetches at its next connection);
+//!    reads (it holds no registry credential); none: done (the device fetches at its next connection);
 //! 2. it is opened with the push service's X25519 key; failing to open: dead-lettered;
 //! 3. it becomes a provider [`Target`]: the APNs alert token for a message, the `PushKit` token
 //!    for a ring (none: done), FCM and Web Push as they are (a ring there is the same message as

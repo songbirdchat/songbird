@@ -4,7 +4,7 @@
 //!   (`object`) and a [`SceneFrame`]: the point of the picture kept in view, how far it is
 //!   zoomed past filling the screen, and how strongly it shows. Synced with the chat's state.
 //! - **Packs this account makes.** [`Core::create_scene_pack`] seals the pictures under a fresh
-//! pack key and uploads them through the anonymous pack service, like any pack.
+//!   pack key and uploads them through the anonymous pack service, like any pack.
 //!   A pack never changes once uploaded, so [`Core::edit_scene_pack`] makes the next one (the
 //!   pictures kept, then those added), points every chat that used the old one at the same
 //!   picture in the new one, and drops the old one here.

@@ -4,14 +4,14 @@
 //! as one MLS message in the private log, never pairwise to the
 //! message's author: receipts converging on one account right after a sealed group message
 //! would name its author to the server (Brigham and Hopper, "No safety in numbers", 2023,
-//! arXiv 2305.09799), which hides. Inside, each author's receipts are sealed to that
+//! arXiv 2305.09799). Inside, each author's receipts are sealed to that
 //! author's devices with a one-time X25519 key, so the other members see only that a receipt
 //! went, as they would see any group message.
 //!
 //! - **Small groups only** (`songbird_groups::tiers`): above 32 people every receipt would be
 //!   fanned out to over a thousand devices; there, and in channels, none are sent.
 //! - **Kept until sent**: queued in the store as the message is saved (or read, or played) and
-//! sent with the 1:1 receipts of  (soon after a delivery, on connecting, each minute);
+//!   sent alongside direct receipts after delivery, on connection and once per minute;
 //!   one group message carries everything waiting for that group.
 
 use std::collections::BTreeSet;

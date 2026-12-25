@@ -9,7 +9,7 @@
 //! - [`session`]: one connection's protocol and the ordering algorithm.
 //! - [`ordering`]: the pure ordering rule (property-tested).
 //! - The send path itself (device-list check, idempotent store, routing, push on offline) is
-//! the `songbird-send` library, shared with `api`; [`directory`] and [`push`] are
+//!   the `songbird-send` library, shared with `api`; [`directory`] and [`push`] are
 //!   re-exported from it.
 #![forbid(unsafe_code)]
 

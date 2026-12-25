@@ -8,7 +8,7 @@
 //!   chat shows the pack's cover, faintly, on this account's devices.
 //! - **Emoticons:** each picture becomes a small square named by shortcodes, unique in its
 //!   pack. Typed or picked in the composer, an emoticon goes inside the text as a picture of its
-//! own, so the other person needs no pack to see it, as a sticker travels alone.
+//!   own, so the other person needs no pack to see it, as a sticker travels alone.
 
 use prost::Message as _;
 use songbird_app_core::pack_art;

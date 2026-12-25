@@ -7,7 +7,7 @@
 //!   [`Policy`]: what the server enforces as flags, the rest ([`ClientRules`]) sealed under the
 //!   link secret. Later policies (rule changes, unlinking) go unsigned to
 //!   `PUT /v1/supervision/update` on a connection of their own, so not even a kept connection
-//! ties them to the parent's account.
+//!   ties them to the parent's account.
 //! - **The child's main phone** checks the parent's first policy against the commitment it
 //!   scanned, shows the same six digits, and installs it (`PUT /v1/supervision`). The end date
 //!   is worked out here from the age the child enters and the country's age of digital

@@ -3,7 +3,7 @@
 //! recovery key, …) under it, so app storage alone opens nothing.
 //!
 //! - **macOS**: an item in the login keychain, never synced to iCloud Keychain (the
-//! data-protection keychain needs the signed app).
+//!   data-protection keychain needs the signed app).
 //! - **Windows**: wrapped by DPAPI for this user; the wrapped bytes are the app's to keep.
 //! - **Linux**: an item in the Secret Service (GNOME Keyring, KWallet).
 

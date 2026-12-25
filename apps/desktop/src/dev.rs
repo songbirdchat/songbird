@@ -30,8 +30,7 @@
 //! - `desk <command>`: the menu bar, the menu bar icon, notifications and the windows
 //!   (`src/desktop/dev.rs` lists them);
 //! - `state`: says where the core and the window are;
-//! - `call`: says where the call is, as the call layer shows it, and the call going on on
-//! another of this account's devices;
+//! - `call`: reports call state on this device and active calls on linked devices;
 //! - `sleep <ms>`: waits.
 
 use std::io::Write as _;

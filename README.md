@@ -72,10 +72,14 @@ See [development and testing](CONTRIBUTING.md#development) for test selection an
 | [tools](tools/) · [xtask](xtask/) | Administration, load generation, code generation, and build automation |
 | [deploy](deploy/) | Local infrastructure, provisioning, and [operations](docs/RUNBOOKS/README.md) |
 
-## Security and licensing
+## Security
 
 Report vulnerabilities [privately](SECURITY.md). Keep message content, credentials, device
 identifiers, and network addresses out of public issues and test output.
 
-All rights reserved. [Workspace metadata](Cargo.toml) identifies Songbird as proprietary.
-Third-party components retain their respective licenses.
+## License
+
+Songbird is licensed under the [GNU Affero General Public License, version 3 only](LICENSE)
+(`AGPL-3.0-only`). Third-party code and assets retain their respective licenses.
+
+The license grants no trademark rights in the Songbird name or logo.

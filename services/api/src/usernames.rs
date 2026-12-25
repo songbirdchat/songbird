@@ -13,7 +13,7 @@
 //! # Lookups leak nothing beyond the answer
 //!
 //! - One answer, 404, for an unknown username, a held one, a key required but missing, a wrong
-//! key, and a username whose key-guessing budget is spent.
+//!   key, and a username whose key-guessing budget is spent.
 //! - The same work whatever the answer: the registry reads the same rows whether or not the
 //!   username exists; a lookup that carries a key always runs one Argon2id verification (against
 //!   a dummy verifier when there is nothing to check) and always touches the username's

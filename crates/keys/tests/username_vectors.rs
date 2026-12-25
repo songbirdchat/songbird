@@ -5,7 +5,7 @@
 //! - A longer sequence (empty input, a 70-byte squeeze across two blocks, absorbing after a
 //!   squeeze) printed by libsignal at commit `8be00c2` through `poksho::ShoHmacSha256`, in a tool
 //!   outside this repository's builds (libsignal is AGPL-3.0-only and is never linked here).
-//! The same tool confirmed that this SHO, with libsignal's own labels and statement,
+//!   The same tool confirmed that this SHO, with libsignal's own labels and statement,
 //!   reproduces libsignal's username hashes and proofs in all 12 cases.
 #![allow(clippy::unwrap_used, reason = "tests")]
 

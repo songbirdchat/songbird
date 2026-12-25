@@ -4,9 +4,9 @@
 //!   installed emoticons first (`Core::emoticons`, those starting with what was typed first),
 //!   then standard emoji by name and shortcode. Arrows move, Enter or Tab puts the one lit in,
 //!   Esc closes; a space right after the `:` is no suggestion.
-//! - **An emoticon** shows in the composer as its `:shortcode:` and goes inside the text as a
-//! picture of its own (U+FFFC and the pack's artwork), as Genmoji go: the other person
-//!   needs no pack.
+//! - **Custom emoticons** appear as `:shortcode:` in the composer. The outgoing message
+//!   includes a U+FFFC placeholder and the artwork so recipients can render the emoticon
+//!   without installing its pack.
 //! - **`:)` and friends** become emoji at the next space or punctuation ([`super::smileys`]);
 //!   Backspace right after brings them back.
 

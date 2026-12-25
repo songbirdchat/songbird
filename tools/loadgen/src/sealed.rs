@@ -17,7 +17,7 @@
 //! connections are used is the question being measured (`--mode`):
 //! - `fresh`: a new TCP and TLS connection for every request;
 //! - `burst`: a device's connection reused while it keeps sending, closed after 8 s unused or at
-//! 60 s of age (the apps today);
+//!   60 s of age (the apps today);
 //! - `kept`: one connection per device for the whole run, reopened only when the server closes
 //!   it (Signal's anonymous socket, as far as HTTP/1.1 can stand in for it).
 //!

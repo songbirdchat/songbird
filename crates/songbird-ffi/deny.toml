@@ -66,7 +66,7 @@ exceptions = [
 ]
 
 [licenses.private]
-# Songbird's own crates are unpublished (publish = false); their licence is chosen later.
+# Apply the dependency license policy to published crates. Songbird crates set publish = false.
 ignore = true
 
 [bans]

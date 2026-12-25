@@ -3,6 +3,7 @@ name = "songbird-bench-runtime-echo"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 description = "Per-core Tokio WebSocket echo benchmark using Sockudo"
 
 [workspace]

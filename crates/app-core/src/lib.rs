@@ -5,7 +5,7 @@
 //!
 //! - [`crypto`]: X25519, ML-KEM, HKDF and AES-256-GCM on aws-lc-rs;
 //!   PQXDH ([`crypto::pqxdh`]) and the post-quantum Double Ratchet ([`crypto::ratchet`]),
-//! implemented from Signal's published specifications (implement the protocols, do not
+//!   implemented from Signal's published specifications (implement the protocols, do not
 //!   link libsignal); the sealed per-device envelope ([`crypto::envelope`]) that carries who sent a
 //!   message, since the server never says (PROTOCOL §1.2, `Deliver` has no sender); safety numbers
 //!   ([`crypto::safety`]).

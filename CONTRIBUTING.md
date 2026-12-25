@@ -7,6 +7,12 @@ existing clients read new data and how new clients read stored data.
 Use [private reporting](SECURITY.md) for vulnerabilities. Public issues should contain
 synthetic examples only.
 
+## Licensing
+
+Submit original contributions under [AGPL-3.0-only](LICENSE). If your change includes
+third-party code or assets, identify the source and license in the pull request and
+preserve the required notices.
+
 ## Branches and pull requests
 
 Use the same change type for the branch and pull request. The title becomes the

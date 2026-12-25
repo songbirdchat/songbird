@@ -1,4 +1,4 @@
-//! Plans and entitlements (`docs/PROTOCOL.md` §12).
+//! Plans and entitlements (`docs/PROTOCOL.md` §14).
 //!
 //! One source of truth for what each plan allows, read by every service:
 //!
@@ -6,11 +6,11 @@
 //!   apps see. Validated so that a higher level never allows less than a lower one.
 //! - [`Snapshot`]: the accounts that are **not** on the default plan, with the last day they hold
 //!   their level. Only exceptions, so it stays small; everyone else is Free, unless a testing
-//! floor lifts every account to a level until a day.
+//!   floor lifts every account to a level until a day.
 //! - [`Live`]: the snapshot every request reads lock-free (`arc-swap`), replaced whole when the
 //!   registry's `entver` row changes ([`follow`]).
 //!
-//! Rules every reader keeps (finding 5):
+//! Rules for entitlement readers:
 //!
 //! - **An entitlement expires by date at the reader.** Each entry carries its last day; a reader
 //!   compares it with the clock. A stale snapshot, a failed reload or a stopped worker can never

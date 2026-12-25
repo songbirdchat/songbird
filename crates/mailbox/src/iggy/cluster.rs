@@ -5,7 +5,7 @@
 //!   on Valkey's clock (no node clock is trusted).
 //! - **Leases**: partition `p` is owned by whoever holds `lease:<p>` (`SET NX PX`, renewed and
 //!   released by compare-and-set scripts). Iggy's producer epochs still fence a writer that lost
-//! its lease but has not noticed yet: a lease is an optimisation, not the guard.
+//!   its lease but has not noticed yet: a lease is an optimisation, not the guard.
 //! - **Placement**: rendezvous hashing over the live members; the owner should be the first, its
 //!   standbys the next one and the next one in another zone.
 //! - **Copies**: a window seals records only once a standby holds its keys; a new standby gets

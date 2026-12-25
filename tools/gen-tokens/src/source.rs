@@ -1,12 +1,12 @@
 //! Inputs for the shared design tokens in `design/`.
 //!
 //! - `design/theme.json`: the base radii, the light and dark colours, and the skins' surface
-//! overrides;
+//!   overrides;
 //! - `design/source/theming.rs`: `HIGH_CONTRAST_LIGHT` and `HIGH_CONTRAST_DARK`;
 //! - `design/source/ui/skin.rs`: each skin's radii and `FULL`;
 //! - `design/source/ui/tokens.rs`: the type scale, motion and the touch target;
 //! - `design/source/features/chat/theme.rs` and `store/model.rs`: the seven chat themes, in the
-//! picker's order, and the bubble's quiet and wash strengths;
+//!   picker's order, and the bubble's quiet and wash strengths;
 //! - `design/source/features/settings/chats.rs`: the nine wallpapers.
 //!
 //! The Rust files are parsed with `syn`, never compiled or edited: they are the frozen NSH

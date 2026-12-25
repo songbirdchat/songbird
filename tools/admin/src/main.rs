@@ -7,9 +7,9 @@
 //! - `accounts import`: a static directory file as registry accounts (drills, development).
 //! - `reports`: the moderation key, and the queue of reports sealed to it.
 //! - `plans`: an operator's grant or revocation of a plan level for one account (billing),
-//! audit-logged with the account.
+//!   audit-logged with the account.
 //! - `moderation`: a decision on a franked report (dismiss, limit, suspend) and lifting a
-//! standing, audit-logged.
+//!   standing, audit-logged.
 //! - `invites create`: a batch of invite codes for early testers; `invites grant`: more
 //!   invites for one account. Codes are printed once and stored only as hashes; the audit log
 //!   records how many, never the codes.

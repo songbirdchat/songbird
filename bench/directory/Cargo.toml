@@ -3,6 +3,7 @@ name = "songbird-bench-directory"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 description = "Concurrent directory and queue benchmarks"
 
 # Standalone: its own lockfile, so candidates do not enter the workspace's vet and deny graph

@@ -1,7 +1,7 @@
 //! Favorites, recents and packs being made.
 //!
 //! - **A sticker's identity** ([`StickerKey`]) is its pack and object number; a sticker of no
-//! pack (made on a phone) has the all-zero pack and is told apart by its artwork's
+//!   pack (made on a phone) has the all-zero pack and is told apart by its artwork's
 //!   hash, so saving the same picture twice keeps one.
 //! - **Favorites and recents** keep the artwork beside the sticker, so they show and send with
 //!   nothing installed. Recents keep the newest [`MAX_RECENT`], favorites at most
