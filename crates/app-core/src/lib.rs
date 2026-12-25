@@ -3,14 +3,8 @@
 //! Everything security-critical on the device lives here, so the UI only displays state and sends
 //! intents:
 //!
-//! - [`crypto`]: X25519, ML-KEM, HKDF and AES-256-GCM on aws-lc-rs;
-//!   PQXDH ([`crypto::pqxdh`]) and the post-quantum Double Ratchet ([`crypto::ratchet`]),
-//!   implemented from Signal's published specifications (implement the protocols, do not
-//!   link libsignal); the sealed per-device envelope ([`crypto::envelope`]) that carries who sent a
-//!   message, since the server never says (PROTOCOL §1.2, `Deliver` has no sender); safety numbers
-//!   ([`crypto::safety`]).
-//! - [`session`]: one session per remote device, the prekey store, and encrypting and decrypting
-//!   whole envelopes.
+//! - [`crypto`]: prekey bundles, sealed per-device envelopes and safety numbers.
+//! - [`session`]: libsignal PQXDH and Triple Ratchet, local prekeys and session records.
 //! - [`store`]: the `SQLCipher` store.
 //!
 //! No service links this crate (the server never decrypts).

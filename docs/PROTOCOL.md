@@ -587,6 +587,44 @@ device [16] | identity [33] | signed: id u32 | key [33] | sig [64]
   Clients also see their counts with `GET /v1/keys`.
 - A client verifies both signatures with the identity key before PQXDH, as libsignal does.
 
+#### Pairwise sessions
+
+A sender first checks the bundle identity against the signed device list (§4.6).
+The client verifies both XEdDSA signatures and validates the ML-KEM public key.
+It passes the verified keys to [libsignal v0.110.0](https://github.com/signalapp/libsignal/tree/8e12b1526f34313ca1d5a59dcea355e47caecde8/rust/protocol)
+with the `mlkem1024` feature. PQXDH uses the directory's ML-KEM-1024 prekey.
+After setup the [Triple Ratchet](https://signal.org/docs/specifications/doubleratchet/#the-triple-ratchet-combining-secure-messaging-protocols-for-hybrid-security)
+combines the Double Ratchet with [SPQR](https://signal.org/blog/spqr/).
+Each message has a distinct message key. A post-quantum refresh can span
+multiple messages in each direction and depends on both peers sending.
+
+The store indexes sessions by account and device. Each device UUID maps to a
+separate libsignal service ID using the same 16 bytes, with device slot 1 and
+registration ID 1. Songbird manages device replacement through the signed
+device list and identity key. These addresses are local to Songbird.
+
+Inside the sealed envelope the sender account and device occupy 16 bytes
+each, followed by one kind byte and the unmodified libsignal serialization.
+
+| Kind | Body | When sent |
+| --- | --- | --- |
+| 3 | `PreKeySignalMessage` | Until the peer answers |
+| 4 | `SignalMessage` | On an acknowledged session |
+
+A new incoming session requires the identity from the signed device list.
+A repeated initiation can authenticate against an existing chain without
+consuming another prekey. Libsignal handles simultaneous starts and skipped
+message keys. On successful receipt the client commits the session record and
+any consumed prekeys together. For reusable last-resort prekeys it remembers
+the KEM ID, signed key ID and initiator base key until either local key retires.
+
+**Upgrade.** Update all devices together. Schema 23 clears obsolete pairwise
+chains on first open. History, identity keys, prekeys and MLS state remain.
+The next send fetches a fresh bundle. Old clients cannot read kinds 3 and 4,
+and upgraded clients reject kinds 1 and 2. Drain outstanding deliveries before
+upgrading. Undelivered old ciphertext must be resent. Older clients cannot
+open a schema 23 store.
+
 ### 4.5 MLS KeyPackages
 
 Groups add a device with one of its KeyPackages (RFC 9420 §10). The
@@ -1048,7 +1086,7 @@ of the `Send` frame (§1.2), never inside the ciphertext.
 
 ```
 Send frame (§1.2): per-device envelopes or one shared body, plus the server's fields
-  └─ envelope: the session layer's ciphertext (pairwise PQXDH and Double Ratchet, §4.4;
+  └─ envelope: the session layer's ciphertext (pairwise PQXDH and Triple Ratchet, §4.4;
      MLS for groups; the sealed layer names the sender inside it, §4.4, §4.8)
        └─ padded plaintext: encode(Plaintext) || 0x80 || 0x00*, to a multiple of 160 bytes
             └─ Plaintext { content: encode(Content), franking_key, profile_key }

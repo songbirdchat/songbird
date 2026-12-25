@@ -164,7 +164,7 @@ One subsection per component. Each threat names its mitigation and the test or p
 
 | Threat | STRIDE | Attacker | Mitigation | Test or proof |
 | --- | --- | --- | --- | --- |
-| Malicious or compromised crate | T, E | Supply chain | `Cargo.lock` + `--locked`; cargo-deny (advisories, licences, crates.io only, no OpenSSL), cargo-audit, cargo-vet (imported audits; exemptions listed) | `cargo xtask ci fast`;  |
+| Malicious or compromised crate | T, E | Supply chain | `Cargo.lock` + `--locked`; cargo-deny (advisories, licences, crates.io and two pinned Signal repositories, no OpenSSL), cargo-audit, cargo-vet (imported audits; exemptions listed) | `cargo xtask ci fast`;  |
 | Retagged action or image | T | Supply chain | Actions pinned by commit SHA; images by digest; tool downloads checksum-verified | `cargo xtask workflows` (fails on an unpinned action or an undigested docker action); `.github/workflows/*`, `deploy/bin/install-tools`,  |
 | Tampered release artifact | T, S | Supply chain, insider | Reproducible build checked twice; cosign keyless signature on `SHA256SUMS`; SLSA provenance and SBOM attestations; signed images; deploy verifies before rollout | `cargo xtask release --verify`; `deploy/bin/verify-release`;  |
 | Workflow token abuse | E | Malicious PR | Default `contents: read`; write scopes only on release/deploy jobs; `persist-credentials: false`; no `pull_request_target` or `workflow_run`; secrets only in `release.yml` and `deploy.yml`, which run only on a pushed tag or by hand; deploy needs environment approval | `cargo xtask workflows` (top-level permissions exactly `contents: read`; forbidden triggers; `secrets.` only in the two privileged workflows); CodeQL `actions` analysis |
@@ -843,7 +843,13 @@ data than of any account, plus the policy row in §1.
 - Valkey holds leases and routing without persistence: losing it costs re-subscribing and re-taking
   leases (seconds), not messages; Iggy's epochs remain the guard against two writers.
 - Iggy is pre-1.0; the Iggy SDK added 153 exempted crates to the audit backlog.
-- cargo-vet: 57 of 167 crates are exempted rather than vetted; accepted by the owner.
+- Dependency audit exemptions are tracked by version in [the cargo-vet configuration](../supply-chain/config.toml).
+- Pairwise messaging depends on Signal's Rust protocol library and SPQR. Signal
+  [does not support external integrations](https://github.com/signalapp/libsignal/blob/8e12b1526f34313ca1d5a59dcea355e47caecde8/README.md).
+  Review changes to the protocol, storage format and logging before updating
+  either pinned revision. The sealed-envelope model assumes an authenticated
+  inner channel. It makes no claim about libsignal's implementation or the
+  time needed for a post-quantum refresh.
 - Root SSH through the bastion (owner decision open).
 - The proxy is identifiable by traffic analysis; it is a reachability tool, not an anonymity tool.
 - Delivery reads devices from the account registry in SurrealDB (reloaded within a second of a

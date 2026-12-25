@@ -38,6 +38,7 @@ visible to each service, retention periods, and exceptions such as abuse reports
 ## Getting started
 
 Install Rust through [rustup](https://rustup.rs/), a C/C++ toolchain, CMake, and Perl.
+Client builds also require the Protocol Buffers compiler (`protoc`) on the host.
 Cargo selects the [pinned toolchain](rust-toolchain.toml). From a checkout, run the
 wire protocol tests and the repository checks without starting external services.
 

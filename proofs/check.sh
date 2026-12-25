@@ -5,14 +5,11 @@ set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/run" "$tmp/results" "$tmp/expected"; rmdir "$tmp"' EXIT
-for model in hybrid-step sealed sender-choice; do
+for model in sealed sender-choice; do
     "${PROVERIF:-proverif}" "$model.pv" > "$tmp/run" || { cat "$tmp/run"; exit 1; }
     grep '^RESULT ' "$tmp/run" >> "$tmp/results"
 done
 cat > "$tmp/expected" <<'RESULTS'
-RESULT not attacker(dhHidden[]) is true.
-RESULT not attacker(kemHidden[]) is true.
-RESULT not attacker(control[]) is false.
 RESULT not attacker(sender[]) is true.
 RESULT not attacker(payload[]) is true.
 RESULT event(accepted(a_1,m_1,h_1)) ==> event(sent(a_1,m_1,h_1)) is true.

@@ -55,7 +55,9 @@ Private groups use [a separate log](PROTOCOL.md#6-private-groups-v1). Review
 
 ## Native clients
 
-Build from the repository root. The mobile build script uses the BoltFFI CLI and
+Build from the repository root. Install `protobuf-compiler` on Debian or Ubuntu,
+or `brew install protobuf` on macOS. The host needs `protoc` even for cross builds.
+The mobile build script uses the BoltFFI CLI and
 bindgen versions pinned in [CI](../.github/workflows/ci.yml). It fetches the pinned
 WebRTC build and writes generated files under `target/boltffi/`.
 

@@ -1,6 +1,6 @@
 //! In-memory support log bounded by [`MAX_LINES`] and a 24-hour retention window.
 //!
-//! Every `log` record at info level or above is kept: its time, level, module and message.
+//! Signal protocol diagnostics are excluded. Other records at info level or above are kept: its time, level, module and message.
 //! Songbird logs no message content; anything else that could identify someone (email
 //! addresses, phone numbers, @usernames, IP addresses, ids, tokens, URLs, paths, quoted text,
 //! long numbers) is replaced by [`scrub`] on this device before storage or debug output, and only
@@ -81,7 +81,11 @@ struct AppLog;
 
 impl log::Log for AppLog {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        // Upstream diagnostics can contain device addresses and key material.
         metadata.level() <= log::Level::Info
+            && !metadata.target().starts_with("libsignal")
+            && !metadata.target().starts_with("signal_crypto")
+            && !metadata.target().starts_with("spqr")
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -284,6 +288,23 @@ fn scrub_word(w: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_diagnostics_never_reach_support_logs() {
+        use log::Log as _;
+        let enabled = |target| {
+            AppLog.enabled(
+                &log::Metadata::builder()
+                    .level(log::Level::Error)
+                    .target(target)
+                    .build(),
+            )
+        };
+        assert!(!enabled("libsignal_protocol::session_management"));
+        assert!(!enabled("signal_crypto"));
+        assert!(!enabled("spqr::chain"));
+        assert!(enabled("songbird::receive"));
+    }
 
     #[test]
     fn nothing_identifying_survives() {

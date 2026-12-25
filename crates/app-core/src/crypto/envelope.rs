@@ -7,14 +7,14 @@
 //! ```text
 //! version u8 (1) | ephemeral [32] | AES-256-GCM(k, nonce 0, aad = version || ephemeral || recipient) of
 //!     sender_account [16] | sender_device [16] | kind u8 | body
-//!       kind 1 (prekey):  PQXDH initiation | ratchet message
-//!       kind 2 (message): ratchet message
+//!       kind 3 (prekey):  libsignal PreKeySignalMessage
+//!       kind 4 (message): libsignal SignalMessage
 //! k = HKDF-SHA256(salt = "songbird.v1/envelope", ikm = DH(ephemeral, recipient), info = ephemeral || recipient)
 //! ```
 //!
-//! The claimed sender is only a pointer: the ratchet's AEAD (whose associated data binds both
-//! identity keys) authenticates it, and a prekey message's identity key must match the one the
-//! sender's signed device list names (checked by [`crate::session`]). The version byte is never
+//! The sender claim selects the session. Libsignal authenticates the inner message, and
+//! [`crate::session`] checks the prekey identity against the signed device list for a new
+//! session. The version byte is never
 //! `0xF5`, the prefix reserved for what the server writes.
 
 use super::{Reader, X25519Pair, hkdf, open, seal};
@@ -33,9 +33,9 @@ pub struct Inner {
     pub account: [u8; 16],
     /// The sending device.
     pub device: [u8; 16],
-    /// 1 prekey, 2 message.
+    /// Type of the serialized libsignal message.
     pub kind: Kind,
-    /// The initiation (prekey) and ratchet message.
+    /// Unmodified bytes from libsignal.
     pub body: Vec<u8>,
 }
 
@@ -43,9 +43,9 @@ pub struct Inner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Starts a session: a PQXDH initiation, then a ratchet message.
-    Prekey = 1,
+    Prekey = 3,
     /// A ratchet message in an established session.
-    Message = 2,
+    Message = 4,
 }
 
 fn key(
@@ -69,8 +69,8 @@ pub fn seal_to(recipient: &[u8; 32], inner: &Inner) -> Result<Vec<u8>> {
     pt.extend_from_slice(&inner.account);
     pt.extend_from_slice(&inner.device);
     pt.push(match inner.kind {
-        Kind::Prekey => 1,
-        Kind::Message => 2,
+        Kind::Prekey => 3,
+        Kind::Message => 4,
     });
     pt.extend_from_slice(&inner.body);
     let mut out = vec![VERSION];
@@ -102,8 +102,8 @@ pub fn open_with(identity: &X25519Pair, envelope: &[u8]) -> Result<Inner> {
     let account = r.array()?;
     let device = r.array()?;
     let kind = match r.u8()? {
-        1 => Kind::Prekey,
-        2 => Kind::Message,
+        3 => Kind::Prekey,
+        4 => Kind::Message,
         _ => return Err(Error::Malformed),
     };
     Ok(Inner {

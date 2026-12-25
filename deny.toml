@@ -46,6 +46,12 @@ confidence-threshold = 0.93
 # Per-crate exceptions, each recorded in the pull request (Iggy SDK dependencies;
 # the Valkey client).
 exceptions = [
+    # Signal Protocol and its sparse post-quantum ratchet.
+    { allow = ["AGPL-3.0-only"], crate = "libsignal-protocol" },
+    { allow = ["AGPL-3.0-only"], crate = "libsignal-core" },
+    { allow = ["AGPL-3.0-only"], crate = "libsignal-debug" },
+    { allow = ["AGPL-3.0-only"], crate = "signal-crypto" },
+    { allow = ["AGPL-3.0-only"], crate = "spqr" },
     { allow = ["Zlib"], crate = "foldhash" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
@@ -95,4 +101,7 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = [
+    "https://github.com/signalapp/libsignal",
+    "https://github.com/signalapp/SparsePostQuantumRatchet.git",
+]

@@ -1,4 +1,4 @@
-(* envelope.rs, ratchet.rs. An established honest pair with
+(* envelope.rs. The authenticated pairwise channel is abstracted. An established honest pair with
    authenticated device keys, no endpoint compromise. The outer envelope
    is publicly constructible. Acceptance also requires inner authentication.
    Equal public routing, lengths and timing are assumed. *)

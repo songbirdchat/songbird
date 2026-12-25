@@ -14,6 +14,9 @@ testflight-kt = []
 benchmark-adds = []
 
 [dependencies]
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "8e12b1526f34313ca1d5a59dcea355e47caecde8", features = ["mlkem1024"] }
+rand = "0.9"
+futures-util.workspace = true
 # Map tiles arrive gzip-encoded: inflated on the device, bounded. Pure Rust.
 flate2.workspace = true
 songbird-keys.workspace = true
