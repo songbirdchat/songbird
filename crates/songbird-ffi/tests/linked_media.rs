@@ -10,8 +10,8 @@
 
 mod common;
 
-use common::{phone::Phone, random_key, servers, until};
-use songbird_session::{HistoryState, LinkStep, MessageBody, OutgoingFile};
+use common::{phone::Phone, random_key, servers};
+use songbird_session::{LinkStep, MessageBody, OutgoingFile};
 use std::time::Duration;
 
 type Id = [u8; 16];
@@ -22,15 +22,6 @@ async fn link(primary: &Phone, companion: &Phone) {
         tokio::join!(companion.core.accept_link(), primary.core.link_device(code));
     linked.unwrap();
     assert!(matches!(accepted.unwrap(), LinkStep::Linked(_)));
-}
-
-async fn wait_for_history(companion: &Phone) {
-    until(&mut companion.core.history().changes(), 120, |h| match h {
-        HistoryState::Done { .. } => Some(()),
-        HistoryState::Failed => panic!("the history didn't come over"),
-        _ => None,
-    })
-    .await;
 }
 
 async fn verify(phone: &Phone, author: Id, id: Id, caption: &str, bytes: &[u8]) {
@@ -125,7 +116,7 @@ async fn linked_sender_reserves_downloads_for_primary_and_each_peer_device() {
     // Ben now links another device after the sender has cached his old device list.
     let tablet = Phone::start("tablet", data.path().join("tablet"), ep).await;
     link(&ben, &tablet).await;
-    wait_for_history(&tablet).await;
+    tablet.wait_for_history().await;
     tablet.core.set_metered(true);
     send(&desk, &ana, &ben, Some(&tablet), "New device").await;
     tablet.stop().await;

@@ -11,9 +11,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
+  # Required checks must also report on documentation-only pull requests.
   pull_request:
-    # A docs-only change builds nothing.
-    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 permissions:

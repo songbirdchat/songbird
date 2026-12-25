@@ -1,11 +1,14 @@
 # Pairwise messaging dependency review
 
-**Status** — All 30 package versions still require Cargo Vet review before merge.
+**Status** — Independent audits are pending for the 30 versions below.
+[Cargo Vet exemptions](../config.toml) cover only these exact versions.
+An upgrade requires new evidence or an explicit review of the new version.
+Remove each exemption once a matching audit covers the dependency.
 
 This automated source review covers the 30 registry versions reported by
 `cargo vet --locked` at [a052e6e](https://github.com/songbirdchat/songbird/commit/a052e6e1425bf06350d0cb9f7d3849cc9f4f3b49).
-It records evidence for reviewers. It grants no certifications, exemptions or
-publisher trust. The two Signal Git repositories, cryptographic proofs and
+It records evidence for reviewers. The exemptions record a decision to accept the outstanding risk.
+They grant no certifications or publisher trust. The two Signal Git repositories, cryptographic proofs and
 side-channel behavior are outside this review.
 
 ## Evidence
@@ -83,7 +86,9 @@ with the configured sources still reported all 30 gaps.
 
 ## Reproducing the review
 
-Use Cargo Vet 0.10.2. Compare the locked result with the version list above.
+Use Cargo Vet 0.10.2. To reproduce the original gaps, run the locked
+check in a clean checkout of `7b872c4`, before the exemptions. On current
+branches the locked check includes the approved exemptions.
 Use the published crate sources for both sides of each comparison. For example,
 
 ```sh

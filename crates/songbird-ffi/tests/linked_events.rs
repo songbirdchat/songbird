@@ -50,6 +50,9 @@ async fn direct_events_survive_a_companion_restart() {
         (*l == Link::Connected).then_some(())
     })
     .await;
+    // A message imported from the initial archive is already stored when its
+    // live copy arrives, so it need not produce a second Received event.
+    tablet.wait_for_history().await;
     let hello = phone
         .core
         .send_text(them, "hello".into(), None)
