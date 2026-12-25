@@ -868,8 +868,9 @@ data than of any account, plus the policy row in §1.
   and bucket policies are configured at deployment, not yet automated.
 - Delivery uses the Iggy root account. Restrict its permissions before production deployment.
 - Only one producer can own a mailbox partition at a time. A competing writer can fence the active producer.
-- sockudo-ws (parses every client byte, contains `unsafe` SIMD code) and quanta are exempted in
-  cargo-vet, not audited.
+- Hyper bounds the HTTP/1 request and Axum validates the WebSocket upgrade. After the
+  upgrade, sockudo-ws parses frames using code that includes `unsafe` SIMD. Cargo Vet
+  exemptions cover sockudo-ws and quanta. Neither has a recorded audit.
 - Registration: per-range throttles treat everyone behind one IPv4 `/24` (carrier
   NAT, a censorship proxy relaying TCP) as one client; the numbers are generous and the
   deployment-wide caps are the backstop. The proof of work's phone timing is an estimate from
