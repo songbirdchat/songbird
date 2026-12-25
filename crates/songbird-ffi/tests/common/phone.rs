@@ -14,8 +14,8 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
-    Account, CallMedia, CallState, ChatItem, Config, Core, CoreEvent, Endpoint, Lifecycle, Link,
-    MessageBody, MessageItem, Received,
+    Account, CallMedia, CallState, ChatItem, Config, Core, CoreEvent, Endpoint, HistoryState,
+    Lifecycle, Link, MessageBody, MessageItem, Received,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -61,6 +61,16 @@ pub async fn group_contacts(a: &mut Phone, b: &mut Phone, c: &mut Phone) {
 }
 
 impl Phone {
+    /// Wait until the initial archive can no longer race live message delivery.
+    pub async fn wait_for_history(&self) {
+        until(&mut self.core.history().changes(), 120, |h| match h {
+            HistoryState::Done { .. } => Some(()),
+            HistoryState::Failed => panic!("the history didn't come over"),
+            _ => None,
+        })
+        .await;
+    }
+
     /// Stops the core and waits for it, as the app does at the end of the process. A core only
     /// dropped stops in the background, and its threads (libwebrtc's among them) can still run
     /// while the test process exits, which then crashes.

@@ -41,6 +41,19 @@ Check the names locally with the same validator used by GitHub.
 python3 scripts/check-names.py "$(git branch --show-current)" 'fix(delivery): retry after a stale directory read'
 ```
 
+## Merge requirements
+
+Keep the branch up to date with `main`. Every pull request, including a
+documentation change, must pass the naming check, all jobs in
+[CI](.github/workflows/ci.yml), both [CodeQL analyses](.github/workflows/codeql.yml)
+and [container image checks](.github/workflows/images.yml). The image workflow
+builds all seven services when the Docker definitions, `.dockerignore` or the
+image workflow changes. Otherwise it reports that no builds are needed.
+
+Required check names are tied to GitHub Actions in branch protection. Coordinate
+any job renames with the repository maintainers so the required status is still
+reported.
+
 ## Development
 
 The root Cargo workspace covers the services, shared crates, tools, and integration tests.

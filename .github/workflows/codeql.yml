@@ -5,8 +5,8 @@ name: codeql
 # (the Security tab), which a public repository has for free; not from pull requests, whose token
 # from a fork cannot write security events.
 on:
+  # Required checks must also report on documentation-only pull requests.
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
   push:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]

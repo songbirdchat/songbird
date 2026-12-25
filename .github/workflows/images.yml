@@ -1,16 +1,11 @@
-# Container images: every service's distroless image builds, starts and runs as non-root.
-# Not on every pull request (six builds of the whole workspace per push): only when the
-# image definition changes, nightly on main, and on demand. Release images are built and signed by
-# release.yml.
+# Test all seven service images on changes to the image definition, on
+# schedule and on demand. Every pull request reports the required result.
 # Every action is pinned to a full commit SHA; the tag is in the trailing comment.
 name: images
 
 # GitHub-hosted runners only; enforced by `cargo xtask workflows`.
 on:
   pull_request:
-    paths:
-      - "deploy/docker/**"
-      - ".github/workflows/images.yml"
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
@@ -23,7 +18,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      # Compare the PR merge commit with its first parent (the current base).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: |
+          build=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if git diff --quiet HEAD^1 HEAD -- deploy/docker/ .dockerignore .github/workflows/images.yml; then
+              build=false
+            else
+              test "$?" -eq 1
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   images:
+    needs: scope
+    if: needs.scope.outputs.build == 'true'
     name: container image (${{ matrix.bin }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -54,3 +75,22 @@ jobs:
         run: |
           test "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')" = "nonroot:nonroot"
           docker run --rm "$IMAGE" --version
+
+  result:
+    name: Container image checks
+    if: always()
+    needs: [scope, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all applicable builds
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          BUILD: ${{ needs.scope.outputs.build }}
+          IMAGES: ${{ needs.images.result }}
+        run: |
+          test "$SCOPE" = success
+          case "$BUILD:$IMAGES" in
+            true:success|false:skipped) exit 0 ;;
+            *) echo "Unexpected image result ($BUILD:$IMAGES)" >&2; exit 1 ;;
+          esac
