@@ -39,9 +39,9 @@ Implemented in `crates/proto` (shared by server and clients).
 
 - **Transport.** TLS 1.3 only (rustls, aws-lc-rs), ALPN `http/1.1`, then an HTTP/1.1 WebSocket
   upgrade (RFC 6455) to path `/v1/ws` with subprotocol `songbird.v1`. Another path gets `404`, no
-  `songbird.v1` offer gets `400`, a request over 8 KiB gets `431`, a version other than 13 gets
-  `426`. No extensions are negotiated (no permessage-deflate). Plain TCP is accepted only in
-  development and CI.
+  `songbird.v1` offer gets `400`, a request head exceeding 8 KiB or 32 header fields gets `431`,
+  and a WebSocket version other than 13 gets `426`. No extensions are negotiated (no
+  permessage-deflate). Plain TCP is accepted only in development and CI.
 - **Messages.** Binary messages only; a text message closes the connection (4003). Each message is
   one frame: a one-byte type, then big-endian fixed-width fields, then (for frames that carry one)
   a payload that runs to the end of the message.

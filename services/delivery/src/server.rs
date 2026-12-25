@@ -194,7 +194,7 @@ async fn upgraded<S, M, R>(
 {
     let cfg = ws::ws_config(&shared.config.session, shared.limits.max_message_bytes());
     let timeout = shared.config.session.handshake_timeout();
-    let ws = match ws::upgrade(stream, ws::SONGBIRD, cfg, timeout).await {
+    let ws = match ws::upgrade(stream, &ws::SONGBIRD, cfg, timeout).await {
         Ok(socket) => socket,
         Err(UpgradeError::Timeout | UpgradeError::Io | UpgradeError::Rejected(_)) => {
             shared.metrics.handshake_failures.inc();

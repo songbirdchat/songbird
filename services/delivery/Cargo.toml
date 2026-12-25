@@ -21,6 +21,11 @@ name = "songbird-delivery-autobahn"
 path = "src/bin/autobahn.rs"
 
 [dependencies]
+axum.workspace = true
+base64.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tower-service.workspace = true
 songbird-service.workspace = true
 songbird-proto.workspace = true
 songbird-mailbox.workspace = true
