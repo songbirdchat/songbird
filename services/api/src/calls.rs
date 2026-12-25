@@ -8,7 +8,7 @@
 //!   Private group tickets use the anonymous log.
 //!
 //! - `POST /v1/calls/links`, `/links/join`, `/links/lobby`, `/links/admit`, `/links/revoke`:
-//! call links (§8.7): hashed link IDs, an admin token, expiry, an optional lobby.
+//!   call links (§8.7): hashed link IDs, an admin token, expiry, an optional lobby.
 //!
 //! Every refusal that would tell a stranger something answers 404, as for no such call. A call to
 //! an open account that blocked the caller is answered like any other and wakes no one (§5.11).

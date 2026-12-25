@@ -8,7 +8,7 @@
 //! - **Vault passes** are asked of `api` as this account's main phone, **blinded**, so
 //!   the vault that later takes them never learns the account. Day passes are fetched days ahead
 //!   and kept, so the server can't pair the account's signed request with the vault's write by
-//! time.
+//!   time.
 
 use std::collections::BTreeMap;
 

@@ -12,8 +12,7 @@
 //! - [`auth`]: the domain-separated transcript a device signs to authenticate.
 //! - [`system`]: server-signed system frames (notices such as "your device list changed"),
 //!   delivered as mailbox envelopes in a reserved format no user envelope may take.
-//! - [`envelope`]: the prefix reserved for what the server writes into envelopes, and the
-//! franking stamp.
+//! - [`envelope`]: the server-reserved envelope prefix and the franking stamp.
 //! - [`devices`]: the signed device list and the link request.
 //! - [`profile`]: encrypted profiles and sender certificates.
 //! - [`keys`]: the key directory's upload and fetch formats (PQXDH prekeys).

@@ -9,7 +9,7 @@
 //! - `version` mls10; `cipher_suite` one of [`ALLOWED_SUITES`] (X25519 or X-Wing for HPKE,
 //!   Ed25519 for signatures);
 //! - `init_key` and the leaf's `encryption_key`: honest keys of the suite's KEM (X25519, or
-//! X-Wing: ML-KEM-768 then X25519), different from each other;
+//!   X-Wing: ML-KEM-768 then X25519), different from each other;
 //!   `signature_key`: an honest Ed25519 key;
 //! - the credential: basic, its identity exactly the uploading device's ID;
 //! - capabilities list mls10, the package's ciphersuite and the basic credential;

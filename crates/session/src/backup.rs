@@ -14,18 +14,18 @@
 //!   - every synced record (settings `s/`, contacts `k/`, chat state `c/`, the
 //!     profile `a/`) and every device-only setting (`d/<name>`);
 //!   - every chat and message app-core keeps, as its `Content` protobuf, with the files this
-//! device has when "Include media" is on (read from a second connection to the
+//!     device has when "Include media" is on (read from a second connection to the
 //!     store, on the backup's own thread). Disappearing and view-once messages stay out.
 //! - **Where it goes**: Songbird's vault (with blinded day passes), a folder on this
 //!   device, Nextcloud (`WebDAV`) or any S3 bucket. The cloud drives wait for Songbird's own
-//! sign-in with each service.
+//!   sign-in with each service.
 //! - **Restoring on a new device** recovers the account first: the backup's account identity
 //!   key signs this device in as the main phone (§4.11), with the account's PIN if it has one,
 //!   or with the old phone's hand-over in a transfer. The record store's key comes back, so the
 //!   synced records follow by themselves; the messages and files come from the backup.
-//! - **The transfer** moves a one-time backup over the local network (§11.7): the new phone
+//! - **The transfer** moves a one-time backup over the local network (§11.9): the new phone
 //!   listens and shows a code, the old one connects, both show the same six digits, and
-//! nothing is answered or applied before the new phone's user says they match.
+//!   nothing is answered or applied before the new phone's user says they match.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -1,13 +1,9 @@
-//! Policy for `.github/workflows`, checked by `cargo xtask workflows` and as the first
-//! step of `cargo xtask ci fast`, so a pull request cannot quietly put outside code on a machine we
-//! own, bring back paid minutes, or weaken the CI token.
+//! Validate GitHub Actions runner selection, triggers and permissions.
+//! Both `cargo xtask workflows` and `cargo xtask ci fast` enforce this policy.
 //!
-//! The repository is public: anyone can open a pull request, and a pull request from a fork runs
-//! the fork's copy of the workflows. Rules, per workflow file:
-//! 1. Every job names a standard GitHub-hosted image, pinned: Ubuntu (`ubuntu-24.04`, or its `-arm`
-//! variant), or macOS (`macos-26`) for what only builds there, the iOS app: a fresh VM
-//!    per job, free for a public repository. Never a self-hosted runner, a label list, an
-//!    expression, `-latest`, or a larger runner (those are billed even here).
+//! 1. Pin each job to a supported GitHub-hosted Ubuntu or macOS runner.
+//!    Reject self-hosted runners, larger runners, label lists, expressions and
+//!    floating `-latest` labels.
 //! 2. The privileged workflows, `release.yml` and `deploy.yml` (write scopes, signing, production
 //!    secrets), run only on a pushed tag or by hand, never on a branch push, a pull request or a
 //!    schedule; they are the only workflows that may reference `secrets.`.

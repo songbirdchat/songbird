@@ -22,7 +22,7 @@
 //!   [`Event::StoreGenerationChanged`] and resends every logged message with its original
 //!   idempotency key: a mailbox that survived replays it, a lost one stores it again; recipients
 //!   drop repeats by the message ID inside the envelope (`PROTOCOL.md` §3.6). The log lives in
-//! memory: surviving the app's own restart is the app core's job.
+//!   memory: surviving the app's own restart is the app core's job.
 #![forbid(unsafe_code)]
 
 mod backoff;

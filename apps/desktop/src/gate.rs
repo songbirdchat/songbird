@@ -1,15 +1,13 @@
-//! The chat list and a conversation, accessible.
+//! Accessibility semantics for the chat list and conversation view.
 //!
 //! What a screen reader gets (GPUI → AccessKit → NSAccessibility, UI Automation, AT-SPI):
 //! - the chat list is a single-choice `ListBox` named "Chats" (the chosen chat is the open
 //!   one); each chat is a `ListBoxOption` whose name reads the title, the unread count, the
 //!   last message and its time, with its place in the list, its selected state, and Focus and
-//!   Click actions (Click opens it). Not `List`/`ListItem`: AccessKit exposes a list item to
-//!   macOS as a group, and VoiceOver announces no selection on a group, so the open chat went
-//! unsaid. An option is announced "selected" on every platform;
+//!   Click actions. Use options because VoiceOver does not announce selection on the
+//!   groups that AccessKit creates for ordinary list items;
 //! - the open chat's title is a level-1 `Heading`;
-//! - the messages are a `List` named "Messages"; each reads its author, time and text, so the
-//! author is never told by the bubble's side or colour alone;
+//! - the `List` named "Messages" exposes the author, time and text of each message;
 //! - the composer is a text field named "Message" with a "Send" button; Return sends.
 //!
 //! Tab and Shift-Tab move through every control in reading order.

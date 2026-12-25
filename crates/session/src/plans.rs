@@ -1,7 +1,7 @@
 //! Plans, Family seats, support and invites (PROTOCOL §14.3–§14.10).
 //!
 //! - **The entitlement**: `GET /v1/entitlements` gives the level, its last day and the account's
-//! standing. The core keeps the last one read ([`Core::plan`]); chat themes need Plus.
+//!   standing. The core keeps the last one read ([`Core::plan`]); chat themes need Plus.
 //! - **Buying on desktop** (Mollie, the EU provider): this device makes a random **subscriber
 //!   secret** and keeps it. Billing makes an anonymous checkout and the browser pays. The secret
 //!   alone reads the subscription, cancels or resumes it and fetches **anonymous plan tokens**
@@ -12,7 +12,7 @@
 //!   billing takes instead of the subscriber secret.
 //! - **After a payment** ([`Core::renew`]): this month's tokens, one for the account and one per
 //!   Family seat, are redeemed and sealed into the seats; next month's own token is kept and
-//! redeemed at a random moment of that month's first two days.
+//!   redeemed at a random moment of that month's first two days.
 //! - **Family**: the owner keeps a management token and one seat link per member. A member keeps
 //!   their seat link, fetches the sealed token without an account and redeems it.
 //! - **Support**: tickets sealed to the support key, each with a reply key kept here.
