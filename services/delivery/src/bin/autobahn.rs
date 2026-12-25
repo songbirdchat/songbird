@@ -53,11 +53,7 @@ fn run(addr: SocketAddr, max: usize) -> ExitCode {
             let cfg = ws::ws_config(&session, max);
             let timeout = session.handshake_timeout();
             tokio::spawn(async move {
-                let policy = ws::Policy {
-                    path: None,
-                    protocol: None,
-                };
-                let Ok(mut w) = ws::upgrade(tcp, policy, cfg, timeout).await else {
+                let Ok(mut w) = ws::upgrade(tcp, &ws::AUTOBAHN, cfg, timeout).await else {
                     return;
                 };
                 while let Some(item) = ws::next(&mut w).await {
