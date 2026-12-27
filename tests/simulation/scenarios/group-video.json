@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "group-video",
+  "seed": "75",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "call", "from": "mara.phone", "to": "platform-six", "video": true, "id": "first"},
+    {"at_ms": 4000, "op": "answer", "device": "lia.phone"},
+    {"at_ms": 4500, "op": "answer", "device": "sami.phone"},
+    {"at_ms": 5000, "op": "answer", "device": "noa.phone"},
+    {"at_ms": 12000, "op": "disconnect", "device": "lia.phone"},
+    {"at_ms": 18000, "op": "reconnect", "device": "lia.phone"},
+    {"at_ms": 26000, "op": "remove", "by": "mara.phone", "group": "platform-six", "person": "sami"},
+    {"at_ms": 34000, "op": "call", "from": "mara.phone", "to": "platform-six", "video": true, "id": "second"},
+    {"at_ms": 39000, "op": "answer", "device": "lia.phone"},
+    {"at_ms": 50000, "op": "hang_up", "device": "mara.phone"},
+    {"at_ms": 51000, "op": "hang_up", "device": "lia.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"answered_calls": 4, "eligible_pending_after_drain": 0}
+}

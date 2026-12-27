@@ -521,8 +521,19 @@ impl<N: Net> Messenger<N> {
                 if !opened.franking_matches(&proof.commitment) {
                     return Ok(Received::Nothing);
                 }
-                let row = data_row(content, data, g, author, Status::Delivered)?;
-                if Store::write_message(tx, &row, self.local.account != author)? {
+                let mine = self.local.account == author;
+                // Written on another of this account's devices: the log has it, and its members'
+                // receipts, sealed to this device too, say the rest.
+                let status = if mine {
+                    Status::Sent
+                } else {
+                    Status::Delivered
+                };
+                let row = data_row(content, data, g, author, status)?;
+                if Store::write_message(tx, &row, !mine)? {
+                    if mine && let Some(accounts) = self.group_accounts(&g)? {
+                        self.store.set_audience(&author, &id, &accounts)?;
+                    }
                     self.store.put_frank(
                         &author,
                         &id,

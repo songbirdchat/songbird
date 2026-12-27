@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "did-it-send",
+  "seed": "21",
+  "world": "two-connected-phones",
+  "actions": [
+    {"at_ms": 0, "op": "arm", "hook": "before_send_reply", "device": "mara.phone", "covers": "m1", "times": 1, "effect": "drop_and_disconnect"},
+    {"at_ms": 500, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "m1"},
+    {"at_ms": 4000, "op": "reconnect", "device": "mara.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"hook_hits": 1, "accepted_logical_sends": 1, "visible_copies_on_lia": 1, "delivered_messages": 1, "failed_sends": 0, "repeats_dropped": 0, "eligible_pending_after_drain": 0}
+}

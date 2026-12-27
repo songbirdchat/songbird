@@ -28,6 +28,7 @@ hyper-util.workspace = true
 tower-service.workspace = true
 songbird-service.workspace = true
 songbird-proto.workspace = true
+songbird-delivery-rules.workspace = true
 songbird-mailbox.workspace = true
 songbird-surreal.workspace = true
 songbird-router.workspace = true

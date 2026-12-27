@@ -242,6 +242,8 @@ name is the only variable-length field and is length-prefixed. Test vector: §13
 ### 2.3 One connection per device
 
 A newer authenticated connection for the same device closes the older one with 4001 (invariant 4).
+Newer means opened later: when an older connection's Auth arrives after a newer one was
+authenticated, the older one is closed.
 A client closed with 4001 does not reconnect by itself.
 
 ### 2.4 Close codes and reconnecting

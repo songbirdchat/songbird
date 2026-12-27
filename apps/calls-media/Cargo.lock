@@ -2380,11 +2380,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-chat-state"
+version = "0.1.0"
+
+[[package]]
 name = "songbird-content"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "prost",
+ "songbird-chat-state",
  "songbird-proto",
  "songbird-types",
  "thiserror 2.0.21",

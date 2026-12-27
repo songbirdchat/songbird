@@ -2910,8 +2910,8 @@ impl Store {
 
     /// A group message's status from its receipts (PROTOCOL §5.6): the lowest level of
     /// everyone it went to who is still in the group (`members` now); while one of them hasn't
-    /// answered, it stays where it is. A message sent before its audience was kept waits for
-    /// every member.
+    /// answered, it stays where it is, but for one the server is now known to have taken, which
+    /// becomes Sent. A message sent before its audience was kept waits for every member.
     pub fn settle_group_message(
         &self,
         author: &[u8; 16],
@@ -2923,14 +2923,6 @@ impl Store {
             author,
             id,
         )?;
-        let waited: Vec<[u8; 16]> = members
-            .iter()
-            .filter(|m| *m != author && (audience.is_empty() || audience.contains(m)))
-            .copied()
-            .collect();
-        if waited.is_empty() {
-            return Ok(());
-        }
         let mut st = db(self
             .db
             .prepare("SELECT account, level FROM receipts WHERE author = ?1 AND id = ?2"))?;
@@ -2942,6 +2934,16 @@ impl Store {
             Ok((arr16(&a)?, l))
         })
         .collect::<Result<HashMap<[u8; 16], i64>>>()?;
+        let sent_to = |m: &[u8; 16]| m != author && (audience.is_empty() || audience.contains(m));
+        // Any one receipt proves the server stored it (PROTOCOL §5.6): it lifts a message still
+        // sending, or marked failed, without waiting for the others.
+        if levels.keys().any(sent_to) {
+            self.advance(author, id, Status::Sent)?;
+        }
+        let waited: Vec<[u8; 16]> = members.iter().filter(|m| sent_to(m)).copied().collect();
+        if waited.is_empty() {
+            return Ok(());
+        }
         let lowest = waited
             .iter()
             .map(|m| levels.get(m).copied())

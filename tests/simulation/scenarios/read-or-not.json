@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "read-or-not",
+  "seed": "95",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "read_receipts", "person": "sami", "on": false},
+    {"at_ms": 500, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "platform-4", "id": "m1"},
+    {"at_ms": 1000, "op": "send", "from": "sami.phone", "to": "lia", "fixture": "see-you", "id": "m2"},
+    {"at_ms": 6000, "op": "open", "device": "lia.phone", "chat": "platform-six"},
+    {"at_ms": 6500, "op": "open", "device": "noa.phone", "chat": "platform-six"},
+    {"at_ms": 7000, "op": "open", "device": "sami.phone", "chat": "platform-six"},
+    {"at_ms": 8000, "op": "open", "device": "lia.phone", "chat": "sami"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "delivered_messages": 2, "read_messages": 0, "eligible_pending_after_drain": 0}
+}

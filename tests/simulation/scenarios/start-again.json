@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "start-again",
+  "seed": "71",
+  "world": "two-connected-phones",
+  "actions": [
+    {"at_ms": 0, "op": "arm", "hook": "before_local_save", "device": "lia.phone", "covers": "m1", "times": 1, "effect": "crash"},
+    {"at_ms": 100, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "under-the-clock", "id": "m1"},
+    {"at_ms": 4000, "op": "start", "device": "lia.phone"},
+    {"at_ms": 9000, "op": "arm", "hook": "after_local_save", "device": "lia.phone", "covers": "m2", "times": 1, "effect": "crash"},
+    {"at_ms": 9100, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "m2"},
+    {"at_ms": 13000, "op": "start", "device": "lia.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"hook_hits": 2, "messages_on_lia": 2, "visible_copies_on_lia": 1, "repeats_dropped": 1, "delivered_messages": 2, "eligible_pending_after_drain": 0}
+}

@@ -11,6 +11,11 @@ members = [
     "crates/alloc-count",
     "crates/link",
     "crates/client",
+    "crates/delivery-rules",
+    "crates/chat-state",
+    "crates/sim-core",
+    "crates/sim-checks",
+    "crates/sim-web",
     "crates/surreal",
     "crates/valkey",
     "crates/jobs",
@@ -41,6 +46,8 @@ members = [
     "services/billing",
     "services/proxy",
     "tools/loadgen",
+    "tools/sim-lab",
+    "tools/songbird-sim",
     "tools/admin",
     "tools/maps-import",
     "tools/gen-tokens",
@@ -91,6 +98,10 @@ songbird-runtime = { path = "crates/runtime" }
 songbird-alloc-count = { path = "crates/alloc-count" }
 songbird-link = { path = "crates/link" }
 songbird-client = { path = "crates/client" }
+songbird-delivery-rules = { path = "crates/delivery-rules" }
+songbird-chat-state = { path = "crates/chat-state" }
+songbird-sim-core = { path = "crates/sim-core" }
+songbird-sim-checks = { path = "crates/sim-checks" }
 songbird-surreal = { path = "crates/surreal" }
 songbird-valkey = { path = "crates/valkey" }
 songbird-jobs = { path = "crates/jobs" }
@@ -258,3 +269,8 @@ opt-level = 3
 inherits = "release"
 debug = "full"
 strip = "none"
+
+# The browser package (cargo xtask sim wasm): smaller before faster.
+[profile.web]
+inherits = "release"
+opt-level = "s"

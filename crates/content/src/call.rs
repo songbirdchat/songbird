@@ -44,8 +44,7 @@ pub const MAX_SEALED_CARD: usize = 512;
 pub const GROUP_EXPORTER_LABEL: &str = "songbird.v1/call";
 /// The MLS exporter's output length.
 pub const GROUP_EXPORTER_LEN: usize = 32;
-/// Longest ringing an offer may ask for, past its `sent_at_ms`.
-pub const MAX_RING_MS: u64 = 120_000;
+pub use songbird_chat_state::calls::MAX_RING_MS;
 
 /// Domain separation of a 1:1 call's epoch secret.
 pub const ONE_TO_ONE_CONTEXT: &[u8] = b"songbird.v1/call-1to1\0";
@@ -331,13 +330,4 @@ pub fn validate(c: &CallMessage) -> Result<(), Error> {
     }
 }
 
-/// How long an app rings for an offer: until `ring_until_ms`, but never past `sent_at_ms` plus
-/// [`MAX_RING_MS`], and not at all once that is before `now_ms`. Returns the milliseconds left.
-#[must_use]
-pub fn ring_left_ms(sent_at_ms: u64, ring_until_ms: u64, now_ms: u64) -> u64 {
-    // A sender clock in the future counts as now: it cannot stretch the ringing.
-    ring_until_ms
-        .min(sent_at_ms.min(now_ms).saturating_add(MAX_RING_MS))
-        .saturating_sub(now_ms)
-        .min(MAX_RING_MS)
-}
+pub use songbird_chat_state::calls::ring_left_ms;

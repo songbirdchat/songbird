@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /i
+Disallow: /u
+Disallow: /g
+Disallow: /call
+Disallow: /pack
+Disallow: /proxy
+Disallow: /family
+Sitemap: https://songbird.chat/sitemap.xml

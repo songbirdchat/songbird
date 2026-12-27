@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "lost-laptop",
+  "seed": "62",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "disconnect", "device": "sami.laptop"},
+    {"at_ms": 1000, "op": "revoke", "by": "sami.phone", "device": "sami.laptop"},
+    {"at_ms": 9000, "op": "send", "from": "mara.phone", "to": "sami", "fixture": "platform-4", "id": "direct"},
+    {"at_ms": 12000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "platform-4", "id": "group"},
+    {"at_ms": 20000, "op": "reconnect", "device": "sami.laptop"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "lists_refused": 1, "messages_on_sami_laptop": 0, "messages_on_sami_phone": 2, "delivered_messages": 2, "eligible_pending_after_drain": 0}
+}

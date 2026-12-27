@@ -1,0 +1,13 @@
+[package]
+name = "songbird-chat-state"
+description = "Portable chat semantics: message status from receipts (PROTOCOL §5.6) and the receipt batching windows. Re-exported by the content crate; also runs in the browser simulator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

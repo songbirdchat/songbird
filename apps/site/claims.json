@@ -1,0 +1,729 @@
+{
+ "about": "Every material claim on the public pages, and where it comes from. scripts/words.mjs fails when a page makes a claim that isn't here, when one here isn't on a page, or when a source no longer says what is quoted from it.",
+ "claims": [
+  {
+   "id": "per-device",
+   "says": "Your phone seals a direct message once for each device of the person you write to.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "3.1 Sending"
+    },
+    {
+     "file": "README.md",
+     "has": "encrypts a direct message for each recipient device"
+    }
+   ]
+  },
+  {
+   "id": "list-checked",
+   "says": "If your phone names other devices than the list has, the service stores nothing, and your phone reads the list again.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "status 2 with a `DeviceMismatch`"
+    }
+   ]
+  },
+  {
+   "id": "durable-first",
+   "says": "The service answers “stored” only after the sealed copies are in its durable store.",
+   "source": [
+    {
+     "file": "README.md",
+     "has": "before acknowledging the send"
+    }
+   ]
+  },
+  {
+   "id": "thirty-days",
+   "says": "What a device has confirmed is deleted. What nobody fetches is deleted after 30 days.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "3.5 Retention"
+    },
+    {
+     "file": "README.md",
+     "has": "expire after 30 days"
+    }
+   ]
+  },
+  {
+   "id": "six-hours",
+   "says": "For six hours the service recognises that key and stores nothing twice.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "3.2 Idempotency"
+    },
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "6 hours in the index"
+    }
+   ]
+  },
+  {
+   "id": "delivered",
+   "says": "At least one device of every person in the chat has opened and saved it.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "At least one device of the recipient (of every member) decrypted and saved it"
+    }
+   ]
+  },
+  {
+   "id": "read",
+   "says": "Everyone in the chat has opened it, and everyone shares read receipts.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "opened the chat"
+    }
+   ]
+  },
+  {
+   "id": "receipts-sealed",
+   "says": "Delivered and read come from the other people’s devices, sealed like any message. The service doesn’t learn which is which.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Encrypted delivered receipts"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Read receipts travel separately inside encrypted content"
+    }
+   ]
+  },
+  {
+   "id": "group-log",
+   "says": "A group is one sealed log. Its members add entries, and every device reads them in order.",
+   "source": [
+    {
+     "file": "README.md",
+     "has": "encrypted group log"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "6. Private groups v1"
+    }
+   ]
+  },
+  {
+   "id": "no-roster",
+   "says": "The service that keeps the log doesn’t have a list of the members, and the requests to it say nothing about who makes them.",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "No roster or per-device read cursor"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "separate anonymous connection"
+    }
+   ]
+  },
+  {
+   "id": "removed",
+   "says": "Whoever has left can’t open what comes after. What they had before stays with them.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "On verified removal discard active state"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "The previous history remains local"
+    }
+   ]
+  },
+  {
+   "id": "link-empty",
+   "says": "Linking doesn’t put the new device into your groups: a device that may add members invites it.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Linking does not copy active membership"
+    }
+   ]
+  },
+  {
+   "id": "files",
+   "says": "A file is sealed on your device, padded, and sent up in parts. The key travels inside the message.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "7.1 The attachment format"
+    },
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "client-encrypted, opaque"
+    }
+   ]
+  },
+  {
+   "id": "files-gone",
+   "says": "The service deletes the file after the last device has fetched it, or after 30 days.",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Until the last fetch or 30 days"
+    }
+   ]
+  },
+  {
+   "id": "calls-relay",
+   "says": "Sound and pictures go through a relay, sealed on your device before they leave it.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "8.2 The key schedule"
+    },
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "forward media only it never decrypts"
+    }
+   ]
+  },
+  {
+   "id": "push",
+   "says": "A phone that isn’t connected gets a wake-up from Apple or Google. The wake-up says nothing about who wrote or what.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "9.2 Wake-ups and calls"
+    }
+   ]
+  },
+  {
+   "id": "group-wake",
+   "says": "For group messages this isn’t built yet: you see them when you open the app.",
+   "source": [
+    {
+     "file": "docs/simulation/README.md",
+     "has": "No wake-ups for group messages"
+    }
+   ]
+  },
+  {
+   "id": "backup",
+   "says": "A backup is sealed with a recovery key that only you have. It can lie in Songbird’s vault or in a place you choose.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "11.1 The recovery key and the key schedule"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "11.8 Stores and the Songbird vault"
+    }
+   ]
+  },
+  {
+   "id": "month-away",
+   "says": "In a group it then needs a new invitation, and the app doesn’t say so yet.",
+   "source": [
+    {
+     "file": "docs/simulation/README.md",
+     "has": "away for more than 30 days"
+    }
+   ]
+  },
+  {
+   "id": "p-address",
+   "says": "Your network address and when you are connected",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Connection times and source IP"
+    }
+   ]
+  },
+  {
+   "id": "p-envelope",
+   "says": "For each sealed copy of a direct message: which device it is for, its number, its size and when it was stored",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Recipient device ID, `seq`, envelope size and store time"
+    }
+   ]
+  },
+  {
+   "id": "p-sender",
+   "says": "Which device sends",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Sender device at send time"
+    }
+   ]
+  },
+  {
+   "id": "p-list",
+   "says": "Which devices belong to an account, and the day each was added",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Device-to-account mapping"
+    }
+   ]
+  },
+  {
+   "id": "p-group",
+   "says": "For a group: its log’s sealed entries, their order, size and time",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Version 1 private group log"
+    }
+   ]
+  },
+  {
+   "id": "p-file",
+   "says": "For a file: its padded size and how many downloads are due",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "padded size, expiry, fetches still due"
+    }
+   ]
+  },
+  {
+   "id": "p-call",
+   "says": "For a call between two people: both accounts, and whether it has video",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "the caller's and the callee's accounts"
+    }
+   ]
+  },
+  {
+   "id": "p-relay",
+   "says": "In a call: each participant’s network address and how much they send",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "IP address and ports"
+    }
+   ]
+  },
+  {
+   "id": "p-push",
+   "says": "The address at which Apple or Google reach your phone, sealed for the one service that uses it",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "sealed to the push service"
+    }
+   ]
+  },
+  {
+   "id": "p-username",
+   "says": "If you choose a username: a scrambled form of it",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "Ristretto hash times a secret scalar"
+    }
+   ]
+  },
+  {
+   "id": "n-content",
+   "says": "The words, photos, voice notes, reactions and names in your chats",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "opaque, never decrypted"
+    }
+   ]
+  },
+  {
+   "id": "n-members",
+   "says": "Who is in a group. The service has no list, and members read the log without saying who they are",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "No roster or per-device read cursor"
+    }
+   ]
+  },
+  {
+   "id": "n-receipts",
+   "says": "Whether something was delivered or read",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Read receipts travel separately inside encrypted content"
+    }
+   ]
+  },
+  {
+   "id": "r-report",
+   "says": "If you report a message, you choose to show it. The report holds that message and who wrote it, sealed for the moderators, and not who reported it.",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "no reporter"
+    }
+   ]
+  },
+  {
+   "id": "r-time",
+   "says": "It is deleted after 30 days, or 90 at most.",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "30 days (configurable up to 90)"
+    }
+   ]
+  },
+  {
+   "id": "o-apple",
+   "says": "Apple and Google learn that your phone gets a wake-up, and when. The message isn’t in it.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "9.2 Wake-ups and calls"
+    },
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "seen by Apple"
+    }
+   ]
+  },
+  {
+   "id": "o-gif",
+   "says": "If you search for a GIF, the search goes through Songbird. GIPHY sees the words, and Songbird’s address instead of yours.",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "GIF search queries"
+    }
+   ]
+  },
+  {
+   "id": "w-static",
+   "says": "These pages are files. They set no cookies, load nothing from anyone else, and have no analytics.",
+   "source": [
+    {
+     "file": "apps/site/public/_headers",
+     "has": "default-src 'none'"
+    }
+   ]
+  },
+  {
+   "id": "w-sim",
+   "says": "The simulator runs in your browser. What you type or do in it isn’t sent anywhere, and is gone when you close the page.",
+   "source": [
+    {
+     "file": "apps/site/tests/site.py",
+     "has": "nothing_leaves_the_page"
+    }
+   ]
+  },
+  {
+   "id": "g-ios",
+   "says": "Test builds through TestFlight, by invitation",
+   "source": [
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "TestFlight embeds both public keys"
+    }
+   ]
+  },
+  {
+   "id": "g-android",
+   "says": "Test builds through Google Play’s internal testing and Firebase, by invitation",
+   "source": [
+    {
+     "file": "docs/RUNBOOKS/android-testers.md",
+     "has": "internal testing"
+    }
+   ]
+  },
+  {
+   "id": "g-desktop",
+   "says": "No packages yet. You can build the app from source",
+   "source": [
+    {
+     "file": "apps/desktop/BUILDING.md",
+     "has": "release packaging need separate checks"
+    }
+   ]
+  },
+  {
+   "id": "s-advisory",
+   "says": "Reports go through a private advisory on GitHub. Only the people who maintain Songbird can read it.",
+   "source": [
+    {
+     "file": "SECURITY.md",
+     "has": "Open a private security advisory"
+    }
+   ]
+  },
+  {
+   "id": "no-number",
+   "says": "Accounts have no phone number and no email address.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Accounts have no phone number or e-mail."
+    },
+    {
+     "file": "apps/android-native/app/src/main/java/chat/songbird/app/onboarding/OnboardingFlow.kt",
+     "has": "Friends find you by your username. You don't need a phone number, and you can change it later."
+    }
+   ]
+  },
+  {
+   "id": "many-files",
+   "says": "Up to 32 in one message, and a file can have 2 GB.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "up to 32 attachments"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "| `file_bytes` (largest attachment ciphertext) | 2 GiB | 4 GiB |"
+    }
+   ]
+  },
+  {
+   "id": "live-place",
+   "says": "For 15 minutes, an hour or 8 hours. Then it stops.",
+   "source": [
+    {
+     "file": "crates/content/src/validate.rs",
+     "has": "How long a live location may be shared: 15 minutes, an hour, 8 hours."
+    }
+   ]
+  },
+  {
+   "id": "own-stickers",
+   "says": "Cut a sticker out of your own photo.",
+   "source": [
+    {
+     "file": "apps/ios-native/Songbird/Features/Stickers/MakerEngine.swift",
+     "has": "VNGenerateForegroundInstanceMaskRequest()"
+    },
+    {
+     "file": "apps/android-native/app/src/main/java/chat/songbird/app/chat/StickerMaker.kt",
+     "has": "SubjectSegmentation"
+    }
+   ]
+  },
+  {
+   "id": "timer",
+   "says": "After 5 seconds, after 4 weeks, or anything in between.",
+   "source": [
+    {
+     "file": "crates/content/src/validate.rs",
+     "has": "Longest disappearing timer: 4 weeks."
+    },
+    {
+     "file": "crates/content/src/validate.rs",
+     "has": "pub const MIN_TIMER_S: u32 = 5;"
+    }
+   ]
+  },
+  {
+   "id": "call-size",
+   "says": "Up to 32 people with video, or 128 by voice.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "32 participants for video, 128 for audio"
+    }
+   ]
+  },
+  {
+   "id": "story-day",
+   "says": "A story is gone after 24 hours.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "the earlier of sent or received time plus 24 hours"
+    }
+   ]
+  },
+  {
+   "id": "five-devices",
+   "says": "You can link 5 more devices to your phone.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "| `linked_devices` (besides the primary) | 5 | 10 |"
+    }
+   ]
+  },
+  {
+   "id": "backup-key",
+   "says": "Your recovery key opens your backup, and nobody else has it.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "a new device with only the recovery key finds and"
+    }
+   ]
+  },
+  {
+   "id": "post-quantum",
+   "says": "Direct messages use a post-quantum key exchange,",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "PQXDH uses the directory's ML-KEM-1024 prekey."
+    }
+   ]
+  },
+  {
+   "id": "never-sold",
+   "says": "Encryption, disappearing messages, backups, calls and groups are never part of a paid plan.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "**Never in the catalogue, on any plan:** encryption, safety numbers and verification, disappearing messages, app lock"
+    }
+   ]
+  },
+  {
+   "id": "no-whatsapp",
+   "says": "WhatsApp chats aren’t available yet.",
+   "source": [
+    {
+     "file": "apps/desktop/src/prefs/whatsapp.rs",
+     "has": "WhatsApp chats aren't available yet"
+    }
+   ]
+  },
+  {
+   "id": "no-group-push",
+   "says": "For private groups this isn’t built yet: you see those messages when you open the app.",
+   "source": [
+    {
+     "file": "docs/simulation/README.md",
+     "has": "No wake-ups for group messages"
+    }
+   ]
+  },
+  {
+   "id": "libsignal",
+   "says": "Direct messages use libsignal, the library Signal itself is built on. Groups use MLS, an internet standard.",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "It passes the verified keys to [libsignal v0.110.0]"
+    },
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "every MLS group's epoch"
+    }
+   ]
+  },
+  {
+   "id": "parents",
+   "says": "A parent can set who may reach their child, and never sees the child’s messages, calls or contacts.",
+   "source": [
+    {
+     "file": "apps/ios-native/Songbird/Features/You/Parental.swift",
+     "has": "the parent sets who can reach the child, never sees their messages,"
+    }
+   ]
+  },
+  {
+   "id": "drives-later",
+   "says": "iCloud Drive, Google Drive, OneDrive and Dropbox come later: Songbird can’t sign in to them yet.",
+   "source": [
+    {
+     "file": "crates/session/src/backup.rs",
+     "has": "Self::Server | Self::Folder | Self::Nextcloud | Self::S3"
+    },
+    {
+     "file": "crates/session/src/backup.rs",
+     "has": "Direct iCloud Drive backups aren’t available yet."
+    }
+   ]
+  },
+  {
+   "id": "agpl",
+   "says": "Everything is public under the AGPL:",
+   "source": [
+    {
+     "file": "LICENSE",
+     "has": "GNU AFFERO GENERAL PUBLIC LICENSE"
+    }
+   ]
+  },
+  {
+   "id": "eu-servers",
+   "says": "Our servers and their backups are in Germany and Finland,",
+   "source": [
+    {
+     "file": "apps/ios-native/Songbird/Features/You/PrivacyCentre.swift",
+     "has": "Our servers and their backups are in Germany and Finland."
+    },
+    {
+     "file": "deploy/tofu/providers/hetzner.tfvars",
+     "has": "location = \"fsn1\""
+    },
+    {
+     "file": "docs/RUNBOOKS/backup-and-restore.md",
+     "has": "Hetzner Object Storage in Helsinki"
+    }
+   ]
+  },
+  {
+   "id": "no-ads",
+   "says": "Songbird has no advertising, no tracking code and no usage analytics.",
+   "source": [
+    {
+     "file": "apps/ios-native/Songbird/Features/You/PrivacyCentre.swift",
+     "has": "Songbird has no advertising, no tracking code and no usage analytics."
+    },
+    {
+     "file": "apps/ios-native/Songbird/Features/Onboarding/OnboardingFlow.swift",
+     "has": "Made in Europe, and paid for by people who choose Plus, never by your data."
+    }
+   ]
+  },
+  {
+   "id": "compared",
+   "says": "Looked up on 26 December 2026.",
+   "source": [
+    {
+     "file": "docs/reports/2026-12-26-comparison.md",
+     "has": "Looked up on 26 December 2026."
+    }
+   ]
+  },
+  {
+   "id": "day-to-edit",
+   "says": "Change or delete a message for 24 hours",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "The sender's own message, within **24 hours**; the highest `revision`"
+    },
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Delete for everyone, the sender's own message, within **24 hours**"
+    }
+   ]
+  },
+  {
+   "id": "proxy",
+   "says": "A proxy, where Songbird is blocked",
+   "source": [
+    {
+     "file": "docs/PROTOCOL.md",
+     "has": "Clients that cannot reach Songbird directly may connect through a `songbird-proxy`"
+    }
+   ]
+  }
+ ]
+}

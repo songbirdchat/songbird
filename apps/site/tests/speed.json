@@ -1,0 +1,28 @@
+{
+  "computer": {
+    "largest paint, ms": 156,
+    "layout shift": 0,
+    "engine ready after scrolling to it, ms": 758,
+    "long tasks at the start": 1,
+    "longest, ms": 78,
+    "frame, median ms": 16.7,
+    "frame, 95 of 100 under, ms": 16.8,
+    "frames over 50 ms": 0,
+    "frames": 405,
+    "KB, home page": 94,
+    "KB, with the live part (its Wasm not counted)": 106
+  },
+  "phone, processor 4 times slower": {
+    "largest paint, ms": 308,
+    "layout shift": 0,
+    "engine ready after scrolling to it, ms": 1170,
+    "long tasks at the start": 7,
+    "longest, ms": 379,
+    "frame, median ms": 16.7,
+    "frame, 95 of 100 under, ms": 33.4,
+    "frames over 50 ms": 6,
+    "frames": 328,
+    "KB, home page": 94,
+    "KB, with the live part (its Wasm not counted)": 106
+  }
+}

@@ -30,13 +30,15 @@ pub mod https;
 mod key;
 mod ws;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use sockudo_ws::client::WebSocketClient;
 use sockudo_ws::{Http1, Message, WebSocketStream};
+use songbird_delivery_rules::inbound::Inbound;
+use songbird_delivery_rules::send_log::{LogLimits, SendLog};
 use songbird_proto::close::{self, Reconnect};
 use songbird_proto::frame::{Recipient, SendFrame, SendHints, SendPayload, SendStatus};
 use songbird_proto::{ClientFrame, CloseCode, Limits, PROTOCOL_VERSION, ServerFrame, control};
@@ -307,15 +309,14 @@ impl Client {
         let (state_tx, state_rx) = watch::channel(State::Connecting);
         let task = Task {
             started: std::time::Instant::now(),
+            log_epoch: Instant::now(),
             backoff: Backoff::new(cfg.backoff),
             cfg,
             key,
             cmds: cmd_rx,
             events: ev_tx,
             state: state_tx,
-            acked: resume.acked_seq,
-            sent_ack: resume.acked_seq,
-            delivered: resume.acked_seq,
+            inbound: Inbound::new(resume.acked_seq),
             store_generation: resume.store_generation,
             next_req: 1,
             pending: HashMap::new(),
@@ -498,17 +499,15 @@ struct Task {
     cmds: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
     state: watch::Sender<State>,
-    /// Highest `seq` the app confirmed durable.
-    acked: u64,
-    /// Highest ACK sent on the current connection.
-    sent_ack: u64,
-    /// Highest `seq` handed to the app.
-    delivered: u64,
+    /// How far this client has got: handed to the app, confirmed durable, acknowledged.
+    inbound: Inbound,
     store_generation: u64,
     next_req: u32,
     pending: HashMap<u32, Pending>,
     /// Accepted messages without a delivery receipt.
-    log: SendLog,
+    log: SendLog<(SendHints, SendPayload)>,
+    /// What the send log's times count from.
+    log_epoch: Instant,
     /// The server was restored: resend the log once authenticated.
     resend_due: bool,
     buf: BytesMut,
@@ -534,104 +533,6 @@ struct Pending {
     payload: SendPayload,
     /// The app's waiter; `None` for a resend after a restore.
     reply: Option<oneshot::Sender<Result<SendStatus, ClientError>>>,
-}
-
-/// One logged message.
-struct Logged {
-    hints: SendHints,
-    payload: SendPayload,
-    at: Instant,
-}
-
-/// Accepted messages without a delivery receipt, bounded in number and age.
-#[derive(Default)]
-struct SendLog {
-    entries: HashMap<[u8; 16], Logged>,
-    /// Insertion order, for dropping the oldest; stale keys are skipped.
-    order: VecDeque<([u8; 16], Instant)>,
-    /// Receipts that arrived before their send was logged: the recipient can confirm before
-    /// this client has read its own `SendResult`, or between a disconnect and the app's retry.
-    /// Bounded; the oldest are forgotten first.
-    early: HashSet<[u8; 16]>,
-    early_order: VecDeque<[u8; 16]>,
-}
-
-/// How many early receipts are remembered (a few seconds of sends; more only costs a resend
-/// the recipient drops by message ID).
-const EARLY_RECEIPTS: usize = 4096;
-
-impl SendLog {
-    fn insert(
-        &mut self,
-        key: [u8; 16],
-        hints: SendHints,
-        payload: SendPayload,
-        cfg: &ClientConfig,
-    ) {
-        let now = Instant::now();
-        self.prune(now, cfg);
-        // A retried send replayed by the server keeps its first entry (and evicts nothing); a
-        // send already confirmed by its recipient needs no entry.
-        if cfg.send_log_capacity == 0 || self.entries.contains_key(&key) || self.early.remove(&key)
-        {
-            return;
-        }
-        while self.entries.len() >= cfg.send_log_capacity {
-            match self.order.pop_front() {
-                Some((k, at)) => {
-                    if self.entries.get(&k).is_some_and(|e| e.at == at) {
-                        self.entries.remove(&k);
-                    }
-                }
-                None => break,
-            }
-        }
-        self.entries.insert(
-            key,
-            Logged {
-                hints,
-                payload,
-                at: now,
-            },
-        );
-        self.order.push_back((key, now));
-    }
-
-    /// Drops a refused resend.
-    fn remove(&mut self, key: &[u8; 16]) {
-        self.entries.remove(key);
-    }
-
-    /// A delivery receipt: the entry goes; a receipt for a send not logged yet is remembered.
-    fn confirm(&mut self, key: [u8; 16]) {
-        if self.entries.remove(&key).is_some() || !self.early.insert(key) {
-            return;
-        }
-        self.early_order.push_back(key);
-        while self.early_order.len() > EARLY_RECEIPTS {
-            if let Some(old) = self.early_order.pop_front() {
-                self.early.remove(&old);
-            }
-        }
-    }
-
-    /// Drops entries older than the maximum age.
-    fn prune(&mut self, now: Instant, cfg: &ClientConfig) {
-        while let Some((k, at)) = self.order.front().copied() {
-            if now.saturating_duration_since(at) < cfg.send_log_max_age {
-                break;
-            }
-            self.order.pop_front();
-            if self.entries.get(&k).is_some_and(|e| e.at == at) {
-                self.entries.remove(&k);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 impl Task {
@@ -714,9 +615,16 @@ impl Task {
         }
     }
 
+    const fn log_limits(&self) -> LogLimits {
+        LogLimits {
+            capacity: self.cfg.send_log_capacity,
+            max_age: self.cfg.send_log_max_age,
+        }
+    }
+
     fn record_ack(&mut self, seq: u64) {
         // Never acknowledge beyond what was handed to the app.
-        self.acked = self.acked.max(seq.min(self.delivered));
+        self.inbound.confirm(seq);
     }
 
     fn ws_config(&self) -> sockudo_ws::Config {
@@ -884,15 +792,13 @@ impl Task {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        self.log.prune(Instant::now(), &self.cfg);
-        let mut todo: Vec<([u8; 16], Instant)> =
-            self.log.entries.iter().map(|(k, e)| (*k, e.at)).collect();
-        todo.sort_by_key(|(_, at)| *at);
-        for (key, _) in todo {
-            let Some(e) = self.log.entries.get(&key) else {
-                continue;
-            };
-            let (hints, payload) = (e.hints, e.payload.clone());
+        self.log.prune(self.log_epoch.elapsed(), &self.log_limits());
+        let todo: Vec<_> = self
+            .log
+            .oldest_first()
+            .map(|(key, (hints, payload))| (key, *hints, payload.clone()))
+            .collect();
+        for (key, hints, payload) in todo {
             self.send_frame(ws, key, hints, payload, None).await?;
         }
         Ok(())
@@ -948,9 +854,7 @@ impl Task {
         // drops repeats by the message ID inside each envelope (PROTOCOL.md §3.6).
         let restored = self.store_generation != 0 && hello.store_generation > self.store_generation;
         if restored {
-            self.acked = 0;
-            self.sent_ack = 0;
-            self.delivered = 0;
+            self.inbound.restart();
         }
         let device = self.key.device();
         let transcript = songbird_proto::auth::transcript(
@@ -964,12 +868,12 @@ impl Task {
         let auth = ClientFrame::Auth(control::Auth {
             device_id: device.as_bytes().to_vec(),
             signature: self.key.sign(&transcript).to_vec(),
-            last_acked_seq: self.acked,
+            last_acked_seq: self.inbound.acked(),
             client_version: self.cfg.client_version.clone(),
             protocol_version: PROTOCOL_VERSION,
         });
         self.write(ws, &auth).await.map_err(|()| Outcome::Error)?;
-        self.sent_ack = self.acked;
+        self.inbound.ack_sent(self.inbound.acked());
         let ok = loop {
             match self.read_frame(ws).await? {
                 ServerFrame::AuthOk(ok) => break ok,
@@ -1005,7 +909,7 @@ impl Task {
             .events
             .send(Event::Connected {
                 store_generation: self.store_generation,
-                resume_after_seq: self.acked,
+                resume_after_seq: self.inbound.acked(),
             })
             .await
             .is_err()
@@ -1044,8 +948,8 @@ impl Task {
                         None | Some(Command::Close) => {
                             // Flush a coalesced ACK first, so a clean close never leaves
                             // stored envelopes to be redelivered on the next connection.
-                            if self.acked > self.sent_ack {
-                                let up_to_seq = self.acked;
+                            if self.inbound.owes_ack() {
+                                let up_to_seq = self.inbound.acked();
                                 let _ = self.write(&mut ws, &ClientFrame::Ack { up_to_seq }).await;
                             }
                             let _ = ws.close(1000, "").await;
@@ -1054,7 +958,7 @@ impl Task {
                         Some(Command::Abort) => return Outcome::Error,
                         Some(Command::Ack(seq)) => {
                             self.record_ack(seq);
-                            if self.acked > self.sent_ack && ack_deadline.is_none() {
+                            if self.inbound.owes_ack() && ack_deadline.is_none() {
                                 ack_deadline = Some(Instant::now() + self.cfg.ack_delay);
                             }
                             Ok(())
@@ -1079,11 +983,11 @@ impl Task {
                 }
                 () = ack_timer => {
                     ack_deadline = None;
-                    let up_to_seq = self.acked;
+                    let up_to_seq = self.inbound.acked();
                     if self.write(&mut ws, &ClientFrame::Ack { up_to_seq }).await.is_err() {
                         return Outcome::Error;
                     }
-                    self.sent_ack = up_to_seq;
+                    self.inbound.ack_sent(up_to_seq);
                 }
             }
         }
@@ -1094,10 +998,9 @@ impl Task {
             ServerFrame::Deliver { seq, envelope } => {
                 // Already handed to the app (redelivered after a reconnect before the ACK
                 // landed): drop, so the app sees each seq exactly once.
-                if seq <= self.delivered {
+                if !self.inbound.on_deliver(seq) {
                     return Ok(());
                 }
-                self.delivered = seq;
                 self.events
                     .send(Event::Deliver { seq, envelope })
                     .await
@@ -1110,7 +1013,12 @@ impl Task {
                 match (&status, p.reply) {
                     // A first send: logged once accepted, then answered.
                     (SendStatus::Accepted, Some(reply)) => {
-                        self.log.insert(p.key, p.hints, p.payload, &self.cfg);
+                        self.log.insert(
+                            p.key,
+                            (p.hints, p.payload),
+                            self.log_epoch.elapsed(),
+                            &self.log_limits(),
+                        );
                         let _ = reply.send(Ok(status));
                     }
                     (_, Some(reply)) => {
@@ -1158,66 +1066,4 @@ fn check_protocol(p: Option<&str>) -> Result<(), ()> {
 
 fn closed(r: Option<sockudo_ws::error::CloseReason>) -> Outcome {
     r.map_or(Outcome::Error, |r| Outcome::Closed(r.code, r.reason))
-}
-
-#[cfg(test)]
-mod send_log_tests {
-    use super::*;
-
-    fn cfg(capacity: usize, max_age: Duration) -> ClientConfig {
-        let mut c = ClientConfig::new("127.0.0.1:1", "localhost");
-        c.send_log_capacity = capacity;
-        c.send_log_max_age = max_age;
-        c
-    }
-
-    fn empty() -> SendPayload {
-        SendPayload::PerDevice(Vec::new())
-    }
-
-    #[test]
-    fn the_log_is_bounded_by_count_and_age_and_keeps_first_entries() {
-        let c = cfg(3, Duration::from_secs(60));
-        let mut log = SendLog::default();
-        for k in 1..=3u8 {
-            log.insert([k; 16], SendHints::default(), empty(), &c);
-        }
-        // A replayed send keeps its entry (and its place).
-        log.insert([1; 16], SendHints::default(), empty(), &c);
-        assert_eq!(log.len(), 3);
-        // Full: the oldest goes.
-        log.insert([4; 16], SendHints::default(), empty(), &c);
-        assert_eq!(log.len(), 3);
-        assert!(!log.entries.contains_key(&[1; 16]));
-        // A receipt removes one.
-        log.confirm([2; 16]);
-        assert_eq!(log.len(), 2);
-        // Past the maximum age everything goes.
-        log.prune(Instant::now() + Duration::from_secs(61), &c);
-        assert_eq!(log.len(), 0);
-        // A removed key re-sent later is logged again.
-        log.insert([2; 16], SendHints::default(), empty(), &c);
-        assert_eq!(log.len(), 1);
-    }
-
-    #[test]
-    fn a_receipt_before_the_send_result_keeps_the_send_out_of_the_log() {
-        let c = cfg(10, Duration::from_secs(60));
-        let mut log = SendLog::default();
-        // The recipient confirmed before this client read its `SendResult`.
-        log.confirm([7; 16]);
-        log.insert([7; 16], SendHints::default(), empty(), &c);
-        assert_eq!(log.len(), 0);
-        // Remembered once: a later send with that key is logged as usual.
-        log.insert([7; 16], SendHints::default(), empty(), &c);
-        assert_eq!(log.len(), 1);
-        // Early receipts are bounded.
-        for i in 0..=EARLY_RECEIPTS {
-            let mut k = [0u8; 16];
-            k[..8].copy_from_slice(&i.to_be_bytes());
-            log.confirm(k);
-        }
-        assert_eq!(log.early.len(), EARLY_RECEIPTS);
-        assert_eq!(log.early_order.len(), EARLY_RECEIPTS);
-    }
 }

@@ -1,0 +1,20 @@
+{
+  "name": "songbird-site",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "tokens": "node scripts/tokens.mjs",
+    "check": "node scripts/tokens.mjs --check && node scripts/evidence.mjs && tsc --noEmit && node scripts/words.mjs",
+    "dev": "vite",
+    "build": "npm run check && vite build && node scripts/finish.mjs",
+    "preview": "vite preview --strictPort",
+    "evidence": "node scripts/evidence.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}

@@ -9892,6 +9892,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-chat-state"
+version = "0.1.0"
+
+[[package]]
 name = "songbird-client"
 version = "0.1.0"
 dependencies = [
@@ -9906,6 +9910,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "sockudo-ws",
+ "songbird-delivery-rules",
  "songbird-proto",
  "songbird-types",
  "thiserror 2.0.21",
@@ -9920,11 +9925,16 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "prost",
+ "songbird-chat-state",
  "songbird-proto",
  "songbird-types",
  "thiserror 2.0.21",
  "zeroize",
 ]
+
+[[package]]
+name = "songbird-delivery-rules"
+version = "0.1.0"
 
 [[package]]
 name = "songbird-design-tokens"
@@ -10093,8 +10103,10 @@ dependencies = [
  "songbird-app-core",
  "songbird-backup-format",
  "songbird-backup-storage",
+ "songbird-chat-state",
  "songbird-client",
  "songbird-content",
+ "songbird-delivery-rules",
  "songbird-emoji",
  "songbird-groups",
  "songbird-keys",

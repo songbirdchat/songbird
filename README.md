@@ -58,6 +58,9 @@ cargo xtask smoke
 cargo xtask compose down
 ```
 
+To see delivery at work without a stack, build the website and its
+[simulator](docs/simulation/README.md) with `cargo xtask sim site --open`.
+
 See [development and testing](CONTRIBUTING.md#development) for test selection and
 [desktop builds](apps/desktop/BUILDING.md) for platform dependencies.
 
@@ -65,7 +68,7 @@ See [development and testing](CONTRIBUTING.md#development) for test selection an
 
 | Directory | Contents |
 | --- | --- |
-| [apps](apps/) | [iOS](apps/ios-native/), [Android](apps/android-native/), [desktop](apps/desktop/), and platform adapters |
+| [apps](apps/) | [iOS](apps/ios-native/), [Android](apps/android-native/), [desktop](apps/desktop/), the [website](apps/site/), and platform adapters |
 | [crates](crates/) | Shared Rust libraries, including the [client core](crates/app-core/), [session runtime](crates/session/), and [wire codecs](crates/proto/) |
 | [services](services/) | HTTP API, WebSocket delivery, push, background workers, calls, billing, and proxy |
 | [design](design/) | Shared design tokens, icons, and sounds |

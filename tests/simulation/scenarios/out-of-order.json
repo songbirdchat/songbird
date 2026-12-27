@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "out-of-order",
+  "seed": "31",
+  "world": "two-connected-phones",
+  "actions": [
+    {"at_ms": 0, "op": "arm", "hook": "before_router_notice", "device": "lia.phone", "covers": "m1", "times": 1, "effect": "delay", "delay_ms": 1500},
+    {"at_ms": 100, "op": "arm", "hook": "before_router_notice", "device": "lia.phone", "covers": "m3", "times": 1, "effect": "duplicate"},
+    {"at_ms": 500, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "under-the-clock", "id": "m1"},
+    {"at_ms": 800, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "m2"},
+    {"at_ms": 3000, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "see-you", "id": "m3"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"hook_hits": 2, "gaps": 1, "notices_repeated": 2, "messages_on_lia": 3, "visible_copies_on_lia": 1, "delivered_messages": 3, "eligible_pending_after_drain": 0}
+}

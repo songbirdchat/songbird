@@ -1355,9 +1355,7 @@ struct CoreInbox {
     receipts: Arc<std::sync::atomic::AtomicBool>,
 }
 
-fn receipt_delay(draw: u8) -> Duration {
-    Duration::from_millis(250 + 4 * u64::from(draw))
-}
+use songbird_chat_state::receipts::delay as receipt_delay;
 
 fn proof_delay(draw: u8) -> Duration {
     Duration::from_millis(5000 + 40 * u64::from(draw))

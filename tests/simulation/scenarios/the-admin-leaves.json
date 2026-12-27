@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "the-admin-leaves",
+  "seed": "53",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "arm", "hook": "after_local_save", "device": "mara.phone", "covers": "platform-six:epoch-2", "times": 1, "effect": "crash"},
+    {"at_ms": 100, "op": "remove", "by": "mara.phone", "group": "platform-six", "person": "noa"},
+    {"at_ms": 10000, "op": "send", "from": "sami.phone", "to": "platform-six", "fixture": "under-the-clock", "id": "clock"},
+    {"at_ms": 70000, "op": "start", "device": "mara.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
+  "expect": {"hook_hits": 1, "accepted_logical_sends": 1, "messages_on_lia": 1, "messages_on_noa_phone": 0, "delivered_messages": 1, "waiting_for_admin": 0, "eligible_pending_after_drain": 0}
+}

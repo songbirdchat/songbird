@@ -125,7 +125,7 @@ pub struct InboxSizes {
 /// The router's side of a session.
 #[derive(Debug, Clone)]
 struct Handle {
-    conn: u64,
+    opened: Opened,
     live: mpsc::Sender<Live>,
     ephemeral: mpsc::Sender<Bytes>,
     signals: Arc<Signals>,
@@ -155,11 +155,50 @@ pub enum Routed {
     Offline,
 }
 
+/// When a connection was opened, taken before its `Hello` is sent. A client answers a `Hello` it
+/// has read, so a connection it made later was opened later, however late an older one's `Auth`
+/// arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opened {
+    /// This node's order: unique, and rising with each connection.
+    order: u64,
+    /// This node's clock, for comparing with other nodes.
+    at_ms: u64,
+}
+
+impl Opened {
+    /// Whether this connection is older than one another node opened at `other_ms`, by more than
+    /// the nodes' clocks may differ.
+    #[must_use]
+    pub const fn newer_than_remote(self, other_ms: u64) -> bool {
+        self.at_ms > other_ms.saturating_add(CLOCK_MARGIN_MS)
+    }
+}
+
+/// How far apart two nodes' clocks may be before the order of a device's connections to them is
+/// in doubt; in doubt, the one that authenticated last wins.
+pub const CLOCK_MARGIN_MS: u64 = 2_000;
+
 /// Routes notifications to sessions.
 pub trait Router: Send + Sync + 'static {
-    /// Claims `device` for a new session and returns its inbox. Any older session for the device
-    /// is signalled to close (invariant 4).
-    fn attach(&self, device: DeviceId, sizes: InboxSizes) -> impl Future<Output = Inbox> + Send;
+    /// Notes that a connection opens now. Call it before `Hello`.
+    fn open(&self) -> Opened;
+
+    /// Claims `device` for the session of a connection opened at `opened`, and returns its inbox.
+    /// Any older connection's session is signalled to close (invariant 4). When a newer
+    /// connection already holds the device, that one stays and the returned inbox is itself
+    /// signalled replaced: its `Auth` came late.
+    fn attach_opened(
+        &self,
+        device: DeviceId,
+        sizes: InboxSizes,
+        opened: Opened,
+    ) -> impl Future<Output = Inbox> + Send;
+
+    /// [`Router::attach_opened`] for a connection opened now.
+    fn attach(&self, device: DeviceId, sizes: InboxSizes) -> impl Future<Output = Inbox> + Send {
+        self.attach_opened(device, sizes, self.open())
+    }
 
     /// Releases `device` if attachment `conn` still holds it.
     fn detach(&self, device: &DeviceId, conn: u64) -> impl Future<Output = ()> + Send;
@@ -180,8 +219,17 @@ pub trait Router: Send + Sync + 'static {
 
 /// A shared router is a router (several services in one process share one in tests).
 impl<R: Router> Router for Arc<R> {
-    fn attach(&self, device: DeviceId, sizes: InboxSizes) -> impl Future<Output = Inbox> + Send {
-        R::attach(self, device, sizes)
+    fn open(&self) -> Opened {
+        R::open(self)
+    }
+
+    fn attach_opened(
+        &self,
+        device: DeviceId,
+        sizes: InboxSizes,
+        opened: Opened,
+    ) -> impl Future<Output = Inbox> + Send {
+        R::attach_opened(self, device, sizes, opened)
     }
 
     fn detach(&self, device: &DeviceId, conn: u64) -> impl Future<Output = ()> + Send {
@@ -257,22 +305,59 @@ impl LocalRouter {
         }
     }
 
-    fn attach_now(&self, device: DeviceId, sizes: InboxSizes) -> Inbox {
+    /// Whether a connection opened after `opened` holds `device` here.
+    #[must_use]
+    pub fn holds_newer(&self, device: &DeviceId, opened: Opened) -> bool {
+        self.sessions
+            .pin()
+            .get(device)
+            .is_some_and(|h| h.opened.order > opened.order)
+    }
+
+    /// Another node's connection for `device`, opened at `other_ms`, takes over, unless the one
+    /// held here is surely newer: then it stays, and its opening time is answered so the caller
+    /// can tell the other node.
+    pub fn yield_to(&self, device: &DeviceId, other_ms: u64) -> Yielded {
+        let map = self.sessions.pin();
+        let kept = map.compute(*device, |held| match held {
+            None => papaya::Operation::Abort(Yielded::Nothing),
+            Some((_, h)) if h.opened.newer_than_remote(other_ms) => {
+                papaya::Operation::Abort(Yielded::Kept(h.opened.at_ms))
+            }
+            Some(_) => papaya::Operation::Remove,
+        });
+        match kept {
+            papaya::Compute::Removed(_, h) => {
+                h.signals.replace();
+                Yielded::Closed
+            }
+            papaya::Compute::Aborted(y) => y,
+            _ => Yielded::Nothing,
+        }
+    }
+
+    fn attach_now(&self, device: DeviceId, sizes: InboxSizes, opened: Opened) -> Inbox {
         let (live_tx, live) = mpsc::channel(sizes.live.max(1));
         let (eph_tx, ephemeral) = mpsc::channel(sizes.ephemeral.max(1));
         let signals = Arc::new(Signals::default());
-        let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let handle = Handle {
-            conn,
+            opened,
             live: live_tx,
             ephemeral: eph_tx,
             signals: Arc::clone(&signals),
         };
-        if let Some(old) = self.sessions.pin().insert(device, handle) {
-            old.signals.replace();
+        let map = self.sessions.pin();
+        let claim = map.compute(device, |held| match held {
+            Some((_, h)) if h.opened.order > opened.order => papaya::Operation::Abort(()),
+            _ => papaya::Operation::Insert(handle.clone()),
+        });
+        match claim {
+            papaya::Compute::Updated { old: (_, h), .. } => h.signals.replace(),
+            papaya::Compute::Aborted(()) => signals.replace(),
+            _ => {}
         }
         Inbox {
-            conn,
+            conn: opened.order,
             live,
             ephemeral,
             signals,
@@ -282,13 +367,28 @@ impl LocalRouter {
 
 // Everything here completes synchronously; each method returns a ready future.
 impl Router for LocalRouter {
-    fn attach(&self, device: DeviceId, sizes: InboxSizes) -> impl Future<Output = Inbox> + Send {
-        ready(self.attach_now(device, sizes))
+    fn open(&self) -> Opened {
+        Opened {
+            order: self.next_conn.fetch_add(1, Ordering::Relaxed),
+            at_ms: now_ms(),
+        }
+    }
+
+    fn attach_opened(
+        &self,
+        device: DeviceId,
+        sizes: InboxSizes,
+        opened: Opened,
+    ) -> impl Future<Output = Inbox> + Send {
+        ready(self.attach_now(device, sizes, opened))
     }
 
     fn detach(&self, device: &DeviceId, conn: u64) -> impl Future<Output = ()> + Send {
         // Only this attachment's entry: a newer session for the device stays.
-        let _ = self.sessions.pin().remove_if(device, |_, h| h.conn == conn);
+        let _ = self
+            .sessions
+            .pin()
+            .remove_if(device, |_, h| h.opened.order == conn);
         ready(())
     }
 
@@ -333,6 +433,23 @@ impl Router for LocalRouter {
     }
 }
 
+/// What [`LocalRouter::yield_to`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Yielded {
+    /// Nothing was held.
+    Nothing,
+    /// The session here closes.
+    Closed,
+    /// The session here is newer and stays; when it was opened, by this node's clock.
+    Kept(u64),
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// The router chosen at start-up from configuration.
 #[derive(Debug)]
 pub enum AnyRouter {
@@ -343,10 +460,17 @@ pub enum AnyRouter {
 }
 
 impl Router for AnyRouter {
-    async fn attach(&self, device: DeviceId, sizes: InboxSizes) -> Inbox {
+    fn open(&self) -> Opened {
         match self {
-            Self::Local(r) => r.attach(device, sizes).await,
-            Self::Valkey(r) => r.attach(device, sizes).await,
+            Self::Local(r) => r.open(),
+            Self::Valkey(r) => r.open(),
+        }
+    }
+
+    async fn attach_opened(&self, device: DeviceId, sizes: InboxSizes, opened: Opened) -> Inbox {
+        match self {
+            Self::Local(r) => r.attach_opened(device, sizes, opened).await,
+            Self::Valkey(r) => r.attach_opened(device, sizes, opened).await,
         }
     }
 
@@ -410,6 +534,36 @@ mod tests {
         r.detach(&d(1), old.conn).await;
         assert_eq!(r.attached(), 1);
         r.detach(&d(1), new.conn).await;
+        assert_eq!(r.attached(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_older_connection_that_authenticates_late_does_not_take_over() {
+        let r = LocalRouter::new();
+        let early = r.open();
+        let newer = r.attach(d(1), SIZES).await;
+        let late = r.attach_opened(d(1), SIZES, early).await;
+        assert!(late.signals.is_replaced(), "the late one is told to close");
+        assert!(!newer.signals.is_replaced());
+        r.detach(&d(1), late.conn).await;
+        assert_eq!(r.route(&d(1), live(1)).await, Routed::Queued);
+        // A connection opened after both takes over as ever.
+        let _third = r.attach(d(1), SIZES).await;
+        assert!(newer.signals.is_replaced());
+    }
+
+    #[tokio::test]
+    async fn another_nodes_connection_takes_over_unless_this_one_is_surely_newer() {
+        let r = LocalRouter::new();
+        assert_eq!(r.yield_to(&d(1), 0), Yielded::Nothing);
+        let held = r.attach(d(1), SIZES).await;
+        let Yielded::Kept(at) = r.yield_to(&d(1), 0) else {
+            panic!("the other was opened long before");
+        };
+        assert!(!held.signals.is_replaced());
+        // Within the margin the clocks decide nothing: the last to authenticate wins.
+        assert_eq!(r.yield_to(&d(1), at - CLOCK_MARGIN_MS), Yielded::Closed);
+        assert!(held.signals.is_replaced());
         assert_eq!(r.attached(), 0);
     }
 

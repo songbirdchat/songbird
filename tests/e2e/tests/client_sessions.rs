@@ -81,6 +81,12 @@ struct TestNet {
     /// Sends group messages but loses the server's answer (a connection that died after the
     /// send) while set.
     lose_group_answers: std::sync::atomic::AtomicBool,
+    /// Group posts kept here instead of sent, for another device to send just before its own.
+    held_posts: std::sync::Mutex<Option<Vec<Vec<u8>>>>,
+    /// Posts that reach the server just before this device's next one: a lost race.
+    posts_ahead: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// The account whose device list the server answers for as if it were gone.
+    gone: std::sync::Mutex<Option<[u8; 16]>>,
     /// The send replica still lacks a device present in the signed list.
     lagging_directory: std::sync::atomic::AtomicBool,
     /// Sealed sends with a wrong access key while set (a recipient who changed their profile
@@ -118,6 +124,20 @@ impl Net for TestNet {
         let post = kind == rpc::POST;
         if post && self.offline_groups.load(SeqCst) {
             return Err(songbird_app_core::Error::Network);
+        }
+        if post {
+            if let Some(held) = self.held_posts.lock().unwrap().as_mut() {
+                held.push(body);
+                return Err(songbird_app_core::Error::Network);
+            }
+            let ahead = std::mem::take(&mut *self.posts_ahead.lock().unwrap());
+            for first in ahead {
+                let (code, _) =
+                    songbird_api::client::unsigned(self.addr, API, "POST", rpc::PATH, Some(&first))
+                        .await
+                        .unwrap();
+                assert_eq!(code, 200, "the other post takes the slot");
+            }
         }
         let (code, reply) =
             songbird_api::client::unsigned(self.addr, API, "POST", rpc::PATH, Some(&body))
@@ -161,6 +181,15 @@ impl Net for TestNet {
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return Err(songbird_app_core::Error::Network);
+        }
+        if path == "/v1/devices/list/fetch"
+            && self
+                .gone
+                .lock()
+                .unwrap()
+                .is_some_and(|a| String::from_utf8_lossy(&body).contains(&hex::encode(a)))
+        {
+            return Ok((404, vec![]));
         }
         if path == "/v1/attachments"
             && self
@@ -453,6 +482,9 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
+        held_posts: None.into(),
+        posts_ahead: vec![].into(),
+        gone: None.into(),
         lagging_directory: false.into(),
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
@@ -1463,6 +1495,101 @@ async fn a_group_message_whose_answer_was_lost_is_not_doubled() {
     );
     // (Bob's own delivered receipt still comes back to him, as any sealed group send does.)
     assert!(no_message(&mut bob).await, "no second copy");
+}
+
+/// Two members write at the same moment: one gets the log's next slot, and the other reads what
+/// won and takes the one after, in the same pass, instead of waiting as after a lost connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_message_that_loses_the_race_for_its_place_goes_next_at_once() {
+    let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let gid = group_of_two(&mut alice, &mut bob).await;
+    *bob.core.net().held_posts.lock().unwrap() = Some(vec![]);
+    let theirs = bob.core.send_group_text(&gid, "First").await.unwrap();
+    let held = bob.core.net().held_posts.lock().unwrap().take().unwrap();
+    assert_eq!(held.len(), 1);
+    *alice.core.net().posts_ahead.lock().unwrap() = held;
+    let ours = alice.core.send_group_text(&gid, "Second").await.unwrap();
+    let status = |p: &Person, id: &[u8; 16]| {
+        let row = p.core.store.message(&p.account, id).unwrap().unwrap();
+        row.status
+    };
+    assert_eq!(status(&alice, &ours), Status::Sent, "no wait, no retry");
+    assert_eq!(next_message(&mut alice).await.id, theirs);
+    bob.core.flush_outbox().await.unwrap();
+    assert_eq!(status(&bob, &theirs), Status::Sent);
+    assert_eq!(next_message(&mut bob).await.id, ours);
+}
+
+/// A message written on one of an account's devices is only Sent on its others until a member's
+/// receipt says more: nobody has it because the author's own laptop read the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_message_from_a_linked_device_isnt_delivered_before_a_member_has_it() {
+    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let gid = group_of_two(&mut alice, &mut bob).await;
+    let (mut laptop, _) = link_device(&app, &mut alice, &[]).await;
+    laptop.core.devices_of(&bob.account, true).await.unwrap();
+    bob.core.devices_of(&alice.account, true).await.unwrap();
+    alice
+        .core
+        .add_members(&gid, &[alice.account])
+        .await
+        .unwrap();
+    receive_invite(&mut laptop, gid).await;
+    let id = alice.core.send_group_text(&gid, "On my way").await.unwrap();
+    assert_eq!(next_message(&mut laptop).await.id, id);
+    let me = alice.account;
+    let status = |p: &Person| p.core.store.message(&me, &id).unwrap().unwrap().status;
+    assert_eq!(status(&alice), Status::Sent);
+    assert_eq!(status(&laptop), Status::Sent, "Bob hasn't received it");
+    assert_eq!(next_message(&mut bob).await.id, id);
+    bob.core.flush_receipts().await.unwrap();
+    for p in [&mut alice, &mut laptop] {
+        p.core.sync_private_group(gid).await.unwrap();
+    }
+    assert_eq!(status(&alice), Status::Delivered);
+    assert_eq!(status(&laptop), Status::Delivered);
+}
+
+/// A queued message whose recipient's device list is gone stays where it is, and what waits
+/// behind it, to other people and to groups, goes all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_message_that_cant_go_holds_up_nobody_elses() {
+    let Some((_app, mut alice, mut bob, mut carol, _stop)) = stack3().await else {
+        return;
+    };
+    let gid = group_of_two(&mut alice, &mut bob).await;
+    // Carol's list was never fetched, and the server no longer has it.
+    *alice.core.net().gone.lock().unwrap() = Some(carol.account);
+    let stuck = alice.core.send_text(&carol.account, "Are you there?").await;
+    assert!(matches!(stuck, Err(songbird_app_core::Error::Server(404))));
+    alice
+        .core
+        .net()
+        .offline_groups
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = alice
+        .core
+        .send_group_text(&gid, "Without them")
+        .await
+        .unwrap();
+    alice
+        .core
+        .net()
+        .offline_groups
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        alice.core.flush_queued().await,
+        Err(songbird_app_core::Error::Server(404))
+    ));
+    assert_eq!(next_message(&mut bob).await.id, id);
+    // Nothing was lost: once the list is there again, so is the message.
+    *alice.core.net().gone.lock().unwrap() = None;
+    alice.core.flush_queued().await.unwrap();
+    assert_eq!(next_message(&mut carol).await.text, "Are you there?");
 }
 
 /// A message deleted while it waits is never sent: not a photo still to upload, not a group
@@ -3919,6 +4046,9 @@ async fn linked(
         offline_uploads: std::sync::atomic::AtomicBool::new(false),
         offline_groups: std::sync::atomic::AtomicBool::new(false),
         lose_group_answers: std::sync::atomic::AtomicBool::new(false),
+        held_posts: None.into(),
+        posts_ahead: vec![].into(),
+        gone: None.into(),
         lagging_directory: false.into(),
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),

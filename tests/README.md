@@ -31,6 +31,7 @@ to fail on missing configuration. Stop the environment with `cargo xtask compose
 
 ## Additional checks
 
+- [Simulated delivery](../docs/simulation/README.md): written scenarios, random workloads and an independent checker
 - [Group interoperability](groups/) and [private group recovery](../bench/group-recovery/README.md)
 - [Decoder fuzzing](../fuzz/README.md) and WebSocket conformance with `cargo xtask autobahn`
 - [Load generation](../tools/loadgen/) and [benchmark harnesses](../bench/)

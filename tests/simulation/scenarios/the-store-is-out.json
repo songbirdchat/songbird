@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "the-store-is-out",
+  "seed": "62",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "service", "service": "store", "up": false},
+    {"at_ms": 500, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "direct"},
+    {"at_ms": 4000, "op": "send", "from": "noa.phone", "to": "platform-six", "fixture": "platform-4", "id": "group"},
+    {"at_ms": 9000, "op": "service", "service": "store", "up": true}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "messages_on_lia": 2, "delivered_messages": 2, "failed_sends": 0, "eligible_pending_after_drain": 0}
+}

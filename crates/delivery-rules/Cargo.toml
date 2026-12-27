@@ -1,0 +1,16 @@
+[package]
+name = "songbird-delivery-rules"
+description = "The delivery decisions, pure: the session's ordering cursor and un-acked window, the client's seq dedupe and cumulative ACKs, reconnect backoff, the send log and the outbox's waits. No I/O, clock or randomness, so the same source runs in the services, the apps and the browser simulator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

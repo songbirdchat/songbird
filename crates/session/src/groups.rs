@@ -130,6 +130,9 @@ pub(crate) async fn catch_up(actor: &Actor, g: [u8; 16]) -> bool {
         .unwrap_or(false)
 }
 
+/// The most passes over the groups after one connect.
+const PASSES: usize = 32;
+
 /// Recover locally verified invitations and follow the private logs.
 pub(crate) async fn sync(actor: &Actor) -> bool {
     let ids = actor
@@ -141,11 +144,23 @@ pub(crate) async fn sync(actor: &Actor) -> bool {
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
-    let mut changed = false;
-    for g in ids {
-        // Yield the writer between groups. Failure in one group cannot
-        // prevent another group from recovering after a reconnect.
-        changed |= catch_up(actor, g).await;
+    // A pass reads at most 64 entries of each group. Go over those that had something new again,
+    // so that a long absence is caught up now and not 64 entries at a time by the foreground poll.
+    let (mut ids, mut changed) = (ids, false);
+    for _ in 0..PASSES {
+        let mut more = Vec::new();
+        for g in ids {
+            // Yield the writer between groups. Failure in one group cannot
+            // prevent another group from recovering after a reconnect.
+            if catch_up(actor, g).await {
+                more.push(g);
+            }
+        }
+        if more.is_empty() {
+            break;
+        }
+        changed = true;
+        ids = more;
     }
     changed
 }

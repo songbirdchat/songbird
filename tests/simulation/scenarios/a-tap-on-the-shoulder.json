@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "a-tap-on-the-shoulder",
+  "seed": "76",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "suspend", "device": "lia.phone"},
+    {"at_ms": 1000, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "direct"},
+    {"at_ms": 9000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "which-end", "id": "group"},
+    {"at_ms": 30000, "op": "resume", "device": "lia.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "wake_ups": 1, "messages_on_lia": 2, "delivered_messages": 2, "eligible_pending_after_drain": 0}
+}

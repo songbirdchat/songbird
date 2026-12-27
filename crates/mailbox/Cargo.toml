@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+songbird-delivery-rules.workspace = true
 redis.workspace = true
 songbird-link.workspace = true
 songbird-router.workspace = true

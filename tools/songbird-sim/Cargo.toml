@@ -1,0 +1,22 @@
+[package]
+name = "songbird-sim"
+description = "Native runner of the delivery simulator: scenarios, campaigns, repro bundles, reduction, and the comparison with the browser build. cargo xtask sim runs it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# The deliberate defects live only here, to prove the checks and the reducer.
+songbird-sim-core = { workspace = true, features = ["planted-defects"] }
+songbird-sim-checks.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

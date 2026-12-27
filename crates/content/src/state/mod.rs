@@ -27,10 +27,7 @@ pub mod status;
 
 use crate::schema::MessageRef;
 
-/// An account ID.
-pub type Account = [u8; 16];
-/// A message ID (16 random bytes, PROTOCOL §5.1).
-pub type MessageId = [u8; 16];
+pub use songbird_chat_state::{Account, MessageId};
 
 /// A message: its author and its ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

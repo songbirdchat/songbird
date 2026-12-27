@@ -63,6 +63,8 @@ pub(crate) async fn run<S, M, R>(
     M: Mailbox,
     R: Router,
 {
+    // Before `Hello`: a device's later connections are opened later, whichever authenticates first.
+    let opened = shared.router.open();
     let exit = match authenticate(&mut ws, &shared, &channel_binding).await {
         Err(e) => e,
         Ok((device, last_acked)) => {
@@ -70,7 +72,7 @@ pub(crate) async fn run<S, M, R>(
                 live: shared.config.session.live_inbox,
                 ephemeral: shared.config.session.ephemeral_inbox,
             };
-            let inbox = shared.router.attach(device, sizes).await;
+            let inbox = shared.router.attach_opened(device, sizes, opened).await;
             let conn = inbox.conn;
             shared.metrics.auth_ok.inc();
             let mut s = Session {
@@ -103,7 +105,12 @@ pub(crate) async fn run<S, M, R>(
                 window_full: false,
                 scratch: Vec::new(),
             };
-            let e = s.live(&mut ws, inbox, drain).await;
+            // Its `Auth` came after a newer connection's: that one keeps the device.
+            let e = if inbox.signals.is_replaced() {
+                Exit::Close(CloseCode::Replaced, None)
+            } else {
+                s.live(&mut ws, inbox, drain).await
+            };
             shared.router.detach(&device, conn).await;
             e
         }
@@ -276,12 +283,11 @@ impl<M: Mailbox, R: Router> Session<M, R> {
     /// Envelopes that may still be sent before the un-acked window is full (at most
     /// `max_unacked` sent and not acknowledged, like Signal's 256-message window).
     fn room(&self) -> u64 {
-        let in_flight = self.cursor.last_sent().saturating_sub(self.acked);
-        self.shared
-            .config
-            .session
-            .max_unacked
-            .saturating_sub(in_flight)
+        songbird_delivery_rules::window::room(
+            self.cursor.last_sent(),
+            self.acked,
+            self.shared.config.session.max_unacked,
+        )
     }
 
     fn safety_sweep_deadline(&self) -> Instant {

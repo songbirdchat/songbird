@@ -2472,8 +2472,11 @@ impl<N: Net> Messenger<N> {
     }
 
     /// [`Self::flush_outbox`] without the photos still to upload (a host uploads those itself,
-    /// without holding this `Messenger`): the 1:1 outbox, then the group outbox.
+    /// without holding this `Messenger`): the 1:1 outbox, then the group outbox. A message that
+    /// can't go (its recipient's device list is gone or doesn't verify) stays in the outbox and
+    /// holds up nobody else's; without a network nothing goes, so the rest isn't tried.
     pub async fn flush_queued(&mut self) -> Result<()> {
+        let mut failed = None;
         for (idem, chat, id, bytes) in self.store.outbox()? {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
             // Recover an edit interrupted between queuing it and updating its
@@ -2487,9 +2490,17 @@ impl<N: Net> Messenger<N> {
                     content.sent_at_ms,
                 )?;
             }
-            self.deliver(idem, &chat, &id, &content).await?;
+            match self.deliver(idem, &chat, &id, &content).await {
+                Ok(()) => {}
+                Err(Error::Network) => return Err(Error::Network),
+                Err(e) => {
+                    log::info!("a queued message can't go now: {e}");
+                    failed.get_or_insert(e);
+                }
+            }
         }
-        self.flush_private().await
+        self.flush_private().await?;
+        failed.map_or(Ok(()), Err)
     }
 
     /// [`Self::ensure_sessions`] for a message: `false` when a device of `to` linked moments ago

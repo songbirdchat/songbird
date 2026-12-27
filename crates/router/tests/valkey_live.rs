@@ -126,6 +126,46 @@ async fn a_new_connection_on_another_node_replaces_the_old_one() {
     assert_eq!(got.seq, 3);
 }
 
+/// A slow connection to one node whose `Auth` arrives after the device connected to
+/// another node gives way, and the newer one goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_older_connection_on_another_node_gives_way_to_the_newer_one() {
+    let Some(url) = url() else { return };
+    let _one = SERIAL.lock().await;
+    let s = secret();
+    let (a, b, c) = (
+        node(&url, s, 14).await,
+        node(&url, s, 15).await,
+        node(&url, s, 16).await,
+    );
+    let dev = DeviceId::random().unwrap();
+    let early = b.open();
+    // Past the margin within which two nodes' clocks can't be told apart.
+    tokio::time::sleep(Duration::from_millis(
+        songbird_router::CLOCK_MARGIN_MS + 100,
+    ))
+    .await;
+    let mut newer = a.attach(dev, SIZES).await;
+    let late = b.attach_opened(dev, SIZES, early).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !late.signals.is_replaced() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the late one was not told to close");
+    b.detach(&dev, late.conn).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!newer.signals.is_replaced(), "the newer one stays");
+    assert_eq!(a.stats().evicted.load(Ordering::Relaxed), 0);
+    assert_eq!(c.route(&dev, live(1, b"x")).await, Routed::Queued);
+    let got = tokio::time::timeout(Duration::from_secs(5), newer.live.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.seq, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscriptions_heal_after_the_connection_drops() {
     let Some(url) = url() else { return };

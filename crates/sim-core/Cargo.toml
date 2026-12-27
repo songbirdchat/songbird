@@ -1,0 +1,29 @@
+[package]
+name = "songbird-sim-core"
+description = "Deterministic simulator of Songbird's delivery: virtual time, devices, links, mailboxes and faults around the shared production decisions and codecs. Used by the website and tools/songbird-sim; nothing in production depends on it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Deliberate defects that prove the checks and the reducer work. Never on in the website's build.
+planted-defects = []
+
+[dependencies]
+songbird-delivery-rules.workspace = true
+songbird-chat-state.workspace = true
+songbird-proto.workspace = true
+songbird-types.workspace = true
+bytes.workspace = true
+serde.workspace = true
+# Scenario files and traces are JSON; already in the tree.
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
