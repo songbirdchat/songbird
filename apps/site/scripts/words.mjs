@@ -39,6 +39,11 @@ for (const c of claims) {
 // Other people's products change without telling us.
 const looked = /Looked up on (\d+ \w+ \d{4})/.exec(readFileSync(join(site, "index.html"), "utf8"))?.[1];
 if (looked && Date.now() - Date.parse(looked) > 90 * 86_400_000) console.warn(`the comparison is from ${looked}: look everything up again (docs/reports)`);
+// A scenario that no experiment plays can't be reached from the simulator.
+const played = new Set([...readFileSync(join(site, "src/story/experiments.ts"), "utf8").matchAll(/scenario: "([\w-]+)"/g)].map((m) => m[1]));
+const kept = new Set(readdirSync(join(root, "tests/simulation/scenarios")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)));
+for (const s of kept) if (!played.has(s)) wrong.push(`experiments.ts: no experiment plays “${s}”`);
+for (const s of played) if (!kept.has(s)) wrong.push(`experiments.ts: “${s}” is not a scenario`);
 if (wrong.length) {
   console.error(wrong.join("\n"));
   process.exit(1);

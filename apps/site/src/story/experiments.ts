@@ -29,7 +29,7 @@ export interface Experiment {
   watch: string[];
   /** The scenario it plays, and others like it. */
   scenario: string;
-  variants?: { scenario: string; name: string; /** Where to look, if elsewhere. */ chat?: string }[];
+  variants?: { scenario: string; name: string; /** Where to look, if elsewhere. */ chat?: string; device?: string }[];
   /** Where to look at the start. */
   device: string;
   chat: string;
@@ -117,7 +117,7 @@ export const EXPERIMENTS: Experiment[] = [
     id: "a-tap-on-the-shoulder", journey: "tunnel", title: "Put away", question: "Lia’s app is closed in her pocket. What wakes it?",
     setup: "Lia has put her phone away. Mara writes to her, and then to the group.",
     watch: ["A direct message wakes Lia’s phone for a moment. The wake-up itself says nothing.", "A group message wakes it too. The service has a sealed address for the phone, and can’t tell whose it is."],
-    scenario: "a-tap-on-the-shoulder", variants: [{ scenario: "a-tap-on-the-shoulder", name: "In her pocket" }, { scenario: "asleep-through-a-change", name: "The group changes meanwhile", chat: G }, { scenario: "put-away-mid-change", name: "Put away during the change", chat: G }, { scenario: "four-weeks-asleep", name: "Four weeks later", chat: G }], device: "lia.phone", chat: "mara", follow: "direct",
+    scenario: "a-tap-on-the-shoulder", variants: [{ scenario: "a-tap-on-the-shoulder", name: "In her pocket" }, { scenario: "asleep-through-a-change", name: "The group changes meanwhile", chat: G }, { scenario: "put-away-mid-change", name: "Put away during the change", chat: G }, { scenario: "closed-as-it-catches-up", name: "Sami, just caught up", chat: G, device: "sami.phone" }, { scenario: "removed-while-closed", name: "Noa, taken out meanwhile", chat: G, device: "noa.phone" }, { scenario: "four-weeks-asleep", name: "Four weeks later", chat: G }], device: "lia.phone", chat: "mara", follow: "direct",
   },
   {
     id: "missed-call", journey: "evening", title: "Missed call", question: "Mara calls while Lia is in the tunnel. Does the phone ring when she is out?",
