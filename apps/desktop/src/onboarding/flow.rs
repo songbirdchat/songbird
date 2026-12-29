@@ -881,10 +881,10 @@ mod dev {
     /// the development backend; a release build has no such door.
     #[cfg(feature = "dev-tls")]
     pub fn wrote(code: &str) {
-        if let Some(path) = std::env::var_os("SONGBIRD_DEV_LINK_CODE_FILE") {
-            if let Err(e) = std::fs::write(&path, code) {
-                log::warn!("the link code file: {e}");
-            }
+        if let Some(path) = std::env::var_os("SONGBIRD_DEV_LINK_CODE_FILE")
+            && let Err(e) = std::fs::write(&path, code)
+        {
+            log::warn!("the link code file: {e}");
         }
     }
 

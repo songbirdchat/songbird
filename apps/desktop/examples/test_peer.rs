@@ -249,10 +249,10 @@ async fn run() {
                         Err(e) => println!("PEER couldn't answer: {e}"),
                     }
                 }
-                if matches!(s.phase, CallPhase::Ended(_)) {
-                    if let Some(c) = camera.take() {
-                        c.abort();
-                    }
+                if matches!(s.phase, CallPhase::Ended(_))
+                    && let Some(c) = camera.take()
+                {
+                    c.abort();
                 }
             }
             _ = poll.tick() => {
@@ -645,7 +645,7 @@ fn test_pattern(media: Arc<LiveKitMedia>) -> tokio::task::JoinHandle<()> {
             let luma: Vec<u8> = (0..h)
                 .flat_map(|y| {
                     (0..w).map(move |x| {
-                        if ((x + n * 4) / 40 + y / 40) % 2 == 0 {
+                        if ((x + n * 4) / 40 + y / 40).is_multiple_of(2) {
                             220
                         } else {
                             40
