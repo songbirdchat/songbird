@@ -177,7 +177,7 @@ export class Inspector {
     const theirs = v.s.devices.filter((x) => x.person === d.person);
     const state: Record<string, string> = {
       Signal: d.signal ? "Yes" : "No", Connection: d.connected ? "Connected" : "None",
-      App: !d.linked ? "Signed out" : d.pass ? "Awake for a moment" : { running: "Open", suspended: "Put away", stopped: "Closed" }[d.app],
+      App: !d.linked ? "Signed out" : d.pass ? "Awake for a moment" : d.behind ? "Behind other windows" : { running: "Open", suspended: "Put away", stopped: "Closed" }[d.app],
       "Waits here to be sent": String(d.outbox.length), "Waits for it at the service": String(d.waiting_total),
     };
     for (const [g, x] of Object.entries(d.groups)) state[`${chatName(g)}: still to read`] = x.member ? String(x.behind) : "Not a member";

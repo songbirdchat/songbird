@@ -46,7 +46,7 @@ invariants! {
     EPOCH = "one-change-per-epoch", "Each accepted group change moves the group forward by one epoch.";
     WINDOW = "bounded-in-flight", "No more than 256 envelopes are sent and unacknowledged on a connection.";
     SILENT_GAP = "no-silent-gap", "A device that can't read a group's next entry because it was thrown away says so, and only then.";
-    WOKEN = "closed-phone-woken", "A phone whose app is put away is woken for every message of its groups, whatever happened to their members, and reads it.";
+    WOKEN = "closed-phone-woken", "A phone whose app is put away is woken for every message to it and to its groups, whatever happened to their members and even as it closes, and has it.";
     RETENTION = "retention", "Nothing older than 30 days is delivered.";
     NEWEST = "newest-connection-wins", "A connection a device made earlier never takes over from one it made later.";
     PROGRESS = "progress", "Once what it needs is healthy, every device gets everything stored for it within the budget.";
@@ -140,6 +140,9 @@ struct DeviceState {
     woken: bool,
     /// Put away while it was connected, and when. Its signal stayed since.
     away: Option<u64>,
+    /// When its connection began, and that moment for the one it was put away with.
+    joined: u64,
+    mail_since: u64,
     /// Group alias to the newest epoch it knows.
     epochs: BTreeMap<String, u64>,
     /// Group alias to the last slot it applied; absent once it is out.
@@ -508,6 +511,7 @@ impl<'a> History<'a> {
                 self.session_open(e);
                 if let Some(d) = e.device.as_ref().and_then(|d| self.devices.get_mut(d)) {
                     d.in_session = true;
+                    d.joined = e.t;
                     d.session_sent = e.seq.unwrap_or(0);
                     d.session_acked = d.session_sent;
                 }
@@ -570,10 +574,13 @@ impl<'a> History<'a> {
                     if e.kind != Kind::Suspended {
                         d.away = None;
                     } else if !d.woken && d.connected {
-                        // Mail that came for an open connection, and that the app closed
-                        // without, wakes nobody until the next: a gap of its own (README).
-                        let left = d.queued.keys().any(|s| !d.handled.contains(s));
+                        // Keys that came for an open connection, and that the app closed
+                        // without, wake nobody until the next: a gap of its own (README).
+                        let left = d.queued.iter().any(|(s, (item, ..))| {
+                            !d.handled.contains(s) && !self.sent.contains_key(item)
+                        });
                         d.away = (!left).then_some(e.t);
+                        d.mail_since = d.joined;
                     }
                     d.woken = false;
                     d.connected = false;
@@ -595,7 +602,7 @@ impl<'a> History<'a> {
                     d.connected = false;
                 }
             }
-            Kind::Woken => {
+            Kind::Woken | Kind::Looked => {
                 if let Some(d) = self.devices.get_mut(&e.actor) {
                     d.woken = true;
                 }
@@ -1446,7 +1453,7 @@ impl<'a> History<'a> {
     }
 
     /// A phone that was reachable since a message was written, and whose app stayed closed, has
-    /// read it. When a wake-up service or the network failed meanwhile, the push may be lost:
+    /// read it, and has the mail that came since it last connected. When a wake-up service or the network failed meanwhile, the push may be lost:
     /// the next one makes good for it, so nothing is asked then.
     fn unwoken(&mut self) {
         let mut found = Vec::new();
@@ -1462,6 +1469,13 @@ impl<'a> History<'a> {
             if self.troubled.is_some_and(|t| t >= since) {
                 continue;
             }
+            let mail = d.queued.iter().find(|(s, (item, t, _))| {
+                *t >= d.mail_since && !d.handled.contains(s) && self.sent.contains_key(item)
+            });
+            found.push((
+                alias.clone(),
+                mail.map(|(_, (item, _, id))| (item.clone(), *id)),
+            ));
             for (g, at) in &d.cursors {
                 // Someone who was removed meanwhile is not to be woken for what comes after.
                 if !self.roster(g).contains(alias) {
@@ -1481,7 +1495,7 @@ impl<'a> History<'a> {
             self.hold_at(WOKEN, event.is_none(), event, &alias, item, || {
                 (
                     "a wake-up, and the message read".into(),
-                    "it lies in the log and the phone doesn't know".into(),
+                    "it lies with the service and the phone doesn't know".into(),
                     Vec::new(),
                 )
             });

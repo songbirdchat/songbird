@@ -1,7 +1,7 @@
 // The shapes crates/sim-core and crates/sim-checks serialize. `tests/shapes.mjs` compares them
 // with what the engine really gives.
 export type Command =
-  | { op: "disconnect" | "reconnect" | "suspend" | "resume" | "crash" | "start" | "close"; device: string }
+  | { op: "disconnect" | "reconnect" | "suspend" | "resume" | "crash" | "start" | "close" | "background" | "look"; device: string }
   | { op: "stall"; device: string; on: boolean }
   | { op: "send"; from: string; to: string; fixture: string; id: string }
   | { op: "send_file"; from: string; to: string; fixture: string; id: string; bytes: number }
@@ -100,6 +100,7 @@ export interface DeviceView {
   open: string | null;
   link: { latency_ms: number; jitter_ms: number; loss_percent: number; kbps: number };
   pass: boolean;
+  behind: boolean;
   linked: boolean;
   call: CallView | null;
   elsewhere: [call: string, device: string] | null;

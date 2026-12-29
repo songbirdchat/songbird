@@ -113,6 +113,16 @@ pub enum Command {
         /// Device alias.
         device: String,
     },
+    /// A computer's app isn't in front any more. It stays connected.
+    Background {
+        /// Device alias.
+        device: String,
+    },
+    /// The phone lets the app that is put away run for a moment, by itself: it looks at its groups.
+    Look {
+        /// Device alias.
+        device: String,
+    },
     /// The app is back in front.
     Resume {
         /// Device alias.
@@ -520,6 +530,8 @@ impl Command {
             | Self::Reconnect { device: d }
             | Self::Suspend { device: d }
             | Self::Resume { device: d }
+            | Self::Background { device: d }
+            | Self::Look { device: d }
             | Self::Crash { device: d }
             | Self::Start { device: d }
             | Self::Stall { device: d, .. }

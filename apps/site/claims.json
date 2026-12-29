@@ -603,11 +603,11 @@
   },
   {
    "id": "group-push",
-   "says": "A muted or archived group doesn’t wake your phone, not even for a call.",
+   "says": "A muted group’s calls still ring. An archived group doesn’t wake your phone at all.",
    "source": [
     {
      "file": "docs/PROTOCOL.md",
-     "has": "A muted, archived or left group registers\n  nothing"
+     "has": "An archived or left group registers\n  nothing. A muted one registers like any other"
     }
    ]
   },

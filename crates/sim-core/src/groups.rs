@@ -17,7 +17,8 @@ use songbird_proto::private_group::rpc;
 use crate::calls::Signal;
 use crate::engine::settings::{
     ADDRESSES_LAST_MS, CONFIRM_OPENED_MS, CONFIRM_WOKEN_MS, INVITE_FRESH_MS, INVITE_LOOK_MS,
-    NETWORK_RETRY_MS, POLL_MS, REGISTER_MS, REGISTER_PASS_MS, SYNC_ROUNDS, WAKE_SPREAD_MS,
+    LOOK_AWAY_MS, NETWORK_RETRY_MS, POLL_MS, REGISTER_MS, REGISTER_PASS_MS, SYNC_ROUNDS,
+    WAKE_SPREAD_MS,
 };
 use crate::engine::{
     App, Ask, Body, Chat, Engine, Packet, Reply, Target, Task, envelope, ms, packet_of,
@@ -451,7 +452,7 @@ impl Engine {
     /// It hasn't left its address for the members the group has now, or long ago: the service may
     /// have dropped it since.
     fn owes_address(&self, d: usize, g: usize) -> bool {
-        let confirm = if self.devices[d].pass {
+        let confirm = if self.devices[d].pass && !self.devices[d].looking {
             CONFIRM_WOKEN_MS
         } else {
             CONFIRM_OPENED_MS
@@ -532,7 +533,13 @@ impl Engine {
         } else {
             u64::try_from(groups).unwrap_or(1).max(1)
         };
-        let wait = 1 + self.timing.below(POLL_MS * turns);
+        let wait = if self.devices[d].behind {
+            // In the background each group has a moment of its own, about once a minute.
+            let (from, to) = LOOK_AWAY_MS;
+            from + self.timing.below(to - from)
+        } else {
+            1 + self.timing.below(POLL_MS * turns)
+        };
         let life = self.devices[d].life;
         self.after(
             wait,
@@ -845,6 +852,10 @@ impl Engine {
             self.end_sync(d, cause);
             return;
         };
+        if self.devices[d].looking {
+            self.leave_address(d, g, epoch, cause);
+            return;
+        }
         // On the way out the address goes before what the device has to say (`leave`).
         if self.devices[d].leaves_by.is_some()
             && self.devices[d].registers.contains(&g)

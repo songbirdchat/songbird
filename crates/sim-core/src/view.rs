@@ -58,6 +58,8 @@ pub struct DeviceView {
     pub held: Vec<String>,
     /// Awake only for a moment, because of a wake-up.
     pub pass: bool,
+    /// A computer's app that isn't in front.
+    pub behind: bool,
     /// Not linked, or removed from its account.
     pub linked: bool,
     /// The call it is in, or that rings here.
@@ -389,6 +391,7 @@ impl Engine {
                 kbps: dev.link.kbps,
             },
             pass: dev.pass,
+            behind: dev.behind,
             // One that was removed goes on showing its account until it hears of it.
             linked: !dev.gone && (self.is_linked(d) || dev.removed),
             call: self.call_view(d),

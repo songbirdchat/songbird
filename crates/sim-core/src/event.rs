@@ -150,6 +150,10 @@ kinds! {
     PushSent = "push_sent" @ Service,
     /// The app woke, took in what waited, and shows a notice.
     Woken = "woken" @ Endpoint,
+    /// The phone let the app that is put away look at its groups by itself.
+    Looked = "looked" @ Endpoint,
+    /// A computer's app went to the background. It stays connected.
+    Behind = "behind" @ Endpoint,
 
     /// A device asked for a room and calls.
     CallStarted = "call_started" @ Endpoint,

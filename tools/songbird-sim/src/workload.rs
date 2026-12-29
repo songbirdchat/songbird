@@ -191,8 +191,12 @@ fn choose(pick: &mut Stream, w: &World, messages: &mut u64) -> Command {
         47..=57 => Command::Reconnect { device },
         58..=61 => Command::Crash { device },
         62..=66 => Command::Start { device },
+        67..=69 if pick.chance(25) && !w.devices[d].platform.is_woken_by_push() => {
+            Command::Background { device }
+        }
         67..=69 => Command::Suspend { device },
-        70..=73 => Command::Resume { device },
+        70 => Command::Look { device },
+        71..=73 => Command::Resume { device },
         74..=78 => Command::Open {
             device,
             chat: group.filter(|_| pick.chance(70)).unwrap_or(other),

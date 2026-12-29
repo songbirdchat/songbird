@@ -54,6 +54,8 @@ export const TOOLS: Tool[] = [
       ? (["delivery", "store", "objects", "push", "media"] as const).map((k) => ({ name: `${s.services[k] ? "Stop" : "Start"} ${SERVICES[k]?.toLowerCase()}`, commands: [{ op: "service", service: k, up: !s.services[k] }] satisfies Command[] }))
       : d.app === "stopped" ? [{ name: "Start the app", commands: [{ op: "start", device: d.alias }] }]
       : [{ name: "Close the app by force", note: "What it hadn’t saved is gone.", commands: [{ op: "crash", device: d.alias }] },
-        d.app === "suspended" ? { name: "Open the app", commands: [{ op: "resume", device: d.alias }] } : { name: "Put the app away", note: "It closes its connection properly.", commands: [{ op: "suspend", device: d.alias }] }],
+        ...(d.app === "suspended" && d.signal && d.alias.endsWith(".phone") ? [{ name: "Let it look by itself", note: "Phones allow that a few times a day.", commands: [{ op: "look", device: d.alias }] satisfies Command[] }] : []),
+        ...(d.app === "running" && !d.behind && !d.alias.endsWith(".phone") ? [{ name: "Put it behind other windows", note: "It stays connected.", commands: [{ op: "background", device: d.alias }] satisfies Command[] }] : []),
+        d.app === "suspended" || d.behind ? { name: "Open the app", commands: [{ op: "resume", device: d.alias }] } : { name: "Put the app away", note: "It closes its connection properly.", commands: [{ op: "suspend", device: d.alias }] }],
   },
 ];

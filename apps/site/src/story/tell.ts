@@ -25,7 +25,7 @@ function short(id: string) {
   return w === "…" ? id : w.length > 34 ? `${w.slice(0, 32)}…` : w;
 }
 const WHY: Record<string, string> = {
-  disconnect: "The signal is cut", reconnect: "The signal is back", suspend: "The app is put away", resume: "The app is opened", crash: "The app is closed by force", start: "The app is started",
+  disconnect: "The signal is cut", reconnect: "The signal is back", suspend: "The app is put away", resume: "The app is opened", background: "The app goes behind other windows", look: "The phone lets the app look by itself", crash: "The app is closed by force", start: "The app is started",
   stall: "The app stops listening", send: "A message is written", send_file: "A photo is sent", remove: "Someone is taken out of the group", add: "Someone is let into the group", heal: "Every fault is taken away",
   link: "The connection changes", arm: "A fault is set", service: "A service is switched", open: "A chat is opened", close: "A chat is closed", read_receipts: "Read receipts are switched", review: "The author decides",
   react: "Someone reacts", edit: "A message is changed", play: "A voice note is played", alter_file: "Someone changes the stored file", link_device: "A device is linked", revoke: "A device is removed", invite: "A device is let into the group",
@@ -82,6 +82,8 @@ export const LINES: Record<string, (e: SimEvent) => string> = {
   address_kept: () => `The service keeps a sealed address for one phone in this group. It can’t tell which phone.`,
   push_sent: (e) => `A wake-up goes to ${D(e)}. It says nothing else.`,
   woken: (e) => `${A(e)} wakes for a moment and takes in what waited.`,
+  looked: (e) => `${A(e)} looks at its groups by itself. Nothing woke it.`,
+  behind: (e) => `${A(e)} is behind other windows. It stays connected, and looks at each group about once a minute.`,
   call_started: (e) => `${A(e)} calls.`,
   call_ringing: (e) => `${A(e)} rings.`,
   call_too_late: (e) => `The call’s offer came too late. ${A(e)} doesn’t ring.`,

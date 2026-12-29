@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 
+use songbird_delivery_rules::handover::{BACK_WITHIN, LOOKS, came_during};
 use songbird_proto::close::CloseCode;
 use songbird_proto::control::DeviceMismatch;
 use songbird_proto::frame::SendStatus;
@@ -19,7 +20,9 @@ use songbird_proto::frame::SendStatus;
 use crate::engine::settings::{
     KEYS_MS, KEYS_RETRY_MS, PASS_BUDGET_MS, PASS_QUIET_MS, PUSH_KEPT_MS, PUSH_MS, PUSH_WINDOW_MS,
 };
-use crate::engine::{App, Ask, Body, Chat, Engine, Reply, Target, Task, device_id, device_of};
+use crate::engine::{
+    App, Ask, Body, Chat, Engine, Left, Reply, Target, Task, device_id, device_of, ms,
+};
 use crate::event::Kind;
 use crate::groups::Op;
 
@@ -290,6 +293,74 @@ impl Engine {
         }
     }
 
+    /// A connection ended: mail that came during it and wasn't confirmed may have reached an app
+    /// that was closing. The service looks again in a moment.
+    pub(crate) fn handed_over(&mut self, d: usize, acked: u64, since: u64) {
+        #[cfg(feature = "planted-defects")]
+        if self.has(crate::engine::Defect::ForgetsClosing) {
+            return;
+        }
+        let left = Left {
+            acked,
+            since,
+            looks: LOOKS,
+            stops: self.server.stops,
+        };
+        if self.unconfirmed(d, left).is_some() {
+            self.after(ms(BACK_WITHIN), Task::Handover { device: d, left });
+        }
+    }
+
+    /// The first mail that came during that connection, is something people see, and is still
+    /// there.
+    fn unconfirmed(&self, d: usize, left: Left) -> Option<u64> {
+        let mut mail = self.server.boxes[d].entries.iter();
+        mail.find(|s| {
+            s.seq > left.acked
+                && matches!(self.packets[s.packet].body, Body::Message(_))
+                && came_during(s.at, left.since)
+        })
+        .map(|s| s.seq)
+    }
+
+    pub(crate) fn on_handover(&mut self, d: usize, left: Left) {
+        if left.stops != self.server.stops {
+            return;
+        }
+        if self.server.store_up {
+            let Some(seq) = self.unconfirmed(d, left) else {
+                return;
+            };
+            if !self.server.sessions.contains_key(&d) {
+                self.wake(d, false, 0);
+                return;
+            }
+            // It is back: its session hands the mail over once more, and the app drops a copy.
+            self.route(&[d], &[seq], 0);
+        }
+        if left.looks > 1 {
+            let left = Left {
+                looks: left.looks - 1,
+                ..left
+            };
+            self.after(ms(BACK_WITHIN), Task::Handover { device: d, left });
+        }
+    }
+
+    /// The phone gave the closed app a moment by itself (`Core::look`): it reads its groups and
+    /// leaves its address where it owes one. It doesn't connect, and sends nothing else.
+    pub(crate) fn look_by_itself(&mut self, d: usize, cause: u64) {
+        let dev = &mut self.devices[d];
+        dev.app = App::Running;
+        dev.life += 1;
+        dev.pass = true;
+        dev.looking = true;
+        dev.woken_at = self.now;
+        let id = self.see_at(Kind::Looked, d, &[cause], |_| {});
+        self.sync_all(d, id);
+        self.pass_on(d);
+    }
+
     /// The phone woke: one pass.
     pub(crate) fn on_push(&mut self, d: usize, cause: u64) {
         if self.devices[d].pass {
@@ -327,19 +398,22 @@ impl Engine {
         if !dev.pass || self.now < dev.heard_at + PASS_QUIET_MS {
             return;
         }
-        let busy = !dev.connected
-            || dev.receipts_waiting()
+        let busy = (!dev.looking && (!dev.connected || dev.receipts_waiting()))
             || dev.request.is_some()
             || dev.sync.is_some()
             || !dev.syncs.is_empty();
         // It stays to leave its address or to see that it was added, for as long as it is given.
         let registers = (!dev.registers.is_empty() || self.invited_lately(d))
             && self.now < dev.woken_at + PASS_BUDGET_MS - PASS_QUIET_MS;
+        // It waits for its connection as long as it is given (`pass::until_quiet`).
+        let patience = if dev.looking || !dev.connected {
+            dev.woken_at + PASS_BUDGET_MS
+        } else {
+            dev.heard_at + 6 * PASS_QUIET_MS
+        };
         let time_is_up = dev.leaves_by.is_some_and(|t| self.now >= t);
         // A phone that rings stays awake for it.
-        if (!time_is_up && ((busy && self.now < dev.heard_at + 6 * PASS_QUIET_MS) || registers))
-            || dev.live.is_some()
-        {
+        if (!time_is_up && ((busy && self.now < patience) || registers)) || dev.live.is_some() {
             let life = dev.life;
             self.after(PASS_QUIET_MS / 2, Task::PassEnd { device: d, life });
             return;

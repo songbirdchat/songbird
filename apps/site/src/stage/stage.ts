@@ -169,7 +169,7 @@ export class Stage {
       const behind = Object.values(d.groups).reduce((n, x) => n + x.behind, 0) + d.waiting_total;
       const [state, text] = d.app === "stopped" ? ["off", "App closed"] : !d.signal ? ["off", behind ? `No signal · ${behind} to come` : "No signal"]
         : d.app === "suspended" ? ["away", behind ? `App put away · ${behind} to come` : "App put away"]
-        : !d.connected ? ["busy", "Connecting"] : d.stalled ? ["away", "Not reading"] : d.held.length ? ["held", "Waiting for a decision"]
+        : !d.connected ? ["busy", "Connecting"] : d.stalled ? ["away", "Not reading"] : d.behind ? ["away", "Behind other windows"] : d.held.length ? ["held", "Waiting for a decision"]
         : d.outbox.some((x) => !x.includes(":")) ? ["busy", "Sending"] : ["ok", d.alias.split(".")[1] === "phone" ? "" : (d.alias.split(".")[1] ?? "")];
       tag.dataset.state = state;
       note.textContent = text ?? "";

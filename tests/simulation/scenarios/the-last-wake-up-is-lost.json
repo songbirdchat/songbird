@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "the-last-wake-up-is-lost",
+  "seed": "92",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "suspend", "device": "lia.phone"},
+    {"at_ms": 2159900000, "op": "service", "service": "push", "up": false},
+    {"at_ms": 2160100000, "op": "service", "service": "push", "up": true},
+    {"at_ms": 2163600000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "platform-4", "id": "unheard"},
+    {"at_ms": 2178000000, "op": "look", "device": "lia.phone"},
+    {"at_ms": 2178060000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "which-end", "id": "heard"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "messages_on_lia": 2}
+}

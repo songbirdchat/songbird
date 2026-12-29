@@ -59,6 +59,9 @@ pub mod settings {
     pub const SOCKET_ENVELOPES: usize = 32;
     /// How often an app in front looks at its groups (`follow_private_groups`).
     pub const POLL_MS: u64 = 2_000;
+    /// How often a computer whose app is in the background looks at each of its groups: at a
+    /// random moment between these (`group_wakes::LOOK_AWAY`).
+    pub const LOOK_AWAY_MS: (u64, u64) = (30_000, 90_000);
     /// The slots one pass over a group reads (`sync_native`).
     pub const SYNC_ROUNDS: u32 = 64;
     /// `messenger::KEYS_RETRY_MS`.
@@ -327,6 +330,10 @@ pub(crate) struct Device {
     pub(crate) woken_at: u64,
     /// It is being put away, and how long it may take over it.
     pub(crate) leaves_by: Option<u64>,
+    /// The pass is the phone's own look at its groups: no push, no connection, and nothing sent.
+    pub(crate) looking: bool,
+    /// A computer's app that isn't in front. It stays connected.
+    pub(crate) behind: bool,
     /// Another push came during the pass: one more follows it.
     pub(crate) woken_again: bool,
     /// Groups it is about to leave its address with.
@@ -370,6 +377,8 @@ struct Conn {
 #[derive(Debug, Clone)]
 pub(crate) struct Session {
     pub(crate) conn: usize,
+    /// When it began.
+    since: u64,
     pub(crate) cursor: Cursor,
     pub(crate) acked: u64,
     window_full: bool,
@@ -379,6 +388,18 @@ pub(crate) struct Session {
     unread: usize,
     blocked: Option<u64>,
     inbox: usize,
+}
+
+/// A connection that ended with mail the device hadn't confirmed (`handover::settle`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Left {
+    /// The highest `seq` it confirmed, and when the connection began.
+    pub(crate) acked: u64,
+    pub(crate) since: u64,
+    /// Looks still to come.
+    pub(crate) looks: u32,
+    /// The service's stops until then: one that stops forgets it.
+    pub(crate) stops: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -434,6 +455,8 @@ pub(crate) struct Server {
     pub(crate) kept: BTreeMap<usize, u64>,
     /// `Hello`s sent.
     opened: u64,
+    /// How often the delivery service stopped: what it only had in mind went with it.
+    pub(crate) stops: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -561,6 +584,11 @@ pub(crate) enum Task {
     LatePush {
         device: usize,
     },
+    /// The service looks again at mail it handed over on a connection that ended.
+    Handover {
+        device: usize,
+        left: Left,
+    },
     /// The device leaves its address with a group.
     Register {
         device: usize,
@@ -678,6 +706,7 @@ impl Task {
             | Self::OutboxTimer { .. }
             | Self::Poll { .. }
             | Self::LatePush { .. }
+            | Self::Handover { .. }
             | Self::Register { .. }
             | Self::AddressesEnd { .. }
             | Self::PassEnd { .. }
@@ -728,6 +757,8 @@ pub enum Defect {
     ForgetsAddresses,
     /// A change of members is made first, and the others get its keys after.
     ChangesFirst,
+    /// Mail handed to an app as it closes counts as arrived: nobody is woken for it.
+    ForgetsClosing,
 }
 
 /// A running world. Cloning it is a checkpoint.
@@ -858,6 +889,8 @@ impl Engine {
                     syncs: std::collections::VecDeque::new(),
                     polls: BTreeSet::new(),
                     pass: false,
+                    looking: false,
+                    behind: false,
                     heard_at: 0,
                     woken_at: 0,
                     leaves_by: None,
@@ -904,6 +937,7 @@ impl Engine {
                 late_groups: BTreeSet::new(),
                 kept: BTreeMap::new(),
                 opened: 0,
+                stops: 0,
             },
             rosters,
             calls: Vec::new(),
@@ -1029,6 +1063,8 @@ impl Engine {
             | Task::Idle { .. }
             | Task::RoomOver { .. }
             | Task::AddressesEnd { .. } => true,
+            // It is back, and has the mail or gets it from its session.
+            Task::Handover { device, .. } => self.server.sessions.contains_key(device),
             // A place that was taken again, or a ring that was answered: nothing will come of it.
             Task::RingOver { device, call } => !self.rings(*device, *call),
             Task::LegGone {
@@ -1191,8 +1227,31 @@ impl Engine {
                 Err(no("it already has a signal"))
             }
             Command::Suspend { device } => running(self.dev(device), "be put away"),
+            Command::Background { device } => {
+                let d = self.dev(device);
+                running(d, "go to the background")?;
+                if self.world.devices[d].platform.is_woken_by_push() {
+                    return Err(no("a phone's app is put away instead"));
+                }
+                (!self.devices[d].behind)
+                    .then_some(())
+                    .ok_or_else(|| no("it is already in the background"))
+            }
+            Command::Look { device } => {
+                let d = self.dev(device);
+                if !self.world.devices[d].platform.is_woken_by_push() {
+                    Err(no("only a phone looks by itself"))
+                } else if self.devices[d].app != App::Suspended {
+                    Err(no("the app isn't put away"))
+                } else if !self.devices[d].link.up {
+                    Err(no("it has no signal"))
+                } else {
+                    Ok(())
+                }
+            }
             Command::Resume { device }
                 if self.devices[self.dev(device)].app != App::Suspended
+                    && !self.devices[self.dev(device)].behind
                     && !self.devices[self.dev(device)].pass =>
             {
                 Err(no("the app isn't put away"))
@@ -1431,6 +1490,21 @@ impl Engine {
             Command::Disconnect { device } => self.route_down(self.dev(device), cause),
             Command::Reconnect { device } => self.route_up(self.dev(device), cause),
             Command::Suspend { device } => self.suspend(self.dev(device), cause),
+            Command::Background { device } => {
+                let d = self.dev(device);
+                self.devices[d].behind = true;
+                self.devices[d].open = None;
+                self.see_at(Kind::Behind, d, &[cause], |_| {});
+            }
+            Command::Look { device } => self.look_by_itself(self.dev(device), cause),
+            Command::Resume { device } if self.devices[self.dev(device)].behind => {
+                let d = self.dev(device);
+                self.devices[d].behind = false;
+                let id = self.see_at(Kind::Started, d, &[cause], |_| {});
+                if self.devices[d].connected {
+                    self.sync_all(d, id);
+                }
+            }
             Command::Resume { device } | Command::Start { device } => {
                 self.start(self.dev(device), cause);
             }
@@ -1810,6 +1884,8 @@ impl Engine {
         dev.held.clear();
         dev.saving_until = self.now;
         dev.pass = false;
+        dev.looking = false;
+        dev.behind = false;
         dev.leaves_by = None;
         dev.woken_again = false;
         self.fail_request(d, cause);
@@ -1827,6 +1903,7 @@ impl Engine {
         let id = self.see_at(Kind::Started, d, &[cause], |_| {});
         self.devices[d].app = App::Running;
         self.devices[d].pass = false;
+        self.devices[d].looking = false;
         self.devices[d].leaves_by = None;
         self.devices[d].woken_again = false;
         self.new_client(d, id);
@@ -1853,6 +1930,7 @@ impl Engine {
             return None;
         };
         let d = self.dev(device);
+        self.devices[d].behind = false;
         if !self.devices[d].pass {
             return None;
         }
@@ -1860,6 +1938,10 @@ impl Engine {
         self.devices[d].pass = false;
         self.devices[d].leaves_by = None;
         self.devices[d].woken_again = false;
+        if std::mem::take(&mut self.devices[d].looking) {
+            // It only read its groups: now it connects.
+            self.new_client(d, id);
+        }
         Some((d, id))
     }
 
@@ -2757,7 +2839,7 @@ impl Engine {
         if dev.app != App::Running || dev.request.is_some() || dev.sync.is_some() {
             return;
         }
-        let next = dev.disk.outbox.iter().find(|(_, e)| !e.waits);
+        let next = (dev.disk.outbox.iter()).find(|(_, e)| !e.waits && !dev.looking);
         let Some(n) = next.map(|(n, _)| *n) else {
             if dev.link.up {
                 self.next_sync(d);
@@ -3204,7 +3286,7 @@ impl Engine {
         (id, seqs)
     }
 
-    fn route(&mut self, devices: &[usize], seqs: &[u64], cause: u64) {
+    pub(crate) fn route(&mut self, devices: &[usize], seqs: &[u64], cause: u64) {
         for (x, seq) in devices.iter().zip(seqs) {
             let Some(s) = self.server.boxes[*x].entries.iter().find(|s| s.seq == *seq) else {
                 continue; // Already acknowledged: a replay has nothing left to route.
@@ -3425,6 +3507,7 @@ impl Engine {
             d,
             Session {
                 conn: c,
+                since: self.now,
                 cursor: Cursor::new(a.last_acked_seq),
                 acked: a.last_acked_seq,
                 window_full: false,
@@ -3454,10 +3537,13 @@ impl Engine {
         self.conns[c].server = false;
         let d = self.conns[c].device;
         if self.server.sessions.get(&d).is_some_and(|s| s.conn == c) {
-            self.server.sessions.remove(&d);
+            let ended = self.server.sessions.remove(&d);
             self.serve(Kind::SessionClosed, d, &[cause], |e| {
                 e.outcome = Some(why.into());
             });
+            if let Some(s) = ended.filter(|_| why != "stopped") {
+                self.handed_over(d, s.acked, s.since);
+            }
         }
     }
 
@@ -3796,6 +3882,7 @@ impl Engine {
             Service::Delivery => {
                 self.server.up = up;
                 if !up {
+                    self.server.stops += 1;
                     // The process stops: its sessions and connections go, the store stays.
                     let open: Vec<usize> = self.server.sessions.keys().copied().collect();
                     for d in open {
@@ -3932,6 +4019,7 @@ impl Engine {
             Task::Keys { device, cause } => self.on_keys(device, cause),
             Task::Push { device, cause } => self.on_push(device, cause),
             Task::LatePush { device } => self.on_late_push(device),
+            Task::Handover { device, left } => self.on_handover(device, left),
             Task::GroupWake { device, cause } => {
                 if !self.wake(device, false, cause) {
                     self.server.late_groups.insert(device);
@@ -4119,6 +4207,8 @@ fn describe(c: &Command) -> (&'static str, Option<String>) {
         Command::Reconnect { device } => ("reconnect", Some(device.clone())),
         Command::Suspend { device } => ("suspend", Some(device.clone())),
         Command::Resume { device } => ("resume", Some(device.clone())),
+        Command::Background { device } => ("background", Some(device.clone())),
+        Command::Look { device } => ("look", Some(device.clone())),
         Command::Crash { device } => ("crash", Some(device.clone())),
         Command::Start { device } => ("start", Some(device.clone())),
         Command::Stall { device, .. } => ("stall", Some(device.clone())),
