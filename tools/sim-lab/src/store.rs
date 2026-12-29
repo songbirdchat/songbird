@@ -265,6 +265,16 @@ impl Store {
         self.dir.join("jobs").join(id.to_string())
     }
 
+    /// Where the bundle of a failure is, or its smaller one. Only for a failure the lab has: the path
+    /// is made of what the lab wrote down, not of what was asked for.
+    #[must_use]
+    pub fn kept(&self, id: u64, seed: u64, small: bool) -> Option<PathBuf> {
+        let job = self.job(id)?;
+        let seed = job.failures.iter().find(|f| f.seed == seed)?.seed;
+        let end = if small { "min.sbr" } else { "sbr" };
+        Some(self.folder(job.id).join(format!("{seed}.{end}")))
+    }
+
     /// Takes an order. The same order for the same source gives the job that has it already.
     ///
     /// # Errors
@@ -530,6 +540,28 @@ mod tests {
         }
         assert_eq!(s.job(id).unwrap().state, State::Done);
         assert_eq!(s.job(id).unwrap().counts.ran, 300);
+    }
+
+    #[test]
+    fn only_a_failure_the_lab_has_leads_to_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        let (id, _) = s.add(order(100), &build()).unwrap();
+        let (_, p) = s.take().unwrap();
+        let (sum, cover, _) = part();
+        let failure = Failure {
+            seed: 7,
+            property: "one-copy".into(),
+            because: "x".into(),
+            bundle: true,
+            reduced: false,
+        };
+        s.give(id, p, Ok((sum, cover, vec![failure]))).unwrap();
+        let at = |small| s.kept(id, 7, small);
+        assert_eq!(at(false), Some(s.folder(id).join("7.sbr")));
+        assert_eq!(at(true), Some(s.folder(id).join("7.min.sbr")));
+        assert_eq!(s.kept(id, 8, false), None, "no such seed");
+        assert_eq!(s.kept(id + 1, 7, false), None, "no such job");
     }
 
     #[test]

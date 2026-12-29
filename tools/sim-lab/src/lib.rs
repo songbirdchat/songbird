@@ -160,10 +160,11 @@ impl Lab {
     }
 
     fn bundle(&self, job: u64, seed: u64, small: bool) -> Result<Bundle, Response> {
-        let end = if small { "min.sbr" } else { "sbr" };
-        let path = self.store().folder(job).join(format!("{seed}.{end}"));
-        let text = std::fs::read_to_string(path)
-            .map_err(|_| no(StatusCode::NOT_FOUND, "there is no bundle for that"))?;
+        let text = self
+            .store()
+            .kept(job, seed, small)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .ok_or_else(|| no(StatusCode::NOT_FOUND, "there is no bundle for that"))?;
         Bundle::parse(&text).map_err(bad)
     }
 }
@@ -335,8 +336,10 @@ async fn smaller(Shared(lab): At, Part((job, seed)): Part<(u64, u64)>) -> Answer
     let (b, tries) = made.ok_or_else(|| bad("it doesn’t fail here any more"))?;
     let text = serde_json::to_vec(&b).map_err(|e| bad(e.to_string()))?;
     let mut s = lab.store();
-    replace(&s.folder(job).join(format!("{seed}.min.sbr")), &text)
-        .map_err(|e| bad(e.to_string()))?;
+    let path = s
+        .kept(job, seed, true)
+        .ok_or_else(|| no(StatusCode::NOT_FOUND, "no such failure"))?;
+    replace(&path, &text).map_err(|e| bad(e.to_string()))?;
     s.reduced(job, seed).map_err(bad)?;
     s.note(&format!("reduce seed {seed} of job {job}"));
     Ok(json(
@@ -412,6 +415,11 @@ async fn review(Shared(lab): At, Part(id): Part<u64>) -> Answer {
 async fn export(Shared(lab): At, Part(id): Part<u64>) -> Answer {
     let v = material(&lab, id)?;
     let s = lab.store();
+    // The number the lab gave the job, not the one that was asked for.
+    let id = s
+        .job(id)
+        .ok_or_else(|| no(StatusCode::NOT_FOUND, "no such job"))?
+        .id;
     let path = s.folder(id).join("evidence.json");
     replace(&path, v.to_string().as_bytes()).map_err(|e| bad(e.to_string()))?;
     s.note(&format!("reviewed job {id} for publication"));

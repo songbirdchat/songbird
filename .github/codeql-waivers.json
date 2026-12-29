@@ -72,6 +72,12 @@
       "path": "crates/songbird-ffi/tests/plans.rs",
       "line": "assert_eq!(plus.level, PlanLevel::Plus, \"{plus:?}\");",
       "reason": "A test's assertion message showing a test account's plan when the assertion fails."
+    },
+    {
+      "rule": "rust/unsafe-deserialization",
+      "path": "tools/sim-lab/src/lib.rs",
+      "line": "serde_json::from_slice(body).map_err(|e| bad(e.to_string()))",
+      "reason": "The operator's own requests to the lab, which listens on this machine only: they need the key of this start and the lab page's origin, are at most 64 KiB, and are read into fixed types that refuse unknown fields. JSON names no type to build, and a scenario goes through its bounded parser afterwards."
     }
   ]
 }
