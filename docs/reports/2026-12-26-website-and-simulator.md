@@ -95,10 +95,13 @@ Found while the gaps below were closed, on 2026-12-29:
 | `apps/ios-native` | A voice message went on recording after the finger lifted |
 | Story viewer, all apps | A clip shorter than the moment that counts as a view was never counted |
 | `apps/desktop` | Liking or answering a story could close the app |
+| `apps/site` | Two new scenarios had no way in from the simulator, and turning the screen while a run was paused left the picture framed for the old shape. `npm run check` now finds a scenario that nothing plays |
 | `mailbox`, `push`, `e2e` tests | Tests that shared one queue finished each other's work, and a memory limit ignored how a hash table grows |
 
-PROTOCOL.md §2.3 now says which connection wins. No frame, stored field or other data that a
-service sees has changed, so the threat model and the field inventory are as they were.
+PROTOCOL.md §2.3 now says which connection wins, §3.1 when a device's session is kept, and §9.3 how a
+failed read after a wake-up is repeated: the same read, without a name, up to four times. None of the
+fixes in these two tables shows a service a new frame or stored field. What the notifications for
+groups added is in the threat model and in the field inventory.
 
 ## Open in the product
 
@@ -112,11 +115,12 @@ The simulator shows these and the website says so. They are decisions for the ma
   Fixed on 2026-12-29: the keys go out first and the change is made last
   ([how](../proposals/unfinished-member-change.md)).
 
-Checked again on 2026-12-29 with the fixes: 34 of 34 scenarios, the same bytes natively and as
-WebAssembly, 9 of 9 planted mistakes caught, and 400,000 random runs without a failure. The rule for
-closed phones was put to the test 17,989 times in them. The published run on the site is still the one
-of 2026-12-26. What is left of the
-first point waits for a decision in [its proposal](../proposals/private-group-notifications.md).
+Checked again on 2026-12-29 with the fixes: 36 of 36 scenarios, the same bytes natively and as
+WebAssembly, 10 of 10 planted mistakes caught, and 100,000 random runs without a failure. The page
+played all 36 to the end in Chromium on a Mac, 33 of them with the native digest; the other three are
+those named above. This is [the published run](../../apps/site/evidence/2026-12-29.json). What is
+left of the first point waits for a decision in
+[its proposal](../proposals/private-group-notifications.md).
 
 ## Gates
 
@@ -124,10 +128,10 @@ first point waits for a decision in [its proposal](../proposals/private-group-no
 | --- | --- |
 | Shared Rust in the browser, one source, native = WebAssembly | Met |
 | Exact `lost-ack-one-copy` fixture: one hit, one copy, nothing left | Met, in the simulator and against the real programs |
-| 14 asked-for experiments, each forkable | Met: 19 experiments over 30 scenarios |
-| A mistake turns the check red | Met: 7 planted mistakes, 22 false histories |
+| 14 asked-for experiments, each forkable | Met: 19 experiments over 36 scenarios |
+| A mistake turns the check red | Met: 10 planted mistakes, 22 false histories |
 | 100,000 random runs | Met, see above |
-| Real services with the durable stores | Met on one machine with Iggy, RustFS, Valkey and LiveKit. SurrealDB ran in memory |
+| Real services with the durable stores | Met on one machine with Iggy, RustFS, Valkey and LiveKit, and since 2026-12-29 with SurrealDB on its durable store too |
 | Real encrypted media, wrong key and removed member | Met for video. Sound wasn't counted separately |
 | Screenshots at the listed sizes, a film of the walk | Made; looked at by the author only |
 | WCAG 2.2 AA | Tested by script: names, keyboard, focus, contrast of every word on a plain ground in both themes, target sizes, 200 % zoom. No test with a screen reader's user |
