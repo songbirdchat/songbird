@@ -15,11 +15,12 @@
 //! - After a read that brought nothing new, the wake-up may have been the service's last one
 //!   before it dropped the address. Registrations older than a day are confirmed again then.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use songbird_app_core::mls::private::KeysWaiting;
 use songbird_app_core::mls::private::wake::{Registered, Renew};
 use tokio::sync::Notify;
 
@@ -183,24 +184,87 @@ pub(crate) async fn register(actor: &Actor, limit: &groups::Limit) {
     }
 }
 
-/// Reads the groups whose changes this device got the keys for, and didn't look at since. The
-/// two come apart: a phone woken for a change may read it before its keys are there, and can
-/// only follow it, and register again, with both. `seen` has those that were looked at.
-pub(crate) async fn follow_keys(
-    actor: &Actor,
-    seen: &mut HashSet<Vec<u8>>,
-    limit: &groups::Limit,
-) -> bool {
+/// When a change is looked for after its keys came, each time since the look before. The keys
+/// come first, and the change usually a second or two later; one that was given up never comes.
+const LOOKS: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_mins(1),
+    Duration::from_mins(5),
+];
+
+/// The changes that were looked for: how often, and when next.
+#[derive(Debug, Default)]
+pub(crate) struct Looked(HashMap<Vec<u8>, (usize, Instant)>);
+
+impl Looked {
+    /// Whether to look for `change` now.
+    fn due(&mut self, change: &[u8], now: Instant) -> bool {
+        let (looks, next) = self.0.entry(change.to_vec()).or_insert((0, now));
+        if *looks >= LOOKS.len() || now < *next {
+            return false;
+        }
+        *looks += 1;
+        *next = now + LOOKS.get(*looks).copied().unwrap_or_default();
+        true
+    }
+
+    /// Forgets the changes that aren't awaited any more.
+    fn keep(&mut self, waiting: &[KeysWaiting]) {
+        self.0
+            .retain(|change, _| waiting.iter().any(|w| &w.change == change));
+    }
+
+    /// How long until there is one to look for again.
+    fn next(&self, now: Instant) -> Option<Duration> {
+        self.0
+            .values()
+            .filter(|(looks, _)| *looks < LOOKS.len())
+            .map(|(_, next)| next.saturating_duration_since(now))
+            .min()
+    }
+}
+
+/// Reads the groups whose changes this device got the keys for, and has not read yet. It can
+/// only follow a change, and register again, with both.
+pub(crate) async fn follow_keys(actor: &Actor, looked: &mut Looked, limit: &groups::Limit) -> bool {
     let Ok(Ok(waiting)) = actor.with(|m| m.private_keys_waiting()).await else {
         return false;
     };
+    looked.keep(&waiting);
     let mut news = false;
-    for (g, change) in waiting {
-        if seen.insert(change) {
-            news |= groups::catch_up(actor, g, limit).await;
+    for w in waiting {
+        if looked.due(&w.change, Instant::now()) {
+            news |= groups::catch_up(actor, w.group, limit).await;
         }
     }
     news
+}
+
+/// For a phone that was woken by keys or an invitation, and is closed again soon: waits, within
+/// `limit`, for the change that comes right after them.
+pub(crate) async fn follow_changes(actor: &Actor, limit: &groups::Limit) -> bool {
+    let (mut news, mut wait) = (false, Duration::from_millis(500));
+    let mut looked = Looked::default();
+    loop {
+        news |= follow_keys(actor, &mut looked, limit).await;
+        if limit.is_reached() || !matches!(actor.with(|m| m.change_expected()).await, Ok(Ok(true)))
+        {
+            return news;
+        }
+        tokio::select! {
+            () = limit.clone().reached() => return news,
+            () = tokio::time::sleep(wait) => {}
+        }
+        wait = (wait * 2).min(Duration::from_secs(2));
+        looked = Looked::default();
+        let joined = actor
+            .run(|m| Box::pin(async move { m.retry_private_invitations().await }))
+            .await;
+        news |= matches!(joined, Ok(Ok(joined)) if !joined.is_empty());
+    }
 }
 
 /// The app is being put away: what is still to register goes now, because there may be no later.
@@ -224,7 +288,7 @@ pub(crate) fn follow(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>
     let (weak_actor, weak_records) = (actor.downgrade(), Arc::downgrade(records));
     let (views, link) = (Arc::clone(&shared.views), Arc::clone(&shared.link));
     shared.handle.spawn(async move {
-        let (mut due, mut seen) = (None::<Duration>, HashSet::new());
+        let (mut due, mut looked) = (None::<Duration>, Looked::default());
         loop {
             // Asked for, or the first is due.
             let sleep = due
@@ -246,7 +310,7 @@ pub(crate) fn follow(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>
                 due = None;
                 continue;
             }
-            if follow_keys(&actor, &mut seen, &groups::Limit::none()).await {
+            if follow_keys(&actor, &mut looked, &groups::Limit::none()).await {
                 views.touch();
             }
             if views.wakes.leaving.swap(false, Ordering::Relaxed) {
@@ -256,6 +320,9 @@ pub(crate) fn follow(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>
             let within = if views.focus.get() { IN_FRONT } else { AWAY };
             let renew = views.wakes.take_renew();
             due = plan(&actor, quiet(&records, &views), key, within, renew).await;
+            if let Some(next) = looked.next(Instant::now()) {
+                due = Some(due.map_or(next, |due| due.min(next)));
+            }
         }
     });
 }
@@ -274,6 +341,26 @@ mod tests {
         let mut e = Endpoint::public("songbird.chat");
         e.push_key = Some([7; 32]);
         assert_ne!(push_key(&e), Some([7; 32]));
+    }
+
+    #[test]
+    fn a_change_is_looked_for_less_and_less_and_then_no_more() {
+        let start = Instant::now();
+        let mut looked = Looked::default();
+        let mut at = Vec::new();
+        for s in 0..2000 {
+            let now = start + Duration::from_secs(s);
+            if looked.due(b"change", now) {
+                at.push(s);
+                assert!(!looked.due(b"change", now), "once");
+            }
+        }
+        assert_eq!(at, [0, 2, 7, 22, 82, 382]);
+        assert_eq!(looked.next(start), None);
+        // The next change starts over, and what was read is forgotten.
+        assert!(looked.due(b"another", start));
+        looked.keep(&[]);
+        assert!(looked.0.is_empty());
     }
 
     #[test]

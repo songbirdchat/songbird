@@ -183,7 +183,7 @@ impl<N: Net> Messenger<N> {
         let conn = self.store.db_ref();
         let mut work = vec![];
         for (table, query, creating) in [
-            ("pg1_change", "SELECT g FROM pg1_change", false),
+            ("pg1_plan", "SELECT g FROM pg1_plan", false),
             ("pg1_creating", "SELECT g FROM pg1_creating", true),
             (
                 "pg1_pending",
@@ -206,7 +206,13 @@ impl<N: Net> Messenger<N> {
     }
 
     pub(crate) async fn flush_private(&mut self) -> Result<()> {
-        let mut failure = None;
+        let mut failure = self.hand_out_late().await.err();
+        for group in self.retry_private_invitations().await? {
+            self.private_event(Received::GroupUpdated {
+                group,
+                title: String::new(),
+            });
+        }
         for (g, creating) in self.private_work()? {
             let result = if creating {
                 self.resume_private_group(g).await

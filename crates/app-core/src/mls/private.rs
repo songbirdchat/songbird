@@ -570,6 +570,7 @@ fn config_with(
         .build())
 }
 pub(crate) mod admin;
+pub use admin::KeysWaiting;
 mod admission;
 pub mod bootstrap;
 mod calls;
@@ -586,3 +587,12 @@ pub mod joins;
 pub mod leaves;
 pub mod transport;
 pub mod wake;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    reason = "a synthetic server and phones"
+)]
+mod world;

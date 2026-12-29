@@ -201,10 +201,19 @@ pub(crate) async fn sync(actor: &Actor, limit: &Limit) -> bool {
 
 /// As [`sync`], the groups in `first` before the others: there may be no time for all.
 pub(crate) async fn sync_in_order(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> bool {
+    let l = limit.clone();
     let mut ids = actor
-        .with(|m| {
-            let _ = m.retry_private_invitations();
-            m.private_group_ids()
+        .run(move |m| {
+            Box::pin(async move {
+                // Each invitation is taken up in one step of the store, so cutting this short
+                // loses nothing.
+                tokio::select! {
+                    biased;
+                    () = l.reached() => {}
+                    _ = m.retry_private_invitations() => {}
+                }
+                m.private_group_ids()
+            })
         })
         .await
         .ok()

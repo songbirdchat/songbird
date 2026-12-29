@@ -1,5 +1,5 @@
-//! Local membership journal. No control packet leaves the device before
-//! the registry echoes the exact signed slot. All tables are in `SQLCipher`.
+//! Changes of a group's members, and what other members send about theirs. A change this phone
+//! makes is carried out by `handout`. All tables are in `SQLCipher`.
 use super::{
     AccountId, Advance, Capabilities, Checkpoint, Class, Decrypted, Error, Invitation, Local,
     Reader, Result, Role, Roles, Roster, Zeroizing,
@@ -24,9 +24,11 @@ use songbird_proto::private_group::{
 };
 
 mod again;
+mod handout;
 mod maintenance;
 mod retirement;
 use again::again_name;
+use handout::{Packet, Recipe};
 type Id = [u8; 16];
 #[derive(Clone, Copy)]
 pub(crate) enum Change<'a> {
@@ -48,16 +50,24 @@ fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
 fn tables(store: &Store) -> Result<()> {
     db(store.db_ref().execute_batch("
     CREATE TABLE IF NOT EXISTS pg1_changes(g BLOB,epoch INTEGER,at_ms INTEGER,actor BLOB,kind INTEGER,people BLOB,PRIMARY KEY(g,epoch));
-    CREATE TABLE IF NOT EXISTS pg1_change(g BLOB PRIMARY KEY,request BLOB,echo BLOB,
-        snapshot BLOB,directory BLOB,grant_data BLOB,expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS pg1_send(g BLOB,device BLOB,account BLOB,wire BLOB,PRIMARY KEY(g,device));
     CREATE TABLE IF NOT EXISTS pg1_control(g BLOB,echo BLOB,device BLOB,account BLOB,body BLOB,expires INTEGER,
         PRIMARY KEY(g,echo,device));"))?;
+    db(store.db_ref().execute_batch(handout::TABLES))?;
     db(store.db_ref().execute(
         "DELETE FROM pg1_control WHERE expires<=?1",
         [now_ms() / 1000],
     ))?;
     Ok(())
+}
+
+/// Everything held for `g` that other members sent.
+pub(super) fn held(store: &Store, g: Id) -> Result<Vec<Vec<u8>>> {
+    tables(store)?;
+    let mut stmt = db(store
+        .db_ref()
+        .prepare("SELECT body FROM pg1_control WHERE g=?1"))?;
+    let rows = db(stmt.query_map([g], |r| r.get(0)))?;
+    db(rows.collect())
 }
 
 pub(crate) fn receive_control(
@@ -77,7 +87,7 @@ pub(crate) fn receive_control(
     if body.is_empty() || body.len() > MAX_ENTRY {
         return Err(Error::Malformed);
     }
-    let mut expires = now_ms() / 1000 + if body.len() == 17 { 90 } else { 30 * 86400 };
+    let mut expires = now_ms() / 1000 + if body.len() == 17 { 90 } else { KEPT };
     if let Some(data) = store.secret(&Checkpoint::store_key(g))? {
         let state = Checkpoint::decode(g, &data).map_err(|_| Error::Verify)?;
         if !state
@@ -105,30 +115,86 @@ pub(crate) fn receive_control(
     db(tx.commit())
 }
 
+/// Keys that came for a change this device hasn't read yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeysWaiting {
+    pub group: Id,
+    /// A name for the change.
+    pub change: Vec<u8>,
+    /// When they came (s).
+    pub came: u64,
+}
+
+/// What a member's device sent for a change.
+struct Supplement {
+    row: i64,
+    device: Id,
+    account: Id,
+    body: Zeroizing<Vec<u8>>,
+}
+
+/// How long what others sent for a change is kept (s): the log keeps the change as long.
+const KEPT: u64 = 30 * 86400;
+
 impl<N: Net> Messenger<N> {
-    /// Changes of members whose keys came before this device read them: the group, and a name
-    /// for the change. The group's log has the change itself.
+    /// Changes of members whose keys came before this device read them. The keys come first and
+    /// the group's log has the change itself a moment later, or never if it was given up.
     ///
     /// # Errors
     /// Storage.
-    pub fn private_keys_waiting(&self) -> Result<Vec<(Id, Vec<u8>)>> {
+    pub fn private_keys_waiting(&self) -> Result<Vec<KeysWaiting>> {
         tables(&self.store)?;
-        let mut stmt = db(self
-            .store
-            .db_ref()
-            .prepare("SELECT DISTINCT g,echo FROM pg1_control"))?;
-        let rows = db(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
+        let mut stmt = db(self.store.db_ref().prepare(
+            "SELECT g,echo,max(expires) FROM pg1_control WHERE length(body)!=17 GROUP BY g,echo",
+        ))?;
+        let rows = db(stmt.query_map([], |r| {
+            Ok(KeysWaiting {
+                group: r.get(0)?,
+                change: r.get(1)?,
+                came: r.get::<_, u64>(2)?.saturating_sub(KEPT),
+            })
+        }))?;
         db(rows.collect())
+    }
+
+    /// Whether keys or an invitation came in the last minute, and not yet the change that goes
+    /// with them.
+    ///
+    /// # Errors
+    /// Storage.
+    pub fn change_expected(&self) -> Result<bool> {
+        let since = (now_ms() / 1000).saturating_sub(60);
+        Ok(self.invited_since(since)?
+            || self
+                .private_keys_waiting()?
+                .iter()
+                .any(|waiting| waiting.came >= since))
     }
 }
 
+/// Drops the keys that can't be for any change after `epoch`: those of a change that was made
+/// without them, or that lost its place to another.
+fn drop_dead(tx: &rusqlite::Transaction<'_>, g: Id, epoch: u64) -> Result<()> {
+    let mut stmt = db(tx.prepare("SELECT rowid,body FROM pg1_control WHERE g=?1"))?;
+    let rows = db(stmt.query_map([g], |r| {
+        Ok((r.get::<_, i64>(0)?, Zeroizing::new(r.get::<_, Vec<u8>>(1)?)))
+    }))?;
+    for row in rows {
+        let (row, body) = db(row)?;
+        if admission::for_epoch(&body).is_some_and(|e| e <= epoch) {
+            db(tx.execute("DELETE FROM pg1_control WHERE rowid=?1", [row]))?;
+        }
+    }
+    Ok(())
+}
+
 fn clear(store: &Store, g: Id) -> Result<()> {
-    db(store
-        .db_ref()
-        .execute("DELETE FROM pg1_send WHERE g=?1", [g]))?;
-    db(store
-        .db_ref()
-        .execute("DELETE FROM pg1_change WHERE g=?1", [g]))?;
+    for sql in [
+        "DELETE FROM pg1_packet WHERE g=?1",
+        "DELETE FROM pg1_plan WHERE g=?1",
+    ] {
+        db(store.db_ref().execute(sql, [g]))?;
+    }
     db(store.db_ref().execute(
         "DELETE FROM meta WHERE key=?1",
         [format!("s.pg1-register-{}", hex(&g))],
@@ -251,18 +317,13 @@ impl<N: Net> Messenger<N> {
             cp.verify_echo(record)?;
         }
         let conn = self.store.db_ref();
-        let mut stmt = db(conn.prepare(
-            "SELECT device,account,body FROM pg1_control WHERE g=?1 AND echo=?2 ORDER BY rowid",
-        ))?;
-        let rows = db(stmt.query_map(params![g, echo], |r| {
-            Ok((
-                r.get::<_, Id>(0)?,
-                r.get::<_, Id>(1)?,
-                Zeroizing::new(r.get::<_, Vec<u8>>(2)?),
-            ))
-        }))?;
-        for row in rows {
-            let (device, account, body) = db(row)?;
+        for s in self.supplements(cp, old, &echo, add)? {
+            let Supplement {
+                row,
+                device,
+                account,
+                body,
+            } = s;
             let dir = if add {
                 let Ok(dir) = self.decode_directory(g, &body) else {
                     continue;
@@ -313,9 +374,10 @@ impl<N: Net> Messenger<N> {
             }
             self.store.save_verified_directory(g, &dir)?;
             db(tx.execute(
-                "DELETE FROM pg1_control WHERE g=?1 AND echo=?2",
-                params![g, echo],
+                "DELETE FROM pg1_control WHERE g=?1 AND (echo=?2 OR rowid=?3)",
+                params![g, echo, row],
             ))?;
+            drop_dead(&tx, g, next.checkpoint.epoch)?;
             db(tx.execute("DELETE FROM meta WHERE key=?1", [format!("s.{review}")]))?;
             self.settle_group(&g)?;
             db(tx.commit())?;
@@ -340,14 +402,84 @@ impl<N: Net> Messenger<N> {
         Ok(false)
     }
 
-    /// [`Self::sync_native`]. If the group turns out to be closed to this device, an invitation
+    /// What came for this device about the change `echo`, the packets that name it first.
+    ///
+    /// A packet names the change as it was first signed. If a message took that place, the same
+    /// change was signed again for the next one and has another name, so what doesn't name it is
+    /// a candidate too. What counts is checked by the caller: that the sender made this change,
+    /// and that the content fits it.
+    fn supplements(
+        &self,
+        cp: &Checkpoint,
+        old: &Directory,
+        echo: &[u8; 32],
+        add: bool,
+    ) -> Result<Vec<Supplement>> {
+        let next = cp.epoch.checked_add(1).ok_or(Error::Verify)?;
+        let conn = self.store.db_ref();
+        let mut stmt = db(conn.prepare(
+            "SELECT rowid,device,account,body,echo FROM pg1_control WHERE g=?1
+             ORDER BY echo!=?2,rowid DESC",
+        ))?;
+        let rows = db(stmt.query_map(params![cp.group, echo], |r| {
+            let s = Supplement {
+                row: r.get(0)?,
+                device: r.get(1)?,
+                account: r.get(2)?,
+                body: Zeroizing::new(r.get(3)?),
+            };
+            Ok((s, r.get::<_, [u8; 32]>(4)?))
+        }))?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (s, name) = db(row)?;
+            let fits = if add {
+                Directory::listed(&s.body).is_some_and(|all| {
+                    old.addresses().all(|a| all.contains(&a)) && all.len() > old.len()
+                })
+            } else {
+                admission::for_epoch(&s.body) == Some(next)
+            };
+            if &name == echo || fits {
+                found.push(s);
+            }
+        }
+        if add {
+            // A review of unknown people is offered for what names the change (`review.rs`): the
+            // newest of each sender is the one that can be for it.
+            let mut named = std::collections::BTreeSet::new();
+            for s in &found {
+                if named.insert(s.device) {
+                    db(conn.execute(
+                        "UPDATE OR REPLACE pg1_control SET echo=?2 WHERE rowid=?1 AND echo!=?2",
+                        params![s.row, echo],
+                    ))?;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// [`Self::read_group`]. If the group turns out to be closed to this device, an invitation
     /// back that came first, and was held until this was known, is taken up.
     pub(super) async fn sync_and_return(&mut self, g: Id, flush: bool) -> Result<Next> {
-        let next = self.sync_native(g, flush).await?;
+        tables(&self.store)?;
+        // A change that can't go now is no reason not to read.
+        let carried = if flush {
+            Box::pin(self.carry_out(g)).await
+        } else {
+            Ok(())
+        };
+        let next = if carried.is_err() && !self.has_private_group(g)? {
+            Next::Idle
+        } else {
+            self.read_group(g).await?
+        };
+        carried?;
         if (matches!(next, Next::Missed) || !self.has_private_group(g)?)
             && super::deferred::waiting(&self.store, g, self.local.device)?
         {
-            for group in self.retry_private_invitations()? {
+            for group in self.retry_private_invitations().await? {
                 self.private_event(crate::messenger::Received::GroupUpdated {
                     group,
                     title: String::new(),
@@ -357,9 +489,9 @@ impl<N: Net> Messenger<N> {
         Ok(next)
     }
 
-    pub(super) async fn sync_native(&self, g: Id, flush: bool) -> Result<Next> {
+    /// Reads what is new, and writes this phone's own messages in between.
+    pub(super) async fn read_group(&self, g: Id) -> Result<Next> {
         tables(&self.store)?;
-        self.resume_change(g, flush).await?;
         let delivery = super::delivery::Delivery::native(g, &self.store, self.local.account)?;
         let net = Log(&self.net);
         let (mut submitted, mut refused) = (false, false);
@@ -384,7 +516,9 @@ impl<N: Net> Messenger<N> {
                     self.no_gap(g)?;
                 }
                 if record.starts_with(ADD_RECORD) || record.starts_with(MEMBERS_RECORD) {
-                    if !self.apply_control(g, &state, &dir, &record)? {
+                    if !self.own_change(g, &record)?
+                        && !self.apply_control(g, &state, &dir, &record)?
+                    {
                         return Ok(Next::WaitingForGrant);
                     }
                     if !self.has_private_group(g)? {
@@ -469,9 +603,11 @@ struct Trial {
     dir: Directory,
     welcome: Option<Zeroizing<Vec<u8>>>,
     offer: Option<Offer>,
+    recipe: Recipe,
 }
 
 impl Trial {
+    /// `state` is the group after the change, still at the place before it.
     fn signed(
         mut state: Advance,
         dir: Directory,
@@ -479,92 +615,27 @@ impl Trial {
         body: &[u8],
         welcome: Option<Zeroizing<Vec<u8>>>,
         offer: Option<Offer>,
-        applicant: Option<&Applicant>,
+        recipe: Recipe,
     ) -> Result<Self> {
-        let cp = &mut state.checkpoint;
-        let g = cp.group;
-        let add = welcome.is_some();
-        let class = if add { Class::Add } else { Class::Members };
-        let keys = if add {
+        let before = &state.checkpoint;
+        let keys = if welcome.is_some() {
             None
         } else {
             Some(Capabilities::generate()?)
         };
         let public = keys.as_ref().unwrap_or(&old).public();
         let hash = sha256(&[access(&state.provider, &state.group)?.as_slice()]);
-        let seq = cp.seq.checked_add(1).ok_or(Error::Verify)?;
-        let mut input = statement(&g, cp.epoch, cp.rev, seq, class, body);
-        input.extend(hash);
-        input.extend(public.as_flattened());
-        let sig = old.sign(class, &input)?;
-        let epoch = cp.epoch.to_be_bytes();
-        let rev = cp.rev.to_be_bytes();
-        let after = cp.seq.to_be_bytes();
-        let (request, echo) = if add {
-            let (kind, extra) = if let Some(a) = applicant {
-                (
-                    rpc::ADMIT,
-                    admission::admission(
-                        g,
-                        cp.rev,
-                        &old,
-                        offer.as_ref().ok_or(Error::Verify)?,
-                        a,
-                        &input,
-                    )?,
-                )
-            } else {
-                (rpc::ADD, Vec::new())
-            };
-            (
-                rpc::encode(
-                    kind,
-                    g,
-                    &[
-                        &epoch,
-                        &rev,
-                        &after,
-                        &sig,
-                        &hash,
-                        public.as_flattened(),
-                        &extra,
-                        body,
-                    ],
-                ),
-                sha256(&[ADD_RECORD, &rev, &hash, &sig, body]),
-            )
+        let link = offer.as_ref().zip(recipe.applicant());
+        let class = if welcome.is_some() {
+            Class::Add
         } else {
-            let proof = old.countersign(&input)?;
-            (
-                rpc::encode(
-                    rpc::MEMBERS,
-                    g,
-                    &[
-                        &epoch,
-                        &rev,
-                        &after,
-                        &sig,
-                        &hash,
-                        public.as_flattened(),
-                        &proof,
-                        body,
-                    ],
-                ),
-                sha256(&[
-                    MEMBERS_RECORD,
-                    &rev,
-                    &hash,
-                    &sig,
-                    &proof,
-                    public.as_flattened(),
-                    body,
-                ]),
-            )
+            Class::Members
         };
-        rpc::Frame::parse(&request).ok_or(Error::Malformed)?;
+        let (request, echo) = sign_change(before, &old, class, &hash, &public, link, body)?;
+        let cp = &mut state.checkpoint;
+        cp.seq = cp.seq.checked_add(1).ok_or(Error::Verify)?;
         cp.epoch = cp.epoch.checked_add(1).ok_or(Error::Verify)?;
         cp.rev = cp.rev.checked_add(1).ok_or(Error::Verify)?;
-        cp.seq = seq;
         cp.public = public;
         cp.read_hash = hash;
         Ok(Self {
@@ -575,8 +646,66 @@ impl Trial {
             dir,
             welcome,
             offer,
+            recipe,
         })
     }
+
+    /// The same change of members, signed for the place after `before`.
+    fn sign_again(&mut self, before: &Checkpoint, old: &Capabilities, body: &[u8]) -> Result<()> {
+        let cp = &mut self.state.checkpoint;
+        (self.request, self.echo) = sign_change(
+            before,
+            old,
+            Class::Members,
+            &cp.read_hash,
+            &cp.public,
+            None,
+            body,
+        )?;
+        cp.seq = before.seq.checked_add(1).ok_or(Error::Verify)?;
+        Ok(())
+    }
+}
+
+/// The signed request for the place after `before`, and the name of the record it becomes.
+fn sign_change(
+    before: &Checkpoint,
+    old: &Capabilities,
+    class: Class,
+    hash: &[u8; 32],
+    public: &super::Public,
+    link: Option<(&Offer, &Applicant)>,
+    body: &[u8],
+) -> Result<(Vec<u8>, [u8; 32])> {
+    let (g, public) = (before.group, public.as_flattened());
+    let seq = before.seq.checked_add(1).ok_or(Error::Verify)?;
+    let mut input = statement(&g, before.epoch, before.rev, seq, class, body);
+    input.extend(hash);
+    input.extend(public);
+    let sig = old.sign(class, &input)?;
+    let rev = before.rev.to_be_bytes();
+    let place = [before.epoch.to_be_bytes(), rev, before.seq.to_be_bytes()].concat();
+    let (request, echo) = if class == Class::Add {
+        let (kind, extra) = match link {
+            Some((offer, a)) => (
+                rpc::ADMIT,
+                admission::admission(g, before.rev, old, offer, a, &input)?,
+            ),
+            None => (rpc::ADD, Vec::new()),
+        };
+        (
+            rpc::encode(kind, g, &[&place, &sig, hash, public, &extra, body]),
+            sha256(&[ADD_RECORD, &rev, hash, &sig, body]),
+        )
+    } else {
+        let proof = old.countersign(&input)?;
+        (
+            rpc::encode(rpc::MEMBERS, g, &[&place, &sig, hash, public, &proof, body]),
+            sha256(&[MEMBERS_RECORD, &rev, hash, &sig, &proof, public, body]),
+        )
+    };
+    rpc::Frame::parse(&request).ok_or(Error::Malformed)?;
+    Ok((request, echo))
 }
 
 fn roles_commit(
@@ -701,7 +830,7 @@ impl<N: Net> Messenger<N> {
         let me = AccountId::from_bytes(self.local.account);
         let mut welcome = None;
         let mut offer = Offer::load(&self.store, g)?;
-        let mut applicant = None;
+        let mut recipe = Recipe::Same;
         let body = match change {
             Change::Link(link) => {
                 offer = link.cloned();
@@ -719,9 +848,9 @@ impl<N: Net> Messenger<N> {
             }
             Change::Admit(a) => {
                 let o = offer.as_ref().ok_or(Error::Verify)?;
-                let join = self.stage_applicant(&mut state, &mut dir, o, a).await?;
+                let (join, companions) = self.stage_applicant(&mut state, &mut dir, o, a).await?;
                 welcome = Some(join.welcome);
-                applicant = Some(a);
+                recipe = Recipe::Admit(a.clone(), companions);
                 join.commit
             }
             Change::Roles(roles) => {
@@ -766,326 +895,88 @@ impl<N: Net> Messenger<N> {
                     return Err(Error::Verify);
                 }
                 let packages = self.add_packages(accounts, &mut dir).await?;
-                state.group.set_aad(vec![VERSION, Class::Add.code()]);
-                let (commit, w, _) = state
-                    .group
-                    .add_members(&state.provider, &self.mls_signer, &packages)
-                    .map_err(|_| Error::Verify)?;
-                welcome = Some(Zeroizing::new(
-                    w.tls_serialize_detached().map_err(|_| Error::Malformed)?,
-                ));
+                let (commit, w) = self.add_commit(&mut state, &packages)?;
+                welcome = Some(w);
+                recipe = Recipe::Add(packages);
                 commit
-                    .tls_serialize_detached()
-                    .map_err(|_| Error::Malformed)?
             }
         };
+        self.finish_trial((state, dir), old, &body, welcome, offer, recipe)
+    }
+
+    fn add_commit(
+        &self,
+        state: &mut Advance,
+        packages: &[openmls::prelude::KeyPackage],
+    ) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>)> {
+        state.group.set_aad(vec![VERSION, Class::Add.code()]);
+        let (commit, w, _) = state
+            .group
+            .add_members(&state.provider, &self.mls_signer, packages)
+            .map_err(|_| Error::Verify)?;
+        let tls = |m: openmls::prelude::MlsMessageOut| {
+            m.tls_serialize_detached().map_err(|_| Error::Malformed)
+        };
+        Ok((tls(commit)?, Zeroizing::new(tls(w)?)))
+    }
+
+    /// Applies the commit to the copy in `state` and signs it for the next place.
+    fn finish_trial(
+        &self,
+        (mut state, mut dir): (Advance, Directory),
+        old: Capabilities,
+        body: &[u8],
+        welcome: Option<Zeroizing<Vec<u8>>>,
+        offer: Option<Offer>,
+        recipe: Recipe,
+    ) -> Result<Trial> {
         state
             .group
             .merge_pending_commit(&state.provider)
             .map_err(|_| Error::Verify)?;
         dir.retain_group(&state.group)?;
         Roster::verify(&state.group, |d, k| dir.resolve(d, k))?.issuer(&self.local)?;
-        Trial::signed(state, dir, old, &body, welcome, offer, applicant)
+        Trial::signed(state, dir, old, body, welcome, offer, recipe)
     }
 
+    /// Changes the group's members, their roles or its link. On [`Error::Network`] the change is
+    /// saved and goes on by itself.
     pub(crate) async fn change_private(&mut self, g: Id, change: Change<'_>) -> Result<()> {
         let initial = Checkpoint::load(g, &self.store)?.checkpoint;
-        // A post can win the next slot between the last read and our
-        // write. Rebuild on the verified cursor, never across a change
-        // of authority. An ambiguous write stays in the recovery journal.
-        for attempt in 0..3 {
-            if !matches!(self.sync_and_return(g, false).await?, Next::Idle)
-                || !self.has_private_group(g)?
-            {
-                return Err(Error::Verify);
-            }
-            let cp = Checkpoint::load(g, &self.store)?.checkpoint;
-            if (cp.epoch, cp.rev, cp.read_hash, cp.public)
-                != (
-                    initial.epoch,
-                    initial.rev,
-                    initial.read_hash,
-                    initial.public,
-                )
-            {
-                return Err(Error::Server(409));
-            }
-            if matches!(change, Change::Retire(_)) {
-                if db(self.store.db_ref().query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pg1_change WHERE g=?1)",
-                    [g],
-                    |r| r.get::<_, bool>(0),
-                ))? {
-                    return Err(Error::KeysPending);
-                }
-            } else if self.private_removal_pending(g)?
-                || self.private_work()?.iter().any(|(group, _)| *group == g)
-            {
+        if !matches!(self.sync_and_return(g, false).await?, Next::Idle)
+            || !self.has_private_group(g)?
+        {
+            return Err(Error::Verify);
+        }
+        // Never across a change of authority: what was asked for was for the group as it was.
+        let cp = Checkpoint::load(g, &self.store)?.checkpoint;
+        if (cp.epoch, cp.rev, cp.read_hash, cp.public)
+            != (
+                initial.epoch,
+                initial.rev,
+                initial.read_hash,
+                initial.public,
+            )
+        {
+            return Err(Error::Server(409));
+        }
+        if matches!(change, Change::Retire(_)) {
+            if db(self.store.db_ref().query_row(
+                "SELECT EXISTS(SELECT 1 FROM pg1_plan WHERE g=?1)",
+                [g],
+                |r| r.get::<_, bool>(0),
+            ))? {
                 return Err(Error::KeysPending);
             }
-            let trial = self.trial(g, change).await?;
-            self.stage_trial(g, &trial).await?;
-            self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
-            match self.resume_change(g, true).await {
-                Err(Error::Server(409)) if attempt < 2 => {}
-                result => return result,
-            }
-        }
-        Err(Error::Server(409))
-    }
-
-    async fn stage_trial(&mut self, g: Id, t: &Trial) -> Result<()> {
-        let old = self.private_directory(g)?;
-        let view = Roster::verify(&t.state.group, |d, k| t.dir.resolve(d, k))?;
-        let public = t.keys.public();
-        let title = self.group_title(&g)?;
-        let mut packets = Vec::new();
-        let mut size = 0usize;
-        for (a, d) in t
-            .dir
-            .addresses()
-            .filter(|(_, d)| *d != self.local.device)
-            .collect::<Vec<_>>()
+        } else if self.private_removal_pending(g)?
+            || self.private_work()?.iter().any(|(group, _)| *group == g)
         {
-            let list = self.store.devices(&a)?;
-            let ik = list
-                .into_iter()
-                .find(|(id, _)| *id == d)
-                .ok_or(Error::Verify)?;
-            self.ensure_sessions(&a, &[ik]).await?;
-            let packet = if let Some(w) = &t.welcome
-                && !old.addresses().any(|(_, id)| id == d)
-            {
-                enroll::later(
-                    &t.state,
-                    (&t.keys, t.offer.as_ref()),
-                    &self.local,
-                    &t.dir,
-                    d,
-                    w,
-                    &title,
-                )?
-            } else {
-                let mut data = Zeroizing::new(b"PG1U".to_vec());
-                data.extend(g);
-                data.extend(t.echo);
-                if t.welcome.is_some() {
-                    data.extend_from_slice(&t.dir.encode());
-                } else {
-                    data.extend_from_slice(&admission::wrap(
-                        &t.keys,
-                        &view.grant(d, public)?,
-                        t.offer.as_ref(),
-                    )?);
-                }
-                data
-            };
-            let invite = Invitation::prepare(&self.net, &packet).await?.encode()?;
-            size += invite.len();
-            if size > 64 * 1024 * 1024 {
-                return Err(Error::TooFarAhead);
-            }
-            packets.push((a, d, invite));
+            return Err(Error::KeysPending);
         }
-        let mut sessions = self.sessions.clone();
-        let tx = db(self.store.db_ref().unchecked_transaction())?;
-        let cp = &t.state.checkpoint;
-        let grant = admission::wrap(
-            &t.keys,
-            &view.grant(self.local.device, public)?,
-            t.offer.as_ref(),
-        )?;
-        db(tx.execute(
-            "INSERT INTO pg1_change VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![
-                g,
-                t.request,
-                t.echo,
-                cp.encode(&t.state.provider)?.as_slice(),
-                t.dir.encode().as_slice(),
-                grant.as_slice(),
-                now_ms() / 1000 + 30 * 86400
-            ],
-        ))?;
-        for (a, d, invite) in packets {
-            let sealed = sessions.encrypt(&self.local, &(a, d), &invite)?;
-            Store::write_sessions(&tx, &sessions, &(a, d))?;
-            db(tx.execute(
-                "INSERT INTO pg1_send VALUES(?1,?2,?3,?4)",
-                params![g, d, a, sealed],
-            ))?;
-        }
-        db(tx.commit())?;
-        self.sessions = sessions;
-        Ok(())
-    }
-}
-
-impl<N: Net> Messenger<N> {
-    fn activate_trial(&self, g: Id, record: &[u8]) -> Result<()> {
-        let tx = db(self.store.db_ref().unchecked_transaction())?;
-        let (snapshot, dir, grant) = db(tx.query_row(
-            "SELECT snapshot,directory,grant_data FROM pg1_change WHERE g=?1 AND echo=?2",
-            params![g, sha256(&[record])],
-            |r| {
-                Ok((
-                    Zeroizing::new(r.get::<_, Vec<u8>>(0)?),
-                    Zeroizing::new(r.get::<_, Vec<u8>>(1)?),
-                    Zeroizing::new(r.get::<_, Vec<u8>>(2)?),
-                ))
-            },
-        ))?;
-        let old = Checkpoint::load(g, &self.store)?;
-        old.checkpoint.verify_echo(record)?;
-        let state = Checkpoint::decode(g, &snapshot)?;
-        let dir = self.decode_directory(g, &dir)?;
-        let view = Roster::verify(&state.group, |d, k| dir.resolve(d, k))?;
-        let target = view.grant(self.local.device, state.checkpoint.public)?;
-        let (keys, offer) = admission::unpack(&target, &grant)?;
-        // Save the registration with the winning checkpoint. Only the
-        // originator registers a new handle, never a receiver or a rekey.
-        if let Some(o) = &offer
-            && Offer::load(&self.store, g)?.is_none_or(|prior| prior.link.handle != o.link.handle)
-        {
-            let mut registration = o.expires.to_be_bytes().to_vec();
-            registration.extend(o.registration(g, state.checkpoint.rev, &keys)?);
-            self.store
-                .put_secret(&format!("pg1-register-{}", hex(&g)), &registration)?;
-        }
-        self.log_private_transition(&old, &view, self.local.account)?;
-        admission::save(&self.store, &target, offer.as_ref())?;
-        view.save_grant(&self.local, &keys, &self.store)?;
-        state.checkpoint.save(&state.provider, &self.store)?;
-        self.store.save_verified_directory(g, &dir)?;
-        self.settle_group(&g)?;
-        db(tx.execute("UPDATE pg1_change SET request=NULL,snapshot=NULL,directory=NULL,grant_data=NULL WHERE g=?1",[g]))?;
-        db(tx.commit())?;
-        self.private_event(crate::messenger::Received::GroupUpdated {
-            group: g,
-            title: String::new(),
-        });
-        Ok(())
-    }
-
-    /// Write a change of members at the next place, unless something is there, and answer
-    /// what is.
-    async fn write_change(
-        &self,
-        cp: &Checkpoint,
-        seq: u64,
-        key: &[u8; 16],
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let g = cp.group;
-        let net = Log(&self.net);
-        if let Some(record) = net.record(g, cp.epoch, seq, key).await? {
-            return Ok(record);
-        }
-        let sent = net.offer(request).await;
-        if let Some(record) = net.record(g, cp.epoch, seq, key).await? {
-            return Ok(record);
-        }
-        let refused = !sent?;
-        if refused && self.empty_place(cp, key, true, false).await? == Empty::Missed {
-            // The change was made for a group that has moved on.
-            let tx = db(self.store.db_ref().unchecked_transaction())?;
-            clear(&self.store, g)?;
-            db(tx.commit())?;
-            return Err(Error::Verify);
-        }
-        Err(Error::Network)
-    }
-
-    async fn resume_change(&self, g: Id, flush: bool) -> Result<()> {
-        let conn = self.store.db_ref();
-        let Some((request, echo, expires)) = db(conn
-            .query_row(
-                "SELECT request,echo,expires FROM pg1_change WHERE g=?1",
-                [g],
-                |r| {
-                    Ok((
-                        r.get::<_, Option<Vec<u8>>>(0)?,
-                        r.get::<_, [u8; 32]>(1)?,
-                        r.get::<_, u64>(2)?,
-                    ))
-                },
-            )
-            .optional())?
-        else {
-            return Ok(());
-        };
-        if expires <= now_ms() / 1000 {
-            let tx = db(conn.unchecked_transaction())?;
-            clear(&self.store, g)?;
-            db(tx.commit())?;
-            return Err(Error::Verify);
-        }
-        let net = Log(&self.net);
-        if let Some(request) = request {
-            let state = Checkpoint::load(g, &self.store)?;
-            let cp = &state.checkpoint;
-            let key = access(&state.provider, &state.group)?;
-            let seq = cp.seq.checked_add(1).ok_or(Error::Verify)?;
-            let slot = self.write_change(cp, seq, &key, request).await?;
-            if sha256(&[&slot]) != echo {
-                let tx = db(conn.unchecked_transaction())?;
-                clear(&self.store, g)?;
-                db(tx.commit())?;
-                return Err(Error::Server(409));
-            }
-            self.activate_trial(g, &slot)?;
-        }
-        // The signed slot is final. A missing mailbox acknowledgement may
-        // delay the next change, but must never block reading later slots.
-        if !flush {
-            return Ok(());
-        }
-        let marker = format!("pg1-register-{}", hex(&g));
-        if let Some(wire) = self.store.secret(&marker)? {
-            let mut r = Reader::new(&wire);
-            if r.u64()? > now_ms() / 1000 {
-                net.write(r.rest().to_vec()).await?;
-            }
-            db(conn.execute("DELETE FROM meta WHERE key=?1", [format!("s.{marker}")]))?;
-        }
-        let devices: Vec<Id> = {
-            let mut stmt = db(conn.prepare("SELECT device FROM pg1_send WHERE g=?1"))?;
-            db(db(stmt.query_map([g], |r| r.get(0)))?.collect())?
-        };
-        let mut failure = None;
-        for d in devices {
-            let (a, sealed) = db(conn.query_row(
-                "SELECT account,wire FROM pg1_send WHERE g=?1 AND device=?2",
-                params![g, d],
-                |r| Ok((r.get::<_, Id>(0)?, r.get::<_, Vec<u8>>(1)?)),
-            ))?;
-            if self.store.retired_binding(g, a, d)?.is_some() {
-                db(conn.execute(
-                    "DELETE FROM pg1_send WHERE g=?1 AND device=?2",
-                    params![g, d],
-                ))?;
-                continue;
-            }
-            let access = self.welcome_access(a)?;
-            match net
-                .request(rpc::encode(rpc::WELCOME, d, &[&access, &sealed]))
-                .await
-            {
-                Ok(None) => {
-                    db(conn.execute(
-                        "DELETE FROM pg1_send WHERE g=?1 AND device=?2",
-                        params![g, d],
-                    ))?;
-                }
-                Ok(Some(_)) => failure = Some(Error::Verify),
-                Err(e) => failure = Some(e),
-            }
-        }
-        if let Some(e) = failure {
-            return Err(e);
-        }
-        db(conn.execute("DELETE FROM pg1_change WHERE g=?1", [g]))?;
-        Ok(())
+        let trial = self.trial(g, change).await?;
+        self.stage_trial(g, &trial).await?;
+        self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
+        Box::pin(self.carry_out(g)).await
     }
 }
 
@@ -1152,35 +1043,36 @@ impl<N: Net> Messenger<N> {
                 .ok_or(Error::Verify)?;
             self.ensure_sessions(a, &[ik]).await?;
         }
-        let mut sessions = self.sessions.clone();
-        let tx = db(self.store.db_ref().unchecked_transaction())?;
-        db(tx.execute(
-            "INSERT INTO pg1_change(g,echo,expires) VALUES(?1,?2,?3)",
-            params![
-                g,
-                proposal_key(&state.checkpoint),
-                now_ms() / 1000 + 30 * 86400
-            ],
-        ))?;
-        for (a, d) in admins {
-            let sealed = sessions.encrypt(&self.local, &(a, d), &invite)?;
-            Store::write_sessions(&tx, &sessions, &(a, d))?;
+        let packets = admins
+            .into_iter()
+            .map(|(account, device)| Packet {
+                account,
+                device,
+                newcomer: false,
+                invite: invite.clone(),
+            })
+            .collect();
+        self.seal_packets(g, packets, |store, tx| {
             db(tx.execute(
-                "INSERT INTO pg1_send VALUES(?1,?2,?3,?4)",
-                params![g, d, a, sealed],
+                "INSERT INTO pg1_plan(g,echo,made,expires) VALUES(?1,?2,?3,?4)",
+                params![
+                    g,
+                    proposal_key(&state.checkpoint),
+                    now_ms(),
+                    now_ms() / 1000 + 30 * 86400
+                ],
             ))?;
-        }
-        state.checkpoint.save(&state.provider, &self.store)?;
-        if action == leaves::Action::Depart {
-            self.store.put_secret(
-                &format!("pg1-leaving-{}", hex(&g)),
-                &state.checkpoint.read_hash,
-            )?;
-        }
-        db(tx.commit())?;
-        self.sessions = sessions;
+            state.checkpoint.save(&state.provider, store)?;
+            if action == leaves::Action::Depart {
+                store.put_secret(
+                    &format!("pg1-leaving-{}", hex(&g)),
+                    &state.checkpoint.read_hash,
+                )?;
+            }
+            Ok(())
+        })?;
         self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
-        self.resume_change(g, true).await
+        Box::pin(self.carry_out(g)).await
     }
 
     /// Read one bounded batch, then handle a departure or key update.
@@ -1359,3 +1251,11 @@ impl<N: Net> Messenger<N> {
         db(entries.collect())
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "synthetic phones"
+)]
+mod tests;

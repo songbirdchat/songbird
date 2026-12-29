@@ -144,7 +144,7 @@ impl<N: Net> Messenger<N> {
             return Ok(());
         }
         if review.invitation {
-            self.retry_private_invitations()?;
+            self.retry_private_invitations().await?;
         } else {
             self.refresh_private_group(review.group).await?;
         }

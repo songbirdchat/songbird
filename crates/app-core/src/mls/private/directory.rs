@@ -41,6 +41,19 @@ impl Directory {
     pub(super) fn addresses(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
         self.0.iter().map(|(device, pin)| (pin.account, *device))
     }
+    /// The (account, device) pairs an encoded directory names. Nothing is verified.
+    pub(super) fn listed(body: &[u8]) -> Option<std::collections::BTreeSet<(Id, Id)>> {
+        let (rows, []) = body.as_chunks::<ROW>() else {
+            return None;
+        };
+        let mut all = std::collections::BTreeSet::new();
+        for row in rows {
+            let mut r = Reader::new(row);
+            let device = r.array().ok()?;
+            all.insert((r.array().ok()?, device));
+        }
+        (!all.is_empty()).then_some(all)
+    }
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }

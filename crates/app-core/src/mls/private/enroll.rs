@@ -128,7 +128,16 @@ pub fn accept(
     message: &Decrypted,
     lookup: impl Fn(&Id, &Id) -> Option<[u8; 32]>,
 ) -> Result<Id> {
-    accept_with(store, pool, local, signer, message, lookup, |_| Ok(()))
+    accept_with(
+        store,
+        pool,
+        local,
+        signer,
+        message,
+        lookup,
+        |_, _| Ok(()),
+        |_| Ok(()),
+    )
 }
 
 struct Header<'a> {
@@ -230,6 +239,19 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     })
 }
 
+/// The encoded directory in an invitation. Nothing is verified.
+pub(super) fn directory_in(body: &[u8]) -> Option<&[u8]> {
+    let mut r = Reader::new(body);
+    let counters = match r.take(4).ok()? {
+        b"PG1J" => 24,
+        prefix if prefix == PREFIX => 0,
+        _ => return None,
+    };
+    r.take(32 + counters + 160).ok()?;
+    r.bytes32(TITLE).ok()?;
+    r.bytes32(MAX_ENTRIES * 128).ok()
+}
+
 pub(super) fn preview<'a>(
     body: &'a [u8],
     store: &Store,
@@ -248,6 +270,13 @@ pub(super) fn preview<'a>(
     Ok((h.g, h.title, dir))
 }
 
+/// `made` gets the group as the invitation has it, and the key that reads it, before anything
+/// is stored: an invitation to a group that exists comes before the change that adds this device.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one check after another; the store, the keys and what each step may do"
+)]
 pub(crate) fn accept_with(
     store: &Store,
     pool: &mut DeviceProvider,
@@ -255,6 +284,7 @@ pub(crate) fn accept_with(
     signer: &DeviceSigner,
     message: &Decrypted,
     lookup: impl Fn(&Id, &Id) -> Option<[u8; 32]>,
+    made: impl FnOnce(&Checkpoint, Zeroizing<Id>) -> Result<()>,
     persist: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
 ) -> Result<Id> {
     if message.plaintext.len() > MAX_ENTRY || message.device == local.device {
@@ -324,14 +354,18 @@ pub(crate) fn accept_with(
     }
     let grant = view.grant(local.device, public)?;
     let (keys, offer) = super::admission::unpack(&grant, r.rest())?;
+    let key = super::bootstrap::access(&provider, &group)?;
     let cp = Checkpoint {
         group: g,
         epoch,
         rev,
         seq,
         public,
-        read_hash: sha256(&[super::bootstrap::access(&provider, &group)?.as_slice()]),
+        read_hash: sha256(&[key.as_slice()]),
     };
+    if later {
+        made(&cp, key)?;
+    }
     let next = DeviceProvider::restore(&pool.snapshot()?)?;
     if !backup {
         next.storage()

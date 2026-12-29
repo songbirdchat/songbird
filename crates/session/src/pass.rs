@@ -12,7 +12,6 @@
 //! "Songbird / New message" with no sender; a muted or archived chat, or messages turned off,
 //! give no notice at all. Nothing the server sent decides anything.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -197,9 +196,8 @@ impl Core {
             self.read_groups(&session, &groups),
         );
         let (reached, frames) = quiet?;
-        // The keys of a change that was read before they came.
-        let news =
-            group_wakes::follow_keys(&session.actor, &mut HashSet::new(), &groups).await || news;
+        // Keys and invitations come right before the change they are for.
+        let news = group_wakes::follow_changes(&session.actor, &groups).await || news;
         if news && !cut_now() {
             tokio::time::sleep(SETTLE).await;
         }

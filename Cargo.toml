@@ -258,6 +258,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.poly1305]
 opt-level = 3
+# Every signature and key agreement; the tests with several phones make thousands.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
 # Stickers: resizing and WebP encoding of 512-pixel frames, dozens per animation.
 [profile.dev.package.image]
 opt-level = 3

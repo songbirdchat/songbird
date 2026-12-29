@@ -11,7 +11,7 @@ use crate::{
     store::Store,
 };
 use openmls::prelude::{
-    KeyPackageIn, OpenMlsProvider as _, ProtocolVersion, tls_codec::Deserialize as _,
+    KeyPackage, KeyPackageIn, OpenMlsProvider as _, ProtocolVersion, tls_codec::Deserialize as _,
 };
 use songbird_proto::{group_link::GroupLink, private_group::rpc};
 
@@ -165,6 +165,7 @@ pub(super) fn save(store: &Store, grant: &Grant<'_>, offer: Option<&Offer>) -> R
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct Applicant {
     pub account: Id,
     pub device: Id,
@@ -250,6 +251,47 @@ impl<N: Net> Messenger<N> {
     }
 }
 
+/// The Add for one applicant and their other devices, on the copy in `state`.
+pub(super) fn stage_packages(
+    state: &mut Advance,
+    signer: &super::DeviceSigner,
+    dir: &Directory,
+    o: &Offer,
+    a: &Applicant,
+    companions: &[KeyPackage],
+) -> Result<joins::StagedJoin> {
+    let staged = joins::stage_next(
+        &mut state.group,
+        &state.provider,
+        signer,
+        &o.link,
+        &[&a.wire],
+        now(),
+        o.approval.then_some(a.digest),
+        companions,
+        |d, k| dir.resolve(d, k),
+    )?
+    .ok_or(Error::Verify)?;
+    if staged.request != a.digest
+        || staged.account.as_bytes() != &a.account
+        || staged.device != a.device
+    {
+        return Err(Error::Verify);
+    }
+    Ok(staged)
+}
+
+/// The epoch the keys in a packet are for, if it is one with keys.
+pub(super) fn for_epoch(data: &[u8]) -> Option<u64> {
+    let mut r = Reader::new(data);
+    if data.starts_with(b"PG1L") {
+        Offer::parse(&mut r).ok()?;
+    }
+    (r.take(super::GRANT.len()).ok()? == super::GRANT).then_some(())?;
+    r.take(16).ok()?;
+    r.u64().ok()
+}
+
 impl<N: Net> Messenger<N> {
     fn applicant_key(&self, account: Id, device: Id) -> Result<Option<[u8; 32]>> {
         Ok(self
@@ -266,7 +308,7 @@ impl<N: Net> Messenger<N> {
         dir: &mut Directory,
         o: &Offer,
         a: &Applicant,
-    ) -> Result<joins::StagedJoin> {
+    ) -> Result<(joins::StagedJoin, Vec<KeyPackage>)> {
         if self.store.is_blocked(&a.account)? || self.store.profile_key(&a.account)?.is_none() {
             return Err(Error::KeysPending);
         }
@@ -296,25 +338,8 @@ impl<N: Net> Messenger<N> {
                 }
             }
         }
-        let staged = joins::stage_next(
-            &mut state.group,
-            &state.provider,
-            &self.mls_signer,
-            &o.link,
-            &[&a.wire],
-            now(),
-            o.approval.then_some(a.digest),
-            &companions,
-            |d, k| dir.resolve(d, k),
-        )?
-        .ok_or(Error::Verify)?;
-        if staged.request != a.digest
-            || staged.account.as_bytes() != &account
-            || staged.device != a.device
-        {
-            return Err(Error::Verify);
-        }
-        Ok(staged)
+        let staged = stage_packages(state, &self.mls_signer, dir, o, a, &companions)?;
+        Ok((staged, companions))
     }
 
     async fn applicants(&self, g: Id, offer: &Offer) -> Result<Vec<Applicant>> {

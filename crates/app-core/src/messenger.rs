@@ -528,7 +528,7 @@ pub struct Messenger<N> {
     /// The store.
     pub store: Store,
     pub(crate) local: Local,
-    prekeys: Prekeys,
+    pub(crate) prekeys: Prekeys,
     pub(crate) sessions: Sessions,
     pub(crate) net: N,
     /// The server's system-notice key (PROTOCOL §3.9), when pinned.
@@ -2468,7 +2468,7 @@ impl<N: Net> Messenger<N> {
     /// # Errors
     /// The store's.
     pub fn outbox_waits(&self) -> Result<bool> {
-        if !self.private_work()?.is_empty() {
+        if !self.private_work()?.is_empty() || self.late_soon()? || self.invited_lately()? {
             return Ok(true);
         }
         Ok(!self.store.outbox()?.is_empty())
@@ -5327,7 +5327,7 @@ impl<N: Net> Messenger<N> {
             if self.store.devices(&me)?.is_empty() {
                 self.devices_of(&me, true).await?;
             }
-            match self.admit_private(&msg, persist) {
+            match self.admit_private(&msg, persist).await {
                 Ok(group) => Some(group),
                 Err(Error::KeysPending) => {
                     deferred::hold(&self.store, &msg, identity, persist)?;

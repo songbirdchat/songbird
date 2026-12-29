@@ -140,7 +140,7 @@ fn device() -> Messenger<ForgetfulLog> {
     let store = Store::memory(&[9; 32]).unwrap();
     let mut m = Messenger::create(store, ForgetfulLog::default(), local, None).unwrap();
     run(m.create_private_with(G, "Trip", &[], Policy::CHANNEL)).unwrap();
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Idle)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Idle)));
     m
 }
 
@@ -166,12 +166,12 @@ fn a_change_of_members_deleted_unread_is_found() {
     let m = device();
     m.net().moved.set(true);
     last_up_to_date(&m, 40);
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Missed)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Missed)));
     assert_eq!(m.private_gap(G).unwrap(), Some(Gap::Certain));
     assert_eq!(notices(&m), [true]);
     // The verified state stays, and it is said once.
     assert!(m.has_private_group(G).unwrap());
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Missed)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Missed)));
     assert_eq!(notices(&m), [true]);
 }
 
@@ -183,7 +183,7 @@ fn messages_deleted_unread_are_found_by_the_later_ones() {
         last_up_to_date(&m, 31);
         let before = m.net().reads.get();
         assert!(
-            matches!(run(m.sync_native(G, false)), Ok(Next::Missed)),
+            matches!(run(m.read_group(G)), Ok(Next::Missed)),
             "{written} written, {kept} kept"
         );
         assert!(m.net().reads.get() - before < 40, "a bounded search");
@@ -196,16 +196,16 @@ fn away_too_long_to_know_says_it_may_be_missing_until_it_knows() {
     let mut m = device();
     last_up_to_date(&m, 31);
     // Nobody wrote, or everything is gone.
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Idle)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Idle)));
     assert_eq!(m.private_gap(G).unwrap(), Some(Gap::Possible));
     assert_eq!(notices(&m), [false]);
     // It doesn't look again at every poll.
     let heads = m.net().heads.get();
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Idle)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Idle)));
     assert_eq!(m.net().heads.get(), heads);
     // Its own message takes the very next place, so nothing was missed.
     let id = run(m.send_group_text(&G, "hello")).unwrap();
-    let _ = run(m.sync_native(G, true));
+    let _ = run(m.read_group(G));
     assert_eq!(m.private_gap(G).unwrap(), None);
     assert_eq!(notices(&m), Vec::<bool>::new());
     let sent = m.store.message(&m.local.account, &id).unwrap().unwrap();
@@ -218,15 +218,15 @@ fn an_entry_that_is_still_there_proves_that_nothing_was_missed() {
     // Stored, and never read back: the phone goes off for a month.
     m.net().breaks.set(true);
     let id = run(m.send_group_text(&G, "hello")).unwrap();
-    let _ = run(m.sync_native(G, true));
+    let _ = run(m.read_group(G));
     assert!(m.net().down.get(), "it was written");
     m.net().down.set(false);
     last_up_to_date(&m, 31);
-    let _ = run(m.sync_native(G, true));
+    let _ = run(m.read_group(G));
     let sent = m.store.message(&m.local.account, &id).unwrap().unwrap();
     assert_eq!(sent.status, Status::Sent);
     // Entries go oldest first, so what came after it would be there too.
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Idle)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Idle)));
     assert_eq!(m.private_gap(G).unwrap(), None);
     assert_eq!(notices(&m), Vec::<bool>::new());
 }
@@ -237,7 +237,7 @@ fn a_refused_send_proves_it_whatever_the_clock_says() {
     // Written and deleted meanwhile, although this device believes it is up to date.
     m.net().write(3, 0);
     let id = run(m.send_group_text(&G, "hello"));
-    let _ = run(m.sync_native(G, true));
+    let _ = run(m.read_group(G));
     assert_eq!(m.private_gap(G).unwrap(), Some(Gap::Certain));
     assert_eq!(notices(&m), [true]);
     if let Ok(id) = id {
@@ -254,11 +254,11 @@ fn a_refused_send_proves_it_whatever_the_clock_says() {
 fn a_possible_gap_becomes_certain_once() {
     let mut m = device();
     last_up_to_date(&m, 31);
-    run(m.sync_native(G, false)).unwrap();
+    run(m.read_group(G)).unwrap();
     assert_eq!(notices(&m), [false]);
     m.net().write(3, 0);
     let _ = run(m.send_group_text(&G, "hello"));
-    let _ = run(m.sync_native(G, true));
+    let _ = run(m.read_group(G));
     assert_eq!(notices(&m), [true], "one line, not two");
 }
 
@@ -267,12 +267,12 @@ fn a_device_that_kept_up_asks_once_a_day() {
     let m = device();
     let heads = m.net().heads.get();
     for _ in 0..50 {
-        assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Idle)));
+        assert!(matches!(run(m.read_group(G)), Ok(Next::Idle)));
     }
     assert_eq!(m.net().heads.get(), heads);
     last_up_to_date(&m, 2);
     for _ in 0..50 {
-        assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Idle)));
+        assert!(matches!(run(m.read_group(G)), Ok(Next::Idle)));
     }
     assert_eq!(m.net().heads.get(), heads + 1);
     assert_eq!(notices(&m), Vec::<bool>::new());
@@ -283,12 +283,12 @@ fn no_answer_is_not_a_gap() {
     let m = device();
     last_up_to_date(&m, 40);
     m.net().down.set(true);
-    assert!(run(m.sync_native(G, false)).is_err());
+    assert!(run(m.read_group(G)).is_err());
     assert_eq!(m.private_gap(G).unwrap(), None);
     // Back: it is found then.
     m.net().down.set(false);
     m.net().moved.set(true);
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Missed)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Missed)));
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn a_clock_set_back_does_not_hide_it() {
     m.store
         .put_secret(&seen_name(G), &ahead.to_be_bytes())
         .unwrap();
-    assert!(matches!(run(m.sync_native(G, false)), Ok(Next::Missed)));
+    assert!(matches!(run(m.read_group(G)), Ok(Next::Missed)));
 }
 
 #[test]
@@ -307,7 +307,7 @@ fn a_gap_outlives_a_restart_and_the_group_can_be_left() {
     let mut m = device();
     m.net().moved.set(true);
     last_up_to_date(&m, 40);
-    run(m.sync_native(G, false)).unwrap();
+    run(m.read_group(G)).unwrap();
     // Everything it knows is in the store.
     assert_eq!(found(&m.store, G).unwrap(), Some(Gap::Certain));
     run(m.private_depart(G)).unwrap();

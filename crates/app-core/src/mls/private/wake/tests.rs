@@ -357,7 +357,7 @@ fn only_messages_and_starting_calls_wake_phones() {
     // And the flag reaches the service, also when the same entry is offered again.
     let mut p = Phone::in_groups(&[G]);
     let _ = run(p.m.send_group_text(&G, "hello"));
-    let _ = run(p.m.sync_native(G, true));
+    let _ = run(p.m.read_group(G));
     let offered = p.m.net().entries.take();
     assert!(!offered.is_empty() && offered.iter().all(|wakes| *wakes));
 }
