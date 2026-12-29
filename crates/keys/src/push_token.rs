@@ -13,6 +13,11 @@
 //! - 1 APNs: `token_len u8 | token | voip_len u8 | voip token` (`voip_len` 0: none)
 //! - 2 FCM: `len u16 | token (UTF-8)`
 //! - 3 Web Push: `len u16 | endpoint (UTF-8) | p256dh [65] | auth [16]`
+//!
+//! A device registers for a private group itself, without naming itself to the server
+//! ([`seal_wake`]): sealed the same way, bound to the group's revision ([`wake_context`]) and
+//! padded, `len u16 | plaintext | zeros` to `WAKE_PLAIN` bytes, so that its length does not
+//! tell an iPhone from an Android phone.
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::agreement::{self, PrivateKey, UnparsedPublicKey, X25519};
@@ -28,6 +33,12 @@ pub const MAX_APNS_TOKEN: usize = 100;
 pub const MAX_FCM_TOKEN: usize = 4096;
 /// Longest Web Push endpoint URL accepted.
 pub const MAX_ENDPOINT: usize = 2048;
+
+/// Every private group address before sealing. APNs tokens take 35 bytes of it and today's FCM
+/// tokens about 170; a longer registration is refused ([`TokenError::Invalid`]).
+const WAKE_PLAIN: usize = 512;
+/// Every sealed private group address.
+pub const WAKE_SEALED: usize = 1 + 32 + NONCE_LEN + WAKE_PLAIN + 16;
 
 /// Where a device is woken.
 #[derive(Clone, PartialEq, Eq)]
@@ -96,7 +107,11 @@ impl Registration {
         if ok { Ok(()) } else { Err(TokenError::Invalid) }
     }
 
-    fn encode(&self) -> Result<Vec<u8>, TokenError> {
+    /// The plaintext form.
+    ///
+    /// # Errors
+    /// [`TokenError::Invalid`] for lengths out of bounds.
+    pub fn encode(&self) -> Result<Vec<u8>, TokenError> {
         self.validate()?;
         let mut b = Vec::with_capacity(128);
         match self {
@@ -136,7 +151,11 @@ impl Registration {
         Ok(b)
     }
 
-    fn decode(b: &[u8]) -> Result<Self, TokenError> {
+    /// Reads [`Self::encode`].
+    ///
+    /// # Errors
+    /// [`TokenError::Invalid`].
+    pub fn decode(b: &[u8]) -> Result<Self, TokenError> {
         let bad = || TokenError::Invalid;
         let (&kind, rest) = b.split_first().ok_or_else(bad)?;
         let r = match kind {
@@ -202,7 +221,57 @@ pub fn seal(
     index: &[u8; 32],
     reg: &Registration,
 ) -> Result<Vec<u8>, TokenError> {
-    let mut body = reg.encode()?;
+    seal_bytes(push_public, index, reg.encode()?)
+}
+
+/// What a private group's address is bound to: this group at this revision and nothing else. A
+/// void can reuse an epoch, never a revision.
+#[must_use]
+pub fn wake_context(group: &[u8; 16], rev: u64) -> [u8; 32] {
+    let mut h = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    h.update(b"songbird private group wake v1\0");
+    h.update(group);
+    h.update(&rev.to_be_bytes());
+    let mut out = [0; 32];
+    out.copy_from_slice(h.finish().as_ref());
+    out
+}
+
+/// Seals this device's address for a private group's wake-ups, always [`WAKE_SEALED`] bytes. The
+/// `PushKit` token stays out: these wake-ups never ring.
+///
+/// # Errors
+/// [`TokenError::Invalid`] for a registration out of bounds or too long to pad;
+/// [`TokenError::Sealed`] if the key or the random source fails.
+pub fn seal_wake(
+    push_public: &[u8; 32],
+    context: &[u8; 32],
+    reg: &Registration,
+) -> Result<Vec<u8>, TokenError> {
+    let reg = match reg {
+        Registration::Apns { token, .. } => &Registration::Apns {
+            token: token.clone(),
+            voip: None,
+        },
+        other => other,
+    };
+    let body = reg.encode()?;
+    let n = u16::try_from(body.len()).map_err(|_| TokenError::Invalid)?;
+    let mut padded = Vec::with_capacity(WAKE_PLAIN + 16);
+    padded.extend_from_slice(&n.to_be_bytes());
+    padded.extend_from_slice(&body);
+    if padded.len() > WAKE_PLAIN {
+        return Err(TokenError::Invalid);
+    }
+    padded.resize(WAKE_PLAIN, 0);
+    seal_bytes(push_public, context, padded)
+}
+
+fn seal_bytes(
+    push_public: &[u8; 32],
+    index: &[u8; 32],
+    mut body: Vec<u8>,
+) -> Result<Vec<u8>, TokenError> {
     let eph = PrivateKey::generate(&X25519).map_err(|_| TokenError::Sealed)?;
     let eph_pub = eph.compute_public_key().map_err(|_| TokenError::Sealed)?;
     let key = agreement::agree(
@@ -236,6 +305,37 @@ pub fn open(
     index: &[u8; 32],
     sealed: &[u8],
 ) -> Result<Registration, TokenError> {
+    Registration::decode(&open_bytes(push_private, index, sealed)?)
+}
+
+/// Opens a private group address ([`seal_wake`]).
+///
+/// # Errors
+/// [`TokenError`].
+pub fn open_wake(
+    push_private: &PrivateKey,
+    context: &[u8; 32],
+    sealed: &[u8],
+) -> Result<Registration, TokenError> {
+    if sealed.len() != WAKE_SEALED {
+        return Err(TokenError::Sealed);
+    }
+    let padded = open_bytes(push_private, context, sealed)?;
+    let (n, rest) = padded.split_first_chunk().ok_or(TokenError::Invalid)?;
+    let (body, zeros) = rest
+        .split_at_checked(usize::from(u16::from_be_bytes(*n)))
+        .ok_or(TokenError::Invalid)?;
+    if zeros.iter().any(|b| *b != 0) {
+        return Err(TokenError::Invalid);
+    }
+    Registration::decode(body)
+}
+
+fn open_bytes(
+    push_private: &PrivateKey,
+    index: &[u8; 32],
+    sealed: &[u8],
+) -> Result<Vec<u8>, TokenError> {
     if sealed.len() > 16 * 1024 {
         return Err(TokenError::Sealed);
     }
@@ -255,14 +355,16 @@ pub fn open(
         |s| aead_key(s, eph, mine.as_ref()).map_err(|_| TokenError::Sealed),
     )?;
     let mut buf = ct.to_vec();
-    let plain = key
+    let n = key
         .open_in_place(
             Nonce::try_assume_unique_for_key(nonce).map_err(|_| TokenError::Sealed)?,
             Aad::from(index.as_slice()),
             &mut buf,
         )
-        .map_err(|_| TokenError::Sealed)?;
-    Registration::decode(plain)
+        .map_err(|_| TokenError::Sealed)?
+        .len();
+    buf.truncate(n);
+    Ok(buf)
 }
 
 /// The push service's key pair from its 32-byte private key (hex in the secrets store): the
@@ -318,6 +420,46 @@ mod tests {
             // Every sealing differs (fresh ephemeral key).
             assert_ne!(sealed, seal(&public, &[1; 32], &r).unwrap());
         }
+    }
+
+    #[test]
+    fn a_group_address_has_one_length_and_opens_only_for_its_group_and_revision() {
+        let (private, public) = key_pair(&[0x42; 32]).unwrap();
+        let bind = wake_context(&[1; 16], 4);
+        for r in regs() {
+            let sealed = seal_wake(&public, &bind, &r).unwrap();
+            assert_eq!(sealed.len(), WAKE_SEALED, "every kind of phone looks alike");
+            let expected = match r.clone() {
+                Registration::Apns { token, .. } => Registration::Apns { token, voip: None },
+                other => other,
+            };
+            assert_eq!(open_wake(&private, &bind, &sealed), Ok(expected));
+            for other in [wake_context(&[1; 16], 5), wake_context(&[2; 16], 4)] {
+                assert_eq!(
+                    open_wake(&private, &other, &sealed),
+                    Err(TokenError::Sealed)
+                );
+            }
+            // The two forms are not interchangeable.
+            assert!(open(&private, &bind, &sealed).is_err());
+            assert!(open_wake(&private, &bind, &seal(&public, &bind, &r).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_registration_too_long_to_pad_is_refused() {
+        let (private, public) = key_pair(&[0x42; 32]).unwrap();
+        let fcm = |n: usize| Registration::Fcm {
+            token: "t".repeat(n),
+        };
+        // Two bytes of length, the kind, and the token's own length.
+        let longest = WAKE_PLAIN - 5;
+        let sealed = seal_wake(&public, &[1; 32], &fcm(longest)).unwrap();
+        assert_eq!(open_wake(&private, &[1; 32], &sealed), Ok(fcm(longest)));
+        assert_eq!(
+            seal_wake(&public, &[1; 32], &fcm(longest + 1)),
+            Err(TokenError::Invalid)
+        );
     }
 
     #[test]

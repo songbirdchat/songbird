@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "asleep-through-a-change",
+  "seed": "84",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "suspend", "device": "lia.phone"},
+    {"at_ms": 5000, "op": "remove", "by": "mara.phone", "group": "platform-six", "person": "noa"},
+    {"at_ms": 40000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "platform-4", "id": "after"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 1, "messages_on_lia": 1}
+}

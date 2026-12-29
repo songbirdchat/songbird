@@ -268,6 +268,17 @@ impl Actor {
         rx.await.map_err(|_| Stopped)
     }
 
+    /// Queues `job` on the messenger, after every job sent before it, and waits for nothing.
+    pub(crate) fn post(&self, job: impl FnOnce(&mut Core) + Send + 'static) {
+        if self.is_running() {
+            // The actor stopping drops the job, as it does every later one.
+            let _ = self
+                .0
+                .jobs
+                .send(Box::new(move |m| Box::pin(async move { job(m) })));
+        }
+    }
+
     /// Runs `read` on the messenger (no network): a shorthand for [`Self::run`].
     ///
     /// # Errors

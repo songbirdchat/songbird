@@ -51,11 +51,9 @@ songbird-surreal = { path = "../../crates/surreal" }
 songbird-proto = { path = "../../crates/proto" }
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time", "macros"] }
-# Exercise the service admission and mailbox path in-process, without live push.
+# Exercise the service admission and mailbox path in-process, without the push service.
 songbird-api = { path = "../../services/api", features = ["private-groups"] }
 songbird-send = { path = "../../crates/send" }
 songbird-router = { path = "../../crates/router" }
 songbird-mailbox = { path = "../../crates/mailbox" }
 tempfile = "3"
-songbird-push = { path = "../../services/push", features = ["private-groups"] }
-songbird-push-providers = { path = "../../crates/push-providers" }

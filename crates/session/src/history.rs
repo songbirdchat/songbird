@@ -294,6 +294,7 @@ pub(crate) struct Taker {
     pub(crate) actor: Actor,
     pub(crate) net: CoreNet,
     pub(crate) views: Arc<Views>,
+    pub(crate) events: tokio::sync::broadcast::Sender<crate::core::CoreEvent>,
     /// Where the archive waits while it is read.
     pub(crate) dir: std::path::PathBuf,
 }
@@ -358,9 +359,12 @@ async fn take_once(t: &Taker, archive: &HistoryArchive) -> Result<u32, CoreError
         .await?
         .map_err(|_| refused("The history couldn't be written on this device."))?;
     // The people in it by name and photo, as the phone shows them.
-    crate::backup::refresh_profiles(&handle, &t.actor, &t.net, &t.views, fresh);
+    let asker = crate::lookup::Asker::new(&t.actor, &t.net, &t.views, &t.events);
+    for account in fresh {
+        crate::lookup::ask(&asker, account, crate::lookup::Why::News);
+    }
     // A copy of history grants no membership. Only a verified Welcome can join.
-    crate::groups::sync(&t.actor).await;
+    crate::groups::sync(&t.actor, &crate::groups::Limit::none()).await;
     t.views.touch();
     Ok(added)
 }

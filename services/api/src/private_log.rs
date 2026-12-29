@@ -9,6 +9,10 @@ use songbird_accounts::RegistryError;
 use songbird_proto::private_group::rpc::{self, Frame};
 use songbird_types::DeviceId;
 
+/// Addresses registered for one group per second, and at once. Its own budget: up to 1,024
+/// phones register within the half minute after a change, and that must never hold up a message.
+const WAKE_BUDGET: (u32, u32) = (50, 256);
+
 fn budget(key: &hmac::Key, domain: &[u8], subject: &[u8]) -> String {
     let mut ctx = hmac::Context::with_key(key);
     ctx.update(b"private log v1\0");
@@ -64,6 +68,8 @@ impl App {
                 b"invite"
             } else if read {
                 b"read"
+            } else if frame.kind == rpc::WAKE {
+                b"wake"
             } else {
                 b"write"
             };
@@ -72,6 +78,8 @@ impl App {
                     m.sends_per_sec.saturating_mul(1024),
                     m.send_burst.saturating_mul(1024),
                 )
+            } else if frame.kind == rpc::WAKE {
+                WAKE_BUDGET
             } else {
                 (m.group_sends_per_sec, m.group_send_burst)
             };
@@ -145,6 +153,10 @@ impl App {
             .await
         {
             Ok(Some(bytes)) => {
+                // Also when the entry was stored by an earlier try whose answer was lost.
+                if frame.notifies() {
+                    groups.new_entry(frame.target);
+                }
                 if matches!(frame.kind, rpc::ADD | rpc::MEMBERS | rpc::ADMIT)
                     && let Some(api) = self.calls.as_ref()
                 {

@@ -538,7 +538,7 @@ fn print_campaign(s: &campaign::Summary) {
 }
 
 /// The rehearsals: a mistake, the scenario that meets it, and the property that must say so.
-const REHEARSALS: [(&str, &str, &str); 7] = [
+const REHEARSALS: [(&str, &str, &str); 9] = [
     ("shows-copies", "lost-ack-one-copy", "one-copy"),
     ("acks-before-saving", "out-of-order", "ack-saved"),
     ("replies-before-storing", "did-it-send", "store-first"),
@@ -553,6 +553,12 @@ const REHEARSALS: [(&str, &str, &str); 7] = [
         "keeps-old-rooms",
         "out-of-the-call",
         "media-only-in-the-room",
+    ),
+    ("trusts-silence", "a-month-away", "no-silent-gap"),
+    (
+        "forgets-addresses",
+        "four-weeks-asleep",
+        "closed-phone-woken",
     ),
 ];
 

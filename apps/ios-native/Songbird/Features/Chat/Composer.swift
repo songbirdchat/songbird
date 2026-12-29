@@ -36,6 +36,7 @@ struct Composer: View {
     @State private var typingSent = false
     @State private var typingStop: Task<Void, Never>?
     @State private var draftSave: Task<Void, Never>?
+    @State private var draftField = DraftField()
     /// A rejected send may only put its text back into the same, untouched field.
     @State private var pendingSubmission: UUID?
     @State private var preview: LinkPreview?
@@ -190,7 +191,8 @@ struct Composer: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.editing?.id)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.replyTo?.id)
         // A draft keeps words only: a picture's place without its picture is dropped.
-        .onAppear { text = (chat?.draft ?? "").replacingOccurrences(of: "\u{FFFC}", with: "") }
+        .onAppear { takeDraft() }
+        .onChange(of: chat?.draft) { _, _ in takeDraft() }
         .onChange(of: state.editing?.id) { _, _ in
             pendingSubmission = nil
             if let e = state.editing { pictures = []; text = e.copyText; focused = true }
@@ -203,6 +205,7 @@ struct Composer: View {
         }
         .onChange(of: model.conversation.messages.last?.id) { _, _ in departing = nil }
         .onChange(of: text) { _, new in
+            draftField.changed(to: new)
             if !new.isEmpty { departing = nil; pendingSubmission = nil }
             changed(new)
             // UIKit can report the caret before the text it follows, so both look again.
@@ -224,6 +227,7 @@ struct Composer: View {
                 state.editing = nil
                 return
             }
+            guard draftField.touched else { return }
             let draft = state.editing == nil ? KeyboardPictures.words(text, pictures) : ""
             let id = chatId
             if let core = model.core, let account = model.me {
@@ -370,9 +374,15 @@ struct Composer: View {
         }
     }
 
+    private func takeDraft() {
+        let draft = (chat?.draft ?? "").replacingOccurrences(of: "\u{FFFC}", with: "")
+        if let words = draftField.arrives(draft) { text = words }
+    }
+
     private func changed(_ new: String) {
+        // A draft put in the field is neither typing nor new words to save.
         // Typing: said once, stopped after five quiet seconds or when cleared.
-        if !storyReply && (model.settings?.typingIndicators ?? true) {
+        if !storyReply && draftField.touched && (model.settings?.typingIndicators ?? true) {
             if !new.isEmpty && !typingSent {
                 typingSent = true
                 Task { try? await model.core?.typing(chat: chatId, started: true) }
@@ -386,7 +396,7 @@ struct Composer: View {
         }
         // The draft, kept a moment after typing stops.
         draftSave?.cancel()
-        if !storyReply, state.editing == nil, let core = model.core, let account = model.me {
+        if !storyReply, draftField.touched, state.editing == nil, let core = model.core, let account = model.me {
             let id = chatId
             let draft = KeyboardPictures.words(new, pictures)
             draftSave = Task {

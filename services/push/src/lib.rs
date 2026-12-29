@@ -19,13 +19,19 @@
 //!    registration row is deleted, then done. Retry: back to the queue (after the provider's
 //!    delay, if it gave one). Failed: dead-lettered.
 //!
+//! A private group's wake-up ([`Work::Wake`]) names no device: the job itself carries the
+//! address, sealed by the member's phone for that group's revision. There is no row to look up
+//! or delete, so an address the provider refused is remembered here, hashed, for as long as
+//! this process runs; the stored copy goes with the group's next change or after 30 days. The
+//! phone gets the same constant wake-up as for a direct message, never a ring.
+//!
 //! Nothing here logs or counts per device: metrics carry the provider kind and the result only.
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod metrics;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -129,6 +135,43 @@ impl Debounce {
     }
 }
 
+/// Refused addresses remembered. The oldest makes room for a new one: at worst one more
+/// refusal by the provider.
+const REFUSED: usize = 100_000;
+
+/// The addresses providers refused as no longer registered, hashed.
+#[derive(Debug, Default)]
+struct Refused(Mutex<Hashes>);
+
+#[derive(Debug, Default)]
+struct Hashes {
+    set: HashSet<[u8; 32]>,
+    order: std::collections::VecDeque<[u8; 32]>,
+}
+
+impl Refused {
+    fn contains(&self, address: &[u8; 32]) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set
+            .contains(address)
+    }
+
+    fn add(&self, address: [u8; 32], cap: usize) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Hashes { set, order } = &mut *held;
+        if set.insert(address) {
+            order.push_back(address);
+            if order.len() > cap
+                && let Some(oldest) = order.pop_front()
+            {
+                set.remove(&oldest);
+            }
+        }
+    }
+}
+
 /// Everything a job needs.
 pub struct Handler {
     store: Arc<PushStore>,
@@ -136,6 +179,7 @@ pub struct Handler {
     push_key: PrivateKey,
     providers: Providers,
     debounce: Debounce,
+    refused: Refused,
     metrics: PushMetrics,
 }
 
@@ -178,6 +222,7 @@ impl Handler {
             push_key,
             providers,
             debounce: Debounce::new(debounce, 100_000),
+            refused: Refused::default(),
             metrics,
         })
     }
@@ -192,6 +237,9 @@ impl Handler {
                     return Outcome::Done;
                 }
                 (device, Some(until_ms))
+            }
+            Work::Wake { bind, address } => {
+                return self.wake(&bind, address.sealed(), job.attempt > 0).await;
             }
             // Not ours (a job on the wrong stream cannot be sealed for it, but be strict).
             _ => return Outcome::Dead,
@@ -218,40 +266,16 @@ impl Handler {
         let Some((kind, target)) = self.target(reg, call) else {
             return Outcome::Done;
         };
-        let configured = match kind {
-            Kind::Apns => self.providers.apns.is_some(),
-            Kind::Fcm => self.providers.fcm.is_some(),
-            Kind::WebPush => self.providers.webpush.is_some(),
-        };
-        if !configured {
-            self.metrics.result(kind, "unconfigured").inc();
+        if !self.configured(kind) {
             return Outcome::Done;
         }
         // Rings are not debounced (each is one call, budgeted by `api`). A deferred or retried
         // wake-up carries the burst's trailing push, so it always goes.
-        if !call {
-            match self.debounce.admit(index, job.attempt > 0) {
-                Admit::Now => {}
-                Admit::Defer(after) => {
-                    self.metrics.result(kind, "deferred").inc();
-                    return Outcome::Retry(Some(after));
-                }
-                Admit::Drop => {
-                    self.metrics.result(kind, "debounced").inc();
-                    return Outcome::Done;
-                }
-            }
+        if !call && let Some(outcome) = self.hold_back(kind, index, job.attempt > 0) {
+            return outcome;
         }
-        let sent = match (&self.providers, kind) {
-            (Providers { apns: Some(p), .. }, Kind::Apns) => p.send(&target).await,
-            (Providers { fcm: Some(p), .. }, Kind::Fcm) => p.send(&target).await,
-            (
-                Providers {
-                    webpush: Some(p), ..
-                },
-                Kind::WebPush,
-            ) => p.send(&target).await,
-            _ => return Outcome::Done,
+        let Some(sent) = self.send(kind, &target).await else {
+            return Outcome::Done;
         };
         match sent {
             Sent::Delivered => {
@@ -281,6 +305,92 @@ impl Handler {
                 if call { Outcome::Done } else { Outcome::Dead }
             }
         }
+    }
+
+    /// Wakes one member of a private group. The debounce is per opened address, so a phone in
+    /// several busy groups is not woken once for each.
+    async fn wake(&self, bind: &[u8; 32], sealed: &[u8], scheduled: bool) -> Outcome {
+        let Ok(reg) = push_token::open_wake(&self.push_key, bind, sealed) else {
+            // Any member can register bytes only this service can judge.
+            self.metrics.unopenable.inc();
+            return Outcome::Done;
+        };
+        let Some((kind, target)) = self.target(reg, false) else {
+            return Outcome::Done;
+        };
+        if !self.configured(kind) {
+            return Outcome::Done;
+        }
+        let address = address_hash(&target);
+        if self.refused.contains(&address) {
+            self.metrics.result(kind, "refused_before").inc();
+            return Outcome::Done;
+        }
+        if let Some(outcome) = self.hold_back(kind, address, scheduled) {
+            return outcome;
+        }
+        match self.send(kind, &target).await {
+            None => Outcome::Done,
+            Some(Sent::Delivered) => {
+                self.metrics.result(kind, "sent").inc();
+                Outcome::Done
+            }
+            Some(Sent::Unregistered) => {
+                self.metrics.result(kind, "unregistered").inc();
+                self.refused.add(address, REFUSED);
+                Outcome::Done
+            }
+            Some(Sent::Retry { after }) => {
+                self.metrics.result(kind, "retried").inc();
+                Outcome::Retry(after)
+            }
+            Some(Sent::Failed) => {
+                self.metrics.result(kind, "failed").inc();
+                Outcome::Dead
+            }
+        }
+    }
+
+    /// Whether `kind` has a provider here (counted if not).
+    fn configured(&self, kind: Kind) -> bool {
+        let configured = match kind {
+            Kind::Apns => self.providers.apns.is_some(),
+            Kind::Fcm => self.providers.fcm.is_some(),
+            Kind::WebPush => self.providers.webpush.is_some(),
+        };
+        if !configured {
+            self.metrics.result(kind, "unconfigured").inc();
+        }
+        configured
+    }
+
+    /// What becomes of a wake-up inside another one's window; `None`: it goes now.
+    fn hold_back(&self, kind: Kind, key: [u8; 32], scheduled: bool) -> Option<Outcome> {
+        match self.debounce.admit(key, scheduled) {
+            Admit::Now => None,
+            Admit::Defer(after) => {
+                self.metrics.result(kind, "deferred").inc();
+                Some(Outcome::Retry(Some(after)))
+            }
+            Admit::Drop => {
+                self.metrics.result(kind, "debounced").inc();
+                Some(Outcome::Done)
+            }
+        }
+    }
+
+    async fn send(&self, kind: Kind, target: &Target) -> Option<Sent> {
+        Some(match (&self.providers, kind) {
+            (Providers { apns: Some(p), .. }, Kind::Apns) => p.send(target).await,
+            (Providers { fcm: Some(p), .. }, Kind::Fcm) => p.send(target).await,
+            (
+                Providers {
+                    webpush: Some(p), ..
+                },
+                Kind::WebPush,
+            ) => p.send(target).await,
+            _ => return None,
+        })
     }
 
     /// The provider target for a registration: the `PushKit` token for a ring, the alert token
@@ -331,6 +441,28 @@ impl Handler {
             }
         }
     }
+}
+
+/// What an address is remembered by.
+fn address_hash(target: &Target) -> [u8; 32] {
+    let mut h = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    match target {
+        Target::Apns { token, .. } => {
+            h.update(b"apns");
+            h.update(token);
+        }
+        Target::Fcm { token } => {
+            h.update(b"fcm");
+            h.update(token.as_bytes());
+        }
+        Target::WebPush { endpoint, .. } => {
+            h.update(b"web");
+            h.update(endpoint.as_bytes());
+        }
+    }
+    let mut out = [0; 32];
+    out.copy_from_slice(h.finish().as_ref());
+    out
 }
 
 /// The running consumers.
@@ -404,6 +536,28 @@ fn unix_ms() -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn refused_addresses_are_remembered_and_bounded() {
+        let r = Refused::default();
+        for n in 0..5 {
+            r.add([n; 32], 3);
+            r.add([n; 32], 3);
+        }
+        let held: Vec<u8> = (0..5).filter(|n| r.contains(&[*n; 32])).collect();
+        assert_eq!(held, [2, 3, 4], "the oldest made room");
+    }
+
+    #[test]
+    fn an_address_hash_tells_providers_apart() {
+        let fcm = Target::Fcm { token: "ab".into() };
+        let apns = Target::Apns {
+            token: b"ab".to_vec(),
+            voip: false,
+        };
+        assert_ne!(address_hash(&fcm), address_hash(&apns));
+        assert_eq!(address_hash(&fcm), address_hash(&fcm.clone()));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_burst_is_one_leading_and_one_trailing_wake_up() {
         let d = Debounce::new(Duration::from_secs(1), 10);
@@ -475,6 +629,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(feature = "private-groups")]
-pub mod private_wake;

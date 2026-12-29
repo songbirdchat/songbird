@@ -71,7 +71,10 @@ pub fn scenario(seed: u64, steps: u64) -> Scenario {
     let faulty = pick.chance(33).then(|| {
         usize::try_from(pick.below(u64::try_from(w.devices.len()).unwrap_or(1))).unwrap_or(0)
     });
-    recover(&mut run, &mut s, &w, faulty, give);
+    // Or it ends put away, and its wake-ups must find it.
+    let asleep =
+        faulty.is_some_and(|f| w.devices[f].platform.is_woken_by_push()) && pick.chance(50);
+    recover(&mut run, &mut s, &w, faulty, asleep, give);
     s
 }
 
@@ -80,6 +83,7 @@ fn recover(
     s: &mut Scenario,
     w: &World,
     faulty: Option<usize>,
+    asleep: bool,
     give: impl Fn(&mut Run, &mut Scenario, Command) -> bool,
 ) {
     if let Some(f) = faulty {
@@ -95,7 +99,7 @@ fn recover(
         }
         for (i, d) in w.devices.iter().enumerate() {
             let device = d.alias.clone();
-            if i == f {
+            if i == f && !asleep {
                 give(run, s, Command::Disconnect { device });
                 continue;
             }
@@ -140,6 +144,11 @@ fn recover(
     give(run, s, Command::Directory { lag_ms: 0 });
     // The probe comes from someone healthy, once they have had time to connect.
     run.advance_until(run.engine().now() + 35_000, 200_000);
+    if let Some(f) = faulty.filter(|_| asleep) {
+        let device = w.devices[f].alias.clone();
+        give(run, s, Command::Suspend { device });
+        run.advance_until(run.engine().now() + 5_000, 200_000);
+    }
     let from = (0..w.devices.len())
         .find(|d| Some(*d) != faulty)
         .unwrap_or(0);

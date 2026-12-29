@@ -45,6 +45,8 @@ invariants! {
     READ_OFF = "read-receipts-off", "Nobody with read receipts off sends one, or is shown one.";
     EPOCH = "one-change-per-epoch", "Each accepted group change moves the group forward by one epoch.";
     WINDOW = "bounded-in-flight", "No more than 256 envelopes are sent and unacknowledged on a connection.";
+    SILENT_GAP = "no-silent-gap", "A device that can't read a group's next entry because it was thrown away says so, and only then.";
+    WOKEN = "closed-phone-woken", "A phone whose app is put away is woken for every message of its groups, whatever happened to their members, and reads it.";
     RETENTION = "retention", "Nothing older than 30 days is delivered.";
     NEWEST = "newest-connection-wins", "A connection a device made earlier never takes over from one it made later.";
     PROGRESS = "progress", "Once what it needs is healthy, every device gets everything stored for it within the budget.";
@@ -131,10 +133,17 @@ struct DeviceState {
     signal: bool,
     running: bool,
     reading: bool,
+    connected: bool,
+    /// Awake for a push.
+    woken: bool,
+    /// Put away while it was connected, and when. Its signal stayed since.
+    away: Option<u64>,
     /// Group alias to the newest epoch it knows.
     epochs: BTreeMap<String, u64>,
     /// Group alias to the last slot it applied; absent once it is out.
     cursors: BTreeMap<String, u64>,
+    /// Groups whose chat says that messages are missing.
+    missed: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -168,6 +177,8 @@ pub(crate) struct History<'a> {
     read_off: BTreeSet<String>,
     /// The audience of the commit being stored: devices still to be queued, and its event.
     due: Option<(String, u64, BTreeSet<String>)>,
+    /// When a service last went down, or a fault last fired.
+    troubled: Option<u64>,
     /// The latest event's time.
     now: u64,
     pub(crate) services_up: BTreeMap<String, bool>,
@@ -193,6 +204,7 @@ impl<'a> History<'a> {
                 let me = person_of(&d.alias);
                 let s = DeviceState {
                     in_session: !d.spare,
+                    connected: !d.spare,
                     signal: true,
                     running: !d.spare,
                     reading: true,
@@ -266,6 +278,7 @@ impl<'a> History<'a> {
             status: BTreeMap::new(),
             read_off: BTreeSet::new(),
             due: None,
+            troubled: None,
             now: 0,
             services_up: BTreeMap::from([("delivery".into(), true), ("store".into(), true)]),
             armed: Vec::new(),
@@ -377,9 +390,13 @@ impl<'a> History<'a> {
             Kind::HookArmed => self.armed.push((e.id, e.outcome.clone())),
             Kind::HookHit => {
                 self.counts.hook_hits += 1;
+                self.troubled = Some(e.t);
                 self.fired.extend(e.parents.iter().copied());
             }
             Kind::ServiceDown | Kind::ServiceUp => {
+                if e.kind == Kind::ServiceDown {
+                    self.troubled = Some(e.t);
+                }
                 self.services_up
                     .insert(e.actor.clone(), e.kind == Kind::ServiceUp);
             }
@@ -395,6 +412,7 @@ impl<'a> History<'a> {
             Kind::EpochSeen => self.epoch_seen(e),
             Kind::Appended => self.appended(e),
             Kind::Applied => self.applied(e),
+            Kind::Missed => self.missed(e),
             Kind::SlotTaken => self.counts.slots_lost += 1,
             Kind::ListSigned => self.list_signed(e),
             Kind::ListInForce => {
@@ -543,11 +561,23 @@ impl<'a> History<'a> {
             Kind::RouteDown | Kind::RouteUp => {
                 if let Some(d) = self.devices.get_mut(&e.actor) {
                     d.signal = e.kind == Kind::RouteUp;
+                    d.away = None;
                 }
             }
             Kind::Suspended | Kind::Crashed | Kind::Started => {
                 if let Some(d) = self.devices.get_mut(&e.actor) {
                     d.running = e.kind == Kind::Started;
+                    // A pass that was woken ends with this too: it is away since it was put away.
+                    if e.kind != Kind::Suspended {
+                        d.away = None;
+                    } else if !d.woken && d.connected {
+                        // Mail that came for an open connection, and that the app closed
+                        // without, wakes nobody until the next: a gap of its own (README).
+                        let left = d.queued.keys().any(|s| !d.handled.contains(s));
+                        d.away = (!left).then_some(e.t);
+                    }
+                    d.woken = false;
+                    d.connected = false;
                     d.reading = true;
                     if e.kind == Kind::Crashed {
                         d.call = None;
@@ -558,6 +588,17 @@ impl<'a> History<'a> {
                 if let Some(d) = self.devices.get_mut(&e.actor) {
                     // A client that starts over is told what it resumes after.
                     d.last_saved = d.last_saved.min(e.seq.unwrap_or(0));
+                    d.connected = true;
+                }
+            }
+            Kind::Disconnected => {
+                if let Some(d) = self.devices.get_mut(&e.actor) {
+                    d.connected = false;
+                }
+            }
+            Kind::Woken => {
+                if let Some(d) = self.devices.get_mut(&e.actor) {
+                    d.woken = true;
                 }
             }
             _ => {}
@@ -704,6 +745,12 @@ impl<'a> History<'a> {
                     self.read_off.remove(p);
                 } else {
                     self.read_off.insert(p.clone());
+                }
+            }
+            // It may run on for a moment, or for a call: it no longer looks for silent entries.
+            (Some("suspend"), Some(d)) => {
+                if let Some(d) = self.devices.get_mut(d) {
+                    d.running = false;
                 }
             }
             (Some("stall"), Some(d)) => {
@@ -889,7 +936,45 @@ impl<'a> History<'a> {
         if e.outcome.as_deref() == Some("removed") {
             d.cursors.remove(&g);
         } else if let Some(made) = made {
-            d.cursors.entry(g).or_insert(made);
+            if d.missed.remove(&g) {
+                // Invited again: it goes on from there.
+                d.cursors.insert(g, made);
+            } else {
+                d.cursors.entry(g).or_insert(made);
+            }
+        }
+    }
+
+    /// Whether the entry after a device's cursor was thrown away.
+    fn next_is_gone(&self, d: &DeviceState, group: &str) -> bool {
+        d.cursors.get(group).is_some_and(|at| {
+            self.logs
+                .get(group)
+                .and_then(|l| l.entries.get(&(at + 1)))
+                .is_some_and(|(_, t, _)| self.now.saturating_sub(*t) > RETENTION_MS)
+        })
+    }
+
+    /// A chat says that messages are missing.
+    fn missed(&mut self, e: &Event) {
+        let Some(g) = e.chat.clone() else {
+            return;
+        };
+        let certain = e.outcome.as_deref() == Some("certain");
+        let gone = self
+            .devices
+            .get(&e.actor)
+            .is_some_and(|d| self.next_is_gone(d, &g));
+        self.hold(SILENT_GAP, gone || !certain, e, || {
+            (
+                format!("an entry of {g} that was thrown away unread"),
+                "nothing is missing".into(),
+                e.parents.clone(),
+            )
+        });
+        self.counts.gaps_told += 1;
+        if let Some(d) = self.devices.get_mut(&e.actor) {
+            d.missed.insert(g);
         }
     }
 
@@ -1313,6 +1398,8 @@ impl<'a> History<'a> {
         }
         if ended {
             self.old_rooms();
+            self.silent_gaps();
+            self.unwoken();
         }
         for (alias, left) in late {
             let first = left.first().cloned();
@@ -1330,6 +1417,68 @@ impl<'a> History<'a> {
                     )
                 },
             );
+        }
+    }
+
+    /// A device that is there, and lacks an entry it can never get, has said so.
+    fn silent_gaps(&mut self) {
+        let mut found = Vec::new();
+        for (alias, d) in &self.devices {
+            if !(d.signal && d.running && d.reading) || d.removed {
+                continue;
+            }
+            for g in d.cursors.keys() {
+                let told = d.missed.contains(g) || !self.next_is_gone(d, g);
+                found.push((alias.clone(), g.clone(), told));
+            }
+        }
+        for (alias, group, told) in found {
+            self.hold_at(SILENT_GAP, told, None, &alias, Some(group), || {
+                (
+                    "the chat says that messages are missing".into(),
+                    "it looks complete".into(),
+                    Vec::new(),
+                )
+            });
+        }
+    }
+
+    /// A phone that was reachable since a message was written, and whose app stayed closed, has
+    /// read it. When a wake-up service or the network failed meanwhile, the push may be lost:
+    /// the next one makes good for it, so nothing is asked then.
+    fn unwoken(&mut self) {
+        let mut found = Vec::new();
+        for (alias, d) in &self.devices {
+            let phone = self
+                .world
+                .devices
+                .iter()
+                .any(|x| x.alias == *alias && x.platform.is_woken_by_push());
+            let Some(since) = d.away.filter(|_| phone && d.signal && !d.removed) else {
+                continue;
+            };
+            if self.troubled.is_some_and(|t| t >= since) {
+                continue;
+            }
+            for (g, at) in &d.cursors {
+                let left = self.logs.get(g).and_then(|l| {
+                    l.entries
+                        .range(at + 1..)
+                        .map(|(_, e)| e)
+                        .find(|(item, t, _)| *t >= since && self.sent.contains_key(item))
+                });
+                found.push((alias.clone(), left.map(|(item, _, id)| (item.clone(), *id))));
+            }
+        }
+        for (alias, left) in found {
+            let (item, event) = left.map_or((None, None), |(i, e)| (Some(i), Some(e)));
+            self.hold_at(WOKEN, event.is_none(), event, &alias, item, || {
+                (
+                    "a wake-up, and the message read".into(),
+                    "it lies in the log and the phone doesn't know".into(),
+                    Vec::new(),
+                )
+            });
         }
     }
 

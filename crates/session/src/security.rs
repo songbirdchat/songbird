@@ -28,6 +28,7 @@ const NUDGE_RECEIVED: u8 = 4;
 const TIMER_SET: u8 = 5;
 const SCENE_SET: u8 = 7;
 const SEALED_REFUSED: u8 = songbird_app_core::store::NOTICE_SEALED_REFUSED;
+const MISSED: u8 = songbird_app_core::store::NOTICE_MISSED;
 
 /// What a security line in a chat says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,12 @@ pub enum ChatNoticeKind {
     /// this device could find: they went identified, the server seeing who sent them.
     /// "Only send sealed" stops that.
     SealedRefused,
+    /// This device was away for more than 30 days, and the server had deleted messages of this
+    /// group before it could read them (`certain`), or may have.
+    Missed {
+        /// Messages are missing, not only possibly.
+        certain: bool,
+    },
 }
 
 /// A line in a chat, placed among its messages by time.
@@ -110,6 +117,9 @@ impl ChatNotice {
                 mine,
             },
             SEALED_REFUSED => ChatNoticeKind::SealedRefused,
+            MISSED => ChatNoticeKind::Missed {
+                certain: count != 0,
+            },
             _ => return None,
         };
         let who = match account {
@@ -162,7 +172,7 @@ pub(crate) fn lines(
     since_ms: u64,
 ) -> songbird_app_core::Result<Vec<ChatNotice>> {
     let me = m.local().account;
-    let names: crate::profile::Names = crate::kv::get_or_default(&m.store, crate::kv::key::NAMES);
+    let names = crate::profile::people(m);
     Ok(m.store
         .chat_notices(chat, since_ms)?
         .into_iter()
@@ -300,6 +310,12 @@ mod tests {
                 "Ana"
             )
         );
+        for (count, certain) in [(0, false), (1, true)] {
+            assert_eq!(
+                read((12, MISSED, count, Vec::new())).map(|n| n.kind),
+                Some(ChatNoticeKind::Missed { certain })
+            );
+        }
         assert_eq!(read((7, 9, 0, Vec::new())), None);
     }
 }

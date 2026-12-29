@@ -193,6 +193,20 @@ impl Conversation {
                 ink,
             )
             .into_any_element(),
+            ChatNoticeKind::Missed { certain } => notice_line(
+                ("notice", index),
+                Icon::Alert,
+                if certain {
+                    "Messages are missing here. Songbird keeps group messages for 30 days, and \
+                     these were deleted before this device could get them."
+                } else {
+                    "Messages may be missing here. This device was away for more than 30 days, \
+                     and Songbird keeps group messages for 30 days."
+                }
+                .to_owned(),
+                ink,
+            )
+            .into_any_element(),
             ChatNoticeKind::NudgeReceived => notice_line(
                 ("notice", index),
                 Icon::Zap,

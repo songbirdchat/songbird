@@ -105,7 +105,21 @@ final class AppModel {
     /// The conversation shown before the core started again, kept until it is open again.
     private(set) var keptConversation = false
 
-    private init() {}
+    private init() {
+        pushes = StoreTurns.Listener(StoreTurns.pushed) {
+            Task { @MainActor in AppModel.shared.pushCame() }
+        }
+    }
+
+    @ObservationIgnored private var pushes: StoreTurns.Listener?
+
+    /// The notification extension found the store taken, so this app reads what came: in front,
+    /// or where a call or a live location keeps it running in the background. One being put away
+    /// leaves it to the extension's next try.
+    private func pushCame() {
+        guard UIApplication.shared.applicationState != .background || staysConnectedAway else { return }
+        try? core?.woken()
+    }
 
     var ready: Bool { state == .ready && !restarting && core != nil }
     var me: Data? { account?.id }
@@ -437,7 +451,7 @@ final class AppModel {
     /// "Ana, Bo and Cy are typing…", "Ana, Bo and 2 others are typing…". First names, as a
     /// group's previews use them.
     func typingLine(_ chat: Data) -> String {
-        let names = typists(chat).map { first(name(of: $0)) }
+        let names = typists(chat).map { Names.first(name(of: $0)) }
         switch names.count {
         case 0: return ""
         case 1: return "\(names[0]) is typing…"
@@ -445,13 +459,6 @@ final class AppModel {
         case 3: return "\(names[0]), \(names[1]) and \(names[2]) are typing…"
         default: return "\(names[0]), \(names[1]) and \(names.count - 2) others are typing…"
         }
-    }
-
-    /// A first name; an @username, or the core's "Songbird user 1a2b3c" for someone with no
-    /// name, stays whole (its first word alone would make everyone "Songbird").
-    func first(_ name: String) -> String {
-        if name.hasPrefix("@") || name.hasPrefix("Songbird user ") { return name }
-        return String(name.split(separator: " ").first ?? Substring(name))
     }
 
     /// A nudge came (the core already dropped it if nudges are off for them): a buzz, unless
@@ -529,6 +536,7 @@ final class AppModel {
         chats = entries
         updateBadge()
         Notices.clearRead(entries)
+        CallCenter.shared.named()
     }
 
     func updateBadge() {
@@ -549,6 +557,7 @@ final class AppModel {
             guard asking[account] == request else { return }
             asking[account] = nil
             if let contact { people[account] = contact }
+            CallCenter.shared.named()
         }
         return nil
     }
@@ -561,7 +570,7 @@ final class AppModel {
     }
 
     /// The name to show for an account: a saved contact's, else their profile's, else their
-    /// @username, else the chat's title.
+    /// @username, else the chat's title, else a plain stand-in.
     func name(of account: Data) -> String {
         if account == me { return "You" }
         let person = person(account)
@@ -572,7 +581,7 @@ final class AppModel {
         if let name = person?.name, !name.isEmpty { return name }
         if let chat = chats.first(where: { $0.id == account }), !chat.title.isEmpty { return chat.title }
         if let username = person?.username, !username.isEmpty { return "@\(username)" }
-        return "Someone"
+        return Names.unknown
     }
 
     func chat(_ id: Data) -> ChatEntry? { chats.first { $0.id == id } }
@@ -729,6 +738,7 @@ final class AppModel {
             billing: ep.billing,
             proxy: ProxySetting.address,
             contentRelay: ep.contentRelay,
+            pushKey: nil, // Songbird's own comes with the core
             media: true,
             devCa: nil
         )

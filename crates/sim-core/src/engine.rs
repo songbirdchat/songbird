@@ -69,6 +69,24 @@ pub mod settings {
     pub const PUSH_MS: u64 = 700;
     /// The services' `push_debounce_ms`.
     pub const PUSH_WINDOW_MS: u64 = 5_000;
+    /// How long Apple and Google keep a push for a phone they can't reach: the newest one.
+    pub const PUSH_KEPT_MS: u64 = 24 * 3_600 * 1_000;
+    /// The api starts a group's wake-ups at random moments within this (`group_wake::SPREAD`).
+    pub const WAKE_SPREAD_MS: u64 = 2_000;
+    /// A device leaves its address with a group at a random moment within this after a change:
+    /// in front (`group_wakes::IN_FRONT`), and in a pass (`pass::REGISTER`).
+    pub const REGISTER_MS: u64 = 30_000;
+    pub const REGISTER_PASS_MS: u64 = 8_000;
+    /// How long a phone's app runs on after it is put away (`wentAway` on iOS).
+    pub const LEAVING_MS: u64 = 2_000;
+    /// A device confirms its address again when it was woken and nothing was new, at most
+    /// daily, or when its app is opened, at most weekly (`Renew`).
+    pub const CONFIRM_WOKEN_MS: u64 = 24 * 3_600 * 1_000;
+    pub const CONFIRM_OPENED_MS: u64 = 7 * 24 * 3_600 * 1_000;
+    /// A group's addresses end after 25 days, with one last wake-up.
+    pub const ADDRESSES_LAST_MS: u64 = 25 * 24 * 3_600 * 1_000;
+    /// What the notification extension gives a pass.
+    pub const PASS_BUDGET_MS: u64 = 20_000;
     /// `pass::QUIET`.
     pub const PASS_QUIET_MS: u64 = 800;
     /// `api.media.part_size`.
@@ -101,10 +119,10 @@ pub mod settings {
     pub const RESET_AFTER: u32 = 6;
 }
 use settings::{
-    ACK_DELAY_MS, DRAIN_PAGE, IDLE_TIMEOUT_MS, KEYS_RETRY_MS, LINK_KBPS, LIVE_INBOX, MAX_UNACKED,
-    NETWORK_RETRY_MS, REQUEST_DEADLINE_MS, RESET_AFTER, RETRY_MS, ROUTE_MS, RTO_MS,
-    SAFETY_SWEEP_MS, SAVE_MS, SLOW_SAVE_MS, SLOW_SAVE_ONE_IN, SOCKET_ENVELOPES, STORE_MS,
-    WRITE_TIMEOUT_MS,
+    ACK_DELAY_MS, ADDRESSES_LAST_MS, DRAIN_PAGE, IDLE_TIMEOUT_MS, KEYS_RETRY_MS, LEAVING_MS,
+    LINK_KBPS, LIVE_INBOX, MAX_UNACKED, NETWORK_RETRY_MS, REQUEST_DEADLINE_MS, RESET_AFTER,
+    RETRY_MS, ROUTE_MS, RTO_MS, SAFETY_SWEEP_MS, SAVE_MS, SLOW_SAVE_MS, SLOW_SAVE_ONE_IN,
+    SOCKET_ENVELOPES, STORE_MS, WRITE_TIMEOUT_MS,
 };
 
 /// What an envelope refers to: never ciphertext, and nothing the service model may read.
@@ -146,6 +164,8 @@ pub(crate) enum Body {
     /// What one device needs to follow that change, or to join: sealed to it.
     Keys {
         group: usize,
+        /// For someone who wasn't in it, or can't follow it any more.
+        welcome: bool,
     },
     /// To an admin: this device is no longer on its account's list, take it out.
     Retire {
@@ -281,6 +301,9 @@ pub(crate) struct Device {
     pub(crate) life: u64,
     pub(crate) conn: Option<usize>,
     pub(crate) connected: bool,
+    /// Since when it is connected, and until when it was before. Meanwhile it follows its groups.
+    pub(crate) connected_at: u64,
+    pub(crate) followed_until: u64,
     inbound: Inbound,
     backoff: Backoff,
     ack_due: bool,
@@ -291,8 +314,15 @@ pub(crate) struct Device {
     pub(crate) sync: Option<Sync>,
     /// Awake for a moment because of a wake-up; the app is not in front.
     pub(crate) pass: bool,
-    /// When something last came during that.
+    /// When something last came during that, and when it began.
     pub(crate) heard_at: u64,
+    pub(crate) woken_at: u64,
+    /// It is being put away, and how long it may take over it.
+    pub(crate) leaves_by: Option<u64>,
+    /// Another push came during the pass: one more follows it.
+    pub(crate) woken_again: bool,
+    /// Groups it is about to leave its address with.
+    pub(crate) registers: BTreeSet<usize>,
     /// Taken off its person's list.
     pub(crate) removed: bool,
     /// It has learned so, and signed out.
@@ -390,6 +420,10 @@ pub(crate) struct Server {
     /// When a device was last woken, and those with one more wake-up to come.
     pub(crate) woken: BTreeMap<usize, u64>,
     pub(crate) late: BTreeSet<usize>,
+    /// Those whose one more is for a group: the push service sends it without looking.
+    pub(crate) late_groups: BTreeSet<usize>,
+    /// Pushes Apple or Google keep for a phone without a signal, and since when.
+    pub(crate) kept: BTreeMap<usize, u64>,
     /// `Hello`s sent.
     opened: u64,
 }
@@ -519,6 +553,22 @@ pub(crate) enum Task {
     LatePush {
         device: usize,
     },
+    /// The device leaves its address with a group.
+    Register {
+        device: usize,
+        life: u64,
+        group: usize,
+    },
+    /// A group's addresses are 25 days old.
+    AddressesEnd {
+        group: usize,
+        since: u64,
+    },
+    /// The push service opens an address left with a group.
+    GroupWake {
+        device: usize,
+        cause: u64,
+    },
     PassEnd {
         device: usize,
         life: u64,
@@ -605,6 +655,7 @@ impl Task {
             | Self::Request { .. }
             | Self::Answer { .. }
             | Self::Push { .. }
+            | Self::GroupWake { .. }
             | Self::Leg { .. }
             | Self::LegBack { .. }
             | Self::Notice { .. } => 1,
@@ -619,6 +670,8 @@ impl Task {
             | Self::OutboxTimer { .. }
             | Self::Poll { .. }
             | Self::LatePush { .. }
+            | Self::Register { .. }
+            | Self::AddressesEnd { .. }
             | Self::PassEnd { .. }
             | Self::AgainPiece { .. }
             | Self::RingOver { .. }
@@ -661,6 +714,10 @@ pub enum Defect {
     RingsWhenever,
     /// A group's room stays open when its members change.
     KeepsOldRooms,
+    /// The app takes an empty slot of a group's log for the end, however long it was away.
+    TrustsSilence,
+    /// A group's addresses end, at a change of members or after 25 days, without a last wake-up.
+    ForgetsAddresses,
 }
 
 /// A running world. Cloning it is a checkpoint.
@@ -685,6 +742,8 @@ pub struct Engine {
     pub(crate) read_receipts: Vec<bool>,
     next_entry: u64,
     net: Stream,
+    /// When devices answer a change of a group, and when a group's wake-ups start.
+    pub(crate) wakes: Stream,
     pub(crate) timing: Stream,
     keys: Stream,
     steps: u64,
@@ -777,6 +836,8 @@ impl Engine {
                     life: 0,
                     conn: None,
                     connected: false,
+                    connected_at: 0,
+                    followed_until: 0,
                     inbound: Inbound::new(0),
                     backoff: Backoff::new(BackoffConfig::default()),
                     ack_due: false,
@@ -788,6 +849,10 @@ impl Engine {
                     polls: BTreeSet::new(),
                     pass: false,
                     heard_at: 0,
+                    woken_at: 0,
+                    leaves_by: None,
+                    woken_again: false,
+                    registers: BTreeSet::new(),
                     removed: false,
                     gone: false,
                     transfer: None,
@@ -814,7 +879,7 @@ impl Engine {
                 boxes: vec![Mailbox::default(); n],
                 records: BTreeMap::new(),
                 sessions: BTreeMap::new(),
-                groups: vec![Log::default(); rosters.len()],
+                groups: rosters.iter().map(|r| Log::of(r, &world)).collect(),
                 versions: vec![1; lists.len()],
                 lists,
                 lag: 0,
@@ -826,6 +891,8 @@ impl Engine {
                 rooms: BTreeMap::new(),
                 woken: BTreeMap::new(),
                 late: BTreeSet::new(),
+                late_groups: BTreeSet::new(),
+                kept: BTreeMap::new(),
                 opened: 0,
             },
             rosters,
@@ -837,6 +904,7 @@ impl Engine {
             next_entry: 0,
             net: Stream::new(seed, "net"),
             timing: Stream::new(seed, "timing"),
+            wakes: Stream::new(seed, "wake-ups"),
             keys: Stream::new(seed, "idempotency-labels"),
             steps: 0,
             limits: Limits::DEFAULT,
@@ -855,6 +923,9 @@ impl Engine {
             }
         }
         e.rebase();
+        for group in 0..e.server.groups.len() {
+            e.after(ADDRESSES_LAST_MS, Task::AddressesEnd { group, since: 0 });
+        }
         e
     }
 
@@ -931,8 +1002,23 @@ impl Engine {
     /// way, and no session has something to send that only its safety sweep would find.
     #[must_use]
     pub fn quiet(&self) -> bool {
+        self.at_rest(false)
+    }
+
+    /// Whether nothing will happen before the next command, except that devices without a signal
+    /// try to connect.
+    #[must_use]
+    pub fn uneventful(&self) -> bool {
+        self.at_rest(true)
+    }
+
+    fn at_rest(&self, dials_in_vain: bool) -> bool {
         let still = self.queue.values().all(|t| match t {
-            Task::Sweep { .. } | Task::Idle { .. } | Task::RoomOver { .. } => true,
+            Task::Dial { device, .. } => dials_in_vain && !self.devices[*device].link.up,
+            Task::Sweep { .. }
+            | Task::Idle { .. }
+            | Task::RoomOver { .. }
+            | Task::AddressesEnd { .. } => true,
             // A place that was taken again, or a ring that was answered: nothing will come of it.
             Task::RingOver { device, call } => !self.rings(*device, *call),
             Task::LegGone {
@@ -1095,7 +1181,10 @@ impl Engine {
                 Err(no("it already has a signal"))
             }
             Command::Suspend { device } => running(self.dev(device), "be put away"),
-            Command::Resume { device } if self.devices[self.dev(device)].app != App::Suspended => {
+            Command::Resume { device }
+                if self.devices[self.dev(device)].app != App::Suspended
+                    && !self.devices[self.dev(device)].pass =>
+            {
                 Err(no("the app isn't put away"))
             }
             Command::Crash { device } if self.devices[self.dev(device)].app == App::Stopped => {
@@ -1317,6 +1406,17 @@ impl Engine {
     }
 
     fn perform(&mut self, c: &Command, cause: u64) {
+        let front = self.used(c, cause);
+        self.carry_out(c, cause);
+        // What it is told to do goes first; then it catches up.
+        if let Some((d, id)) = front.filter(|(d, _)| self.devices[*d].connected) {
+            self.try_again(d, id);
+            self.sync_all(d, id);
+            self.transfer(d, id);
+        }
+    }
+
+    fn carry_out(&mut self, c: &Command, cause: u64) {
         match c {
             Command::Disconnect { device } => self.route_down(self.dev(device), cause),
             Command::Reconnect { device } => self.route_up(self.dev(device), cause),
@@ -1517,7 +1617,8 @@ impl Engine {
             if !self.devices[d].link.up {
                 self.route_up(d, h);
             }
-            if self.devices[d].app != App::Running && self.is_linked(d) {
+            let front = self.devices[d].app == App::Running && !self.devices[d].pass;
+            if !front && self.is_linked(d) {
                 self.start(d, h);
             }
         }
@@ -1605,6 +1706,7 @@ impl Engine {
         self.devices[d].link.up = true;
         let id = self.see_at(Kind::RouteUp, d, &[cause], |_| {});
         self.leg_up(d, id);
+        self.hand_over(d, id);
         // A phone's app starts a new client; the desktop's client is already trying.
         if self.devices[d].app == App::Running && self.world.devices[d].platform.restarts_client() {
             self.new_client(d, id);
@@ -1618,6 +1720,9 @@ impl Engine {
         }
         let dev = &mut self.devices[d];
         dev.life += 1;
+        if dev.connected {
+            dev.followed_until = self.now;
+        }
         dev.connected = false;
         dev.inbound = Inbound::new(0);
         dev.backoff.reset();
@@ -1639,9 +1744,24 @@ impl Engine {
         }
     }
 
+    /// The app is put away. A phone with groups takes a moment over it: it reads them once more
+    /// and leaves its address where it hasn't yet, because nothing of it runs afterwards.
     fn suspend(&mut self, d: usize, cause: u64) {
-        self.devices[d].pass = false;
-        self.put_away(d, cause);
+        let dev = &mut self.devices[d];
+        let groups = dev.disk.groups.values().any(|m| m.active);
+        if !dev.connected || !groups || dev.pass {
+            dev.pass = false;
+            self.put_away(d, cause);
+            return;
+        }
+        dev.pass = true;
+        dev.open = None;
+        dev.woken_at = self.now;
+        dev.leaves_by = Some(self.now + LEAVING_MS);
+        dev.registers.clear();
+        dev.polls.clear();
+        self.sync_all(d, cause);
+        self.pass_on(d);
     }
 
     pub(crate) fn put_away(&mut self, d: usize, cause: u64) {
@@ -1669,6 +1789,9 @@ impl Engine {
         let dev = &mut self.devices[d];
         dev.app = to;
         dev.life += 1;
+        if dev.connected {
+            dev.followed_until = self.now;
+        }
         dev.connected = false;
         dev.stalled = false;
         dev.open = None;
@@ -1677,6 +1800,8 @@ impl Engine {
         dev.held.clear();
         dev.saving_until = self.now;
         dev.pass = false;
+        dev.leaves_by = None;
+        dev.woken_again = false;
         self.fail_request(d, cause);
         self.transfer_failed(d, cause);
         self.devices[d].transfer = None;
@@ -1685,13 +1810,47 @@ impl Engine {
         dev.sync = None;
         dev.syncs.clear();
         dev.polls.clear();
+        dev.registers.clear();
     }
 
     fn start(&mut self, d: usize, cause: u64) {
         let id = self.see_at(Kind::Started, d, &[cause], |_| {});
         self.devices[d].app = App::Running;
         self.devices[d].pass = false;
+        self.devices[d].leaves_by = None;
+        self.devices[d].woken_again = false;
         self.new_client(d, id);
+    }
+
+    /// Someone uses an app that was only awake for a push, or on its way out: it is in front.
+    fn used(&mut self, c: &Command, cause: u64) -> Option<(usize, u64)> {
+        let (Command::Send { from: device, .. }
+        | Command::SendFile { from: device, .. }
+        | Command::Call { from: device, .. }
+        | Command::Answer { device }
+        | Command::SwitchHere { device }
+        | Command::Open { device, .. }
+        | Command::React { device, .. }
+        | Command::Edit { device, .. }
+        | Command::Play { device, .. }
+        | Command::Review { device, .. }
+        | Command::Invite { by: device, .. }
+        | Command::LinkDevice { by: device, .. }
+        | Command::Revoke { by: device, .. }
+        | Command::Remove { by: device, .. }
+        | Command::Add { by: device, .. }) = c
+        else {
+            return None;
+        };
+        let d = self.dev(device);
+        if !self.devices[d].pass {
+            return None;
+        }
+        let id = self.see_at(Kind::Started, d, &[cause], |_| {});
+        self.devices[d].pass = false;
+        self.devices[d].leaves_by = None;
+        self.devices[d].woken_again = false;
+        Some((d, id))
     }
 
     fn stall(&mut self, d: usize, on: bool, cause: u64) {
@@ -1829,6 +1988,7 @@ impl Engine {
             }
             ServerFrame::AuthOk(ok) => {
                 self.devices[d].connected = true;
+                self.devices[d].connected_at = self.now;
                 self.devices[d].backoff.reset();
                 let id = self.see_at(Kind::Connected, d, &[cause], |e| {
                     e.seq = Some(ok.resume_after_seq);
@@ -1836,9 +1996,12 @@ impl Engine {
                 // `CoreInbox::connected`: the outbox, then the receipts waiting.
                 self.devices[d].outbox_wait = None;
                 self.pass_on(d);
-                if !self.devices[d].pass {
+                let whole = !self.devices[d].pass;
+                if whole {
                     self.try_again(d, id);
-                    self.sync_all(d, id);
+                }
+                self.sync_all(d, id);
+                if whole {
                     self.transfer(d, id);
                 }
                 self.send_receipts_soon(d);
@@ -2005,7 +2168,7 @@ impl Engine {
                 }
                 id
             }
-            Body::Keys { group } => {
+            Body::Keys { group, .. } => {
                 let id = self.see_at(Kind::Saved, d, &[cause], fill);
                 self.take_keys(d, group, &self.packets[p].clone(), id);
                 id
@@ -2228,6 +2391,7 @@ impl Engine {
             e.n = Some(epoch);
             e.outcome = Some(if member { "member" } else { "removed" }.into());
         });
+        self.register_later(d, g);
         let mine: Vec<usize> = self.devices[d]
             .disk
             .rows
@@ -2633,7 +2797,8 @@ impl Engine {
                 .collect(),
         );
         let (loud, offer) = match &self.packets[e.packet].body {
-            Body::Message(_) => (true, false),
+            // A group's keys go through the api's own send, which wakes too.
+            Body::Message(_) | Body::Keys { .. } => (true, false),
             Body::Call { signal, .. } => (*signal == Signal::Offer, true),
             _ => (false, false),
         };
@@ -3280,6 +3445,9 @@ impl Engine {
         self.conns[c].client = false;
         self.devices[d].conn = None;
         self.devices[d].held.clear();
+        if self.devices[d].connected {
+            self.devices[d].followed_until = self.now;
+        }
         self.devices[d].connected = false;
         self.see_at(Kind::Disconnected, d, &[cause], |e| {
             e.outcome = Some(close_name(code).into());
@@ -3735,6 +3903,21 @@ impl Engine {
             Task::Keys { device, cause } => self.on_keys(device, cause),
             Task::Push { device, cause } => self.on_push(device, cause),
             Task::LatePush { device } => self.on_late_push(device),
+            Task::GroupWake { device, cause } => {
+                if !self.wake(device, false, cause) {
+                    self.server.late_groups.insert(device);
+                }
+            }
+            Task::AddressesEnd { group, since } => self.on_addresses_end(group, since),
+            Task::Register {
+                device,
+                life,
+                group,
+            } => {
+                if self.devices[device].life == life {
+                    self.on_register(device, group);
+                }
+            }
             Task::PassEnd { device, life } => {
                 if self.devices[device].life == life {
                     self.on_pass_end(device);

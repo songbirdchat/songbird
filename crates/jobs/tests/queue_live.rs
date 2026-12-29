@@ -82,6 +82,64 @@ async fn raw_dump(url: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn a_failed_group_wake_up_leaves_no_address_behind() {
+    let Some(url) = url() else { return };
+    let _g = SERIAL.lock().await;
+    wipe(&url).await;
+    let q = queue(&url, "t1", |c| {
+        c.max_attempts = 2;
+        c.max_deliveries = 1;
+        c.visibility = Duration::from_millis(50);
+    })
+    .await;
+    let wake = || {
+        Job::new(Work::Wake {
+            bind: [6; 32],
+            address: songbird_jobs::WakeAddress::new(&[8; 573]).unwrap(),
+        })
+        .unwrap()
+    };
+    let mut first = wake();
+    first.attempt = 1;
+    // Refused for good, out of attempts, and taken by consumers that died.
+    q.enqueue(&[wake(), first, wake()]).await.unwrap();
+    let got = q.read(Stream::Push, 8).await.unwrap();
+    q.finish(&got[0], Outcome::Dead).await.unwrap();
+    q.finish(&got[1], Outcome::Retry(None)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(q.reclaim(Stream::Push, 8).await.unwrap().is_empty());
+    assert_eq!(q.depth(Stream::Push).await.unwrap(), 0);
+    assert_eq!(q.dead_letters().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn spread_jobs_start_at_different_moments_within_the_window() {
+    let Some(url) = url() else { return };
+    let _g = SERIAL.lock().await;
+    wipe(&url).await;
+    let q = queue(&url, "t1", |_| {}).await;
+    let jobs: Vec<Job> = (0..600u16)
+        .map(|n| push(u8::try_from(n % 251).unwrap()))
+        .collect();
+    let spread = Duration::from_millis(900);
+    let start = tokio::time::Instant::now();
+    q.enqueue_spread(Stream::Push, &jobs, spread).await.unwrap();
+    assert!(
+        q.enqueue_spread(Stream::Ring, &jobs, spread).await.is_err(),
+        "each job on its own stream"
+    );
+    let early = q.promote(Stream::Push).await.unwrap();
+    assert!(early < 600, "not all at once: {early}");
+    tokio::time::sleep_until(start + Duration::from_millis(450)).await;
+    let half = early + q.promote(Stream::Push).await.unwrap();
+    assert!((100..600).contains(&half), "about half by now: {half}");
+    tokio::time::sleep_until(start + Duration::from_millis(1100)).await;
+    let all = half + q.promote(Stream::Push).await.unwrap();
+    assert_eq!(all, 600, "all of them by the end, none twice");
+    assert_eq!(q.depth(Stream::Push).await.unwrap(), 600);
+}
+
+#[tokio::test]
 async fn jobs_are_sealed_delivered_once_and_deleted_when_done() {
     let Some(url) = url() else { return };
     let _g = SERIAL.lock().await;

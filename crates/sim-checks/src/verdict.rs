@@ -118,6 +118,7 @@ fn measure(world: &World, h: &History<'_>, key: &str) -> Option<u64> {
         "slots_lost" => c.slots_lost,
         "held_messages" => c.held,
         "waiting_for_admin" => c.waiting_for_admin,
+        "gaps_told" => c.gaps_told,
         "repeats_dropped" => c.repeats_dropped,
         "failed_sends" => h.with_status("failed"),
         "read_messages" => h.with_status("read"),

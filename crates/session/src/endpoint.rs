@@ -22,6 +22,10 @@ pub struct Endpoint {
     /// The content relay link previews are fetched through (`host` or `host:port`, PROTOCOL
     /// §1.4); `None`: previews aren't fetched.
     pub content_relay: Option<String>,
+    /// The push service's public key, which push addresses for private groups are sealed to
+    /// (PROTOCOL §9.2). Songbird's own servers' ships with the app and is used whatever this
+    /// says; `None` on another server: closed apps aren't notified of private groups there.
+    pub push_key: Option<[u8; 32]>,
     /// A development machine's own CA (PEM or DER), trusted only for this
     /// endpoint's own private addresses and for nothing else. Only a core built with the
     /// `dev-tls` feature takes one; `None` everywhere else.
@@ -146,6 +150,7 @@ impl Endpoint {
             billing: format!("https://billing.{domain}"),
             proxy: None,
             content_relay: Some(format!("content.{domain}")),
+            push_key: None,
             dev_ca: None,
         }
     }
@@ -248,6 +253,7 @@ impl Endpoint {
             "ws_addr": self.ws_addr, "ws_name": self.ws_name,
             "billing": self.billing, "proxy": self.proxy,
             "content_relay": self.content_relay,
+            "push_key": self.push_key.as_ref().map(|k| hex(k)),
             "dev_ca": self.dev_ca.as_deref().map(hex),
         })
         .to_string()
@@ -267,6 +273,10 @@ impl Endpoint {
             billing: s("billing")?,
             proxy: s("proxy"),
             content_relay: s("content_relay"),
+            push_key: match s("push_key") {
+                Some(h) => Some(unhex(&h)?.try_into().ok()?),
+                None => None,
+            },
             dev_ca: match s("dev_ca") {
                 Some(h) => Some(unhex(&h)?),
                 None => None,
@@ -379,6 +389,7 @@ mod tests {
             billing: "https://api.songbird.chat".into(),
             proxy: None,
             content_relay: Some("192.168.1.20:8444".into()),
+            push_key: Some([7; 32]),
             dev_ca: Some(crate::tls::tests::ca().0),
         };
         assert_eq!(Endpoint::from_json(&e.to_json()), Some(e.clone()));

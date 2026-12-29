@@ -139,6 +139,8 @@ struct Header<'a> {
     seq: u64,
     public: super::Public,
     title: &'a str,
+    /// The state this device last verified, when it missed entries since.
+    replaces: Option<Checkpoint>,
 }
 fn verify_readmission(floor: &[u8], counters: [u64; 3]) -> Result<()> {
     let mut r = Reader::new(floor);
@@ -175,7 +177,6 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     let g = r.array()?;
     if g == [0; 16]
         || r.array()? != local.device
-        || store.secret(&Checkpoint::store_key(g))?.is_some()
         || store.secret(&super::bootstrap::name(g))?.is_some()
     {
         return Err(Error::Verify);
@@ -190,6 +191,21 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
         v
     } else {
         (1, 1, 1)
+    };
+    let replaces = if store.secret(&Checkpoint::store_key(g))?.is_some() {
+        let cp = Checkpoint::load(g, store)?.checkpoint;
+        // Never an older one, nor the one this device joined with.
+        if !later || epoch <= cp.epoch || rev <= cp.rev || seq <= cp.seq {
+            return Err(Error::Verify);
+        }
+        // The group's log says whether this device was removed, or missed that it was. Until
+        // then the invitation waits.
+        if super::gap::found(store, g)? != Some(super::gap::Gap::Certain) {
+            return Err(Error::KeysPending);
+        }
+        Some(cp)
+    } else {
+        None
     };
     if let Some(floor) = store.secret(&format!("pg1-left-{}", hex(&g)))? {
         verify_readmission(&floor, [epoch, rev, seq])?;
@@ -210,6 +226,7 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
         seq,
         public,
         title,
+        replaces,
     })
 }
 
@@ -219,7 +236,11 @@ pub(super) fn preview<'a>(
     local: &Local,
 ) -> Result<(Id, &'a str, &'a [u8])> {
     let mut r = Reader::new(body);
-    let h = header(&mut r, store, local)?;
+    let h = match header(&mut r, store, local) {
+        // It waits for the group's log, not for a person's review.
+        Err(Error::KeysPending) => return Err(Error::Verify),
+        other => other?,
+    };
     let dir = r.bytes32(MAX_ENTRIES * 128)?;
     if r.bytes32(MAX_ENTRY)?.is_empty() || r.rest().is_empty() {
         return Err(Error::Malformed);
@@ -248,6 +269,7 @@ pub(crate) fn accept_with(
         seq,
         public,
         title,
+        replaces,
     } = header(&mut r, store, local)?;
     let dir = Directory::decode(r.bytes32(MAX_ENTRIES * 128)?, lookup)?;
     if dir.resolve(&local.device, signer.public()) != Some(AccountId::from_bytes(local.account)) {
@@ -320,6 +342,9 @@ pub(crate) fn accept_with(
         .db_ref()
         .unchecked_transaction()
         .map_err(|_| Error::Storage)?;
+    if let Some(old) = &replaces {
+        super::admin::retire(store, &tx, old, local.account)?;
+    }
     cp.save(&provider, store)?;
     view.save_grant(local, &keys, store)?;
     super::admission::save(store, &grant, offer.as_ref())?;

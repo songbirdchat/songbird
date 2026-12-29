@@ -481,6 +481,13 @@ fields = ["handles", "rev", "at"]
 exact = ["at"]
 
 [[table]]
+name = "pg1_last"
+schema = "crates/accounts/src/lib.rs"
+rows = ["Version 1 private group log"]
+fields = ["handles", "at"]
+exact = ["at"]
+
+[[table]]
 name = "pg1_link"
 schema = "crates/accounts/src/lib.rs"
 rows = ["Version 1 link requests"]

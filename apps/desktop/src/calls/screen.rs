@@ -144,7 +144,7 @@ impl Center {
                 .unwrap_or_else(|| "Group call".to_owned()),
             (None, None, Some(peer)) => self
                 .name(peer, cx)
-                .unwrap_or_else(|| "Songbird user".to_owned()),
+                .unwrap_or_else(|| songbird_session::NO_NAME.to_owned()),
             (None, None, None) => "Songbird call".to_owned(),
         };
         let people = call

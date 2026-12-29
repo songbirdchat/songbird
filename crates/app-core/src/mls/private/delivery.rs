@@ -36,6 +36,8 @@ pub struct Delivery<'a> {
 }
 pub struct Attempt {
     pub class: Class,
+    /// Wakes the members' phones that are away.
+    pub notify: bool,
     pub id: Id,
     pub epoch: u64,
     pub rev: u64,
@@ -43,10 +45,18 @@ pub struct Attempt {
     pub wire: Vec<u8>,
     pub signature: [u8; 64],
 }
+/// What a draft is, as far as sending it goes.
+struct Kind {
+    class: Class,
+    call: bool,
+    notify: bool,
+}
 pub enum Next {
     Idle,
     More,
     WaitingForGrant,
+    /// Entries were deleted before this device read them.
+    Missed,
     /// Ask the sender to review the current recipients before retrying.
     Review {
         id: Id,
@@ -157,18 +167,25 @@ impl<'a> Delivery<'a> {
         delivery.native = Some(account);
         Ok(delivery)
     }
-    fn kind(&self, body: &[u8]) -> Result<(Class, bool)> {
+    fn kind(&self, body: &[u8]) -> Result<Kind> {
         if self.native.is_none() {
-            return Ok((Class::Post, false));
+            return Ok(Kind {
+                class: Class::Post,
+                call: false,
+                notify: false,
+            });
         }
-        let opened = songbird_content::open(body).map_err(|_| Error::Malformed)?;
-        Ok((
-            super::client::content_class(&opened.content),
-            matches!(
-                opened.content.body,
+        let content = songbird_content::open(body)
+            .map_err(|_| Error::Malformed)?
+            .content;
+        Ok(Kind {
+            class: super::client::content_class(&content),
+            call: matches!(
+                content.body,
                 Some(songbird_content::schema::content::Body::Call(_))
             ),
-        ))
+            notify: super::client::worth_a_notice(&content),
+        })
     }
 
     fn application_aad(&self, class: Class, body: &[u8]) -> Result<Vec<u8>> {
@@ -215,7 +232,7 @@ impl<'a> Delivery<'a> {
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         let state = Checkpoint::load(self.group, self.store)?;
         let roster = Roster::verify(&state.group, resolve)?;
-        let (class, call) = self.kind(body)?;
+        let Kind { class, call, .. } = self.kind(body)?;
         let mut allowed = audience(&roster, local, class)?;
         let id = if let Some(row) = row {
             if row.chat != self.group || row.author != local.account {
@@ -377,7 +394,11 @@ impl<'a> Delivery<'a> {
         {
             return Err(Error::Verify);
         }
-        let (class, call) = self.kind(&body)?;
+        let Kind {
+            class,
+            call,
+            notify,
+        } = self.kind(&body)?;
         // A room cannot be carried forward to a different epoch.
         if call && old != Some(cp.read_hash) {
             return Ok(Next::Expired(id));
@@ -440,6 +461,7 @@ impl<'a> Delivery<'a> {
         db(tx.commit())?;
         Ok(Next::Send(Attempt {
             class,
+            notify,
             id,
             epoch: cp.epoch,
             rev: cp.rev,
@@ -467,7 +489,7 @@ impl<'a> Delivery<'a> {
         let allowed = audience(
             &Roster::verify(&state.group, &resolve)?,
             local,
-            self.kind(&body)?.0,
+            self.kind(&body)?.class,
         )?;
         if sha256(&[&id, &state.checkpoint.read_hash, &allowed]) != branch {
             return Err(Error::Verify);
@@ -654,7 +676,8 @@ impl<'a> Delivery<'a> {
 )]
 pub trait Transport {
     async fn record(&self, g: Id, epoch: u64, seq: u64, key: &Id) -> Result<Option<Vec<u8>>>;
-    async fn submit(&self, g: Id, a: &Attempt) -> Result<()>;
+    /// `false`: another entry has the place.
+    async fn submit(&self, g: Id, a: &Attempt) -> Result<bool>;
 }
 
 impl Delivery<'_> {
@@ -841,7 +864,7 @@ impl<N: crate::messenger::Net> crate::messenger::Messenger<N> {
     /// Sync first so an already accepted echo or a newer roster invalidates the tap.
     /// Returns the ID to resume on the host's upload worker, if any.
     pub async fn decide_private_send(
-        &self,
+        &mut self,
         group: Id,
         token: &str,
         send: bool,

@@ -6,8 +6,9 @@
 //! the list and sends the same thing again with the same key (`messenger::deliver`).
 //!
 //! A wake-up tells a phone whose app is put away to look (`session::pass`): it connects, takes in
-//! what waits, sends its delivered receipts and goes. Nothing wakes a device for a group's log:
-//! the apps register no wake-ups for private groups.
+//! what waits, reads its groups, sends its delivered receipts and goes. The service can't know
+//! who is in a private group, so a device leaves a sealed address with each. A change of members
+//! ends them all, with one last wake-up, and a phone leaves a new one when it has read the change.
 
 use std::collections::BTreeSet;
 
@@ -15,7 +16,9 @@ use songbird_proto::close::CloseCode;
 use songbird_proto::control::DeviceMismatch;
 use songbird_proto::frame::SendStatus;
 
-use crate::engine::settings::{KEYS_MS, KEYS_RETRY_MS, PASS_QUIET_MS, PUSH_MS, PUSH_WINDOW_MS};
+use crate::engine::settings::{
+    KEYS_MS, KEYS_RETRY_MS, PASS_BUDGET_MS, PASS_QUIET_MS, PUSH_KEPT_MS, PUSH_MS, PUSH_WINDOW_MS,
+};
 use crate::engine::{App, Ask, Body, Chat, Engine, Reply, Target, Task, device_id, device_of};
 use crate::event::Kind;
 use crate::groups::Op;
@@ -240,10 +243,15 @@ impl Engine {
 
     // ------------------------------------------------------------ wake-ups
 
-    /// The service queues a wake-up for a device it has no connection to.
-    pub(crate) fn wake(&mut self, d: usize, ring: bool, cause: u64) {
-        if !self.server.push_up || self.devices[d].app != App::Suspended {
-            return;
+    /// The push service sends a device a wake-up. `false`: not now but at the end of the window.
+    pub(crate) fn wake(&mut self, d: usize, ring: bool, cause: u64) -> bool {
+        // An app that runs shows its own notices, so a push changes nothing there. The model
+        // leaves those out.
+        let dev = &self.devices[d];
+        let closed = dev.app == App::Suspended || dev.pass;
+        let woken = self.world.devices[d].platform.is_woken_by_push();
+        if !(self.server.push_up && closed && woken) {
+            return true;
         }
         let last = self.server.woken.get(&d).copied();
         if !ring && last.is_some_and(|t| self.now.saturating_sub(t) < PUSH_WINDOW_MS) {
@@ -252,36 +260,53 @@ impl Engine {
             if self.server.late.insert(d) {
                 self.at(due, Task::LatePush { device: d });
             }
-            return;
+            return false;
         }
         let now = self.now;
         self.server.woken.insert(d, now);
         let id = self.serve(Kind::PushSent, d, &[cause], |_| {});
+        self.server.kept.insert(d, now);
         if self.devices[d].link.up {
-            self.after(
-                PUSH_MS,
-                Task::Push {
-                    device: d,
-                    cause: id,
-                },
-            );
+            self.hand_over(d, id);
+        }
+        true
+    }
+
+    /// What Apple or Google have for the phone reaches it: one push, however many there were.
+    pub(crate) fn hand_over(&mut self, d: usize, cause: u64) {
+        let kept = self.server.kept.remove(&d);
+        if kept.is_some_and(|at| self.now.saturating_sub(at) < PUSH_KEPT_MS) {
+            self.after(PUSH_MS, Task::Push { device: d, cause });
         }
     }
 
     pub(crate) fn on_late_push(&mut self, d: usize) {
         self.server.late.remove(&d);
-        if !self.server.boxes[d].entries.is_empty() && !self.server.sessions.contains_key(&d) {
+        let group = self.server.late_groups.remove(&d);
+        let waiting =
+            !self.server.boxes[d].entries.is_empty() && !self.server.sessions.contains_key(&d);
+        if group || waiting {
             self.wake(d, false, 0);
         }
     }
 
     /// The phone woke: one pass.
     pub(crate) fn on_push(&mut self, d: usize, cause: u64) {
+        if self.devices[d].pass {
+            if self.devices[d].live.is_some() && self.devices[d].connected {
+                // A call keeps the app running: it reads its groups itself (`Core::woken`).
+                self.sync_all(d, cause);
+            } else {
+                self.devices[d].woken_again = true;
+            }
+            return;
+        }
         if self.devices[d].app != App::Suspended || !self.devices[d].link.up {
             return;
         }
         self.devices[d].app = App::Running;
         self.devices[d].pass = true;
+        self.devices[d].woken_at = self.now;
         self.see_at(Kind::Woken, d, &[cause], |_| {});
         self.new_client(d, cause);
         self.pass_on(d);
@@ -302,14 +327,28 @@ impl Engine {
         if !dev.pass || self.now < dev.heard_at + PASS_QUIET_MS {
             return;
         }
-        let busy = !dev.connected || dev.receipts_waiting() || dev.request.is_some();
+        let busy = !dev.connected
+            || dev.receipts_waiting()
+            || dev.request.is_some()
+            || dev.sync.is_some()
+            || !dev.syncs.is_empty();
+        // It stays to leave its address, for as long as it is given.
+        let registers =
+            !dev.registers.is_empty() && self.now < dev.woken_at + PASS_BUDGET_MS - PASS_QUIET_MS;
+        let time_is_up = dev.leaves_by.is_some_and(|t| self.now >= t);
         // A phone that rings stays awake for it.
-        if (busy && self.now < dev.heard_at + 6 * PASS_QUIET_MS) || dev.live.is_some() {
+        if (!time_is_up && ((busy && self.now < dev.heard_at + 6 * PASS_QUIET_MS) || registers))
+            || dev.live.is_some()
+        {
             let life = dev.life;
             self.after(PASS_QUIET_MS / 2, Task::PassEnd { device: d, life });
             return;
         }
+        let again = self.devices[d].woken_again;
         self.devices[d].pass = false;
         self.put_away(d, 0);
+        if again {
+            self.on_push(d, 0);
+        }
     }
 }

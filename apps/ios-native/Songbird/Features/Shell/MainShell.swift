@@ -373,7 +373,9 @@ struct MainShell: View {
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
         switch route {
-        case .chat(let id): ChatDestination(chatId: id)
+        // One chat can take another's place in the path. Without its own identity it would keep
+        // the first one's state and never open: an empty screen under the new name.
+        case .chat(let id): ChatDestination(chatId: id).id(id)
         case .chatInfo(let id): ChatInfoScreen(chatId: id)
         case .person(let id): PersonScreen(account: id)
         case .archived: ChatListPage(scope: .archived)

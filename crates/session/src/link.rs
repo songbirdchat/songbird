@@ -707,7 +707,7 @@ impl Core {
                         let Some(current) = actor.upgrade() else {
                             return;
                         };
-                        crate::groups::catch_up(&current, g).await;
+                        crate::groups::catch_up(&current, g, &crate::groups::Limit::none()).await;
                     }
                 });
                 if alone && let Err(e) = s.records.rotate_key().await {

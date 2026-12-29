@@ -196,7 +196,10 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unc
         // The core already decided: an open, focused chat's notices never reach here.
         // UIKit's handler isn't marked Sendable, but it's made to be called on the main thread.
         nonisolated(unsafe) let done = completionHandler
-        DispatchQueue.main.async { done([.banner, .list, .sound]) }
+        // A push says nothing, and with the app in front it has nothing to add: a private
+        // group's comes although this phone is connected, and the app reads its groups itself.
+        let push = notification.request.trigger is UNPushNotificationTrigger
+        DispatchQueue.main.async { done(push ? [] : [.banner, .list, .sound]) }
     }
 
     func userNotificationCenter(

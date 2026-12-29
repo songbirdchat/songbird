@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import chat.songbird.app.core.AppModel
+import chat.songbird.app.core.DraftField
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.hex
@@ -162,6 +163,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     // The draft as it was left, the cursor at its start.
     val owner = AppModel.account?.id?.let { Id.of(it) }
     val field = remember(owner, Id.of(chatId)) { TextFieldState(chat?.draft ?: "", TextRange.Zero) }
+    val drafted = remember(field) { DraftField(field.text.toString()) }
     var attaching by remember(owner, Id.of(chatId)) { mutableStateOf(false) }
     /** Images pasted into the field, shown before they're sent. */
     var pasted by remember(owner, Id.of(chatId)) { mutableStateOf<List<chat.songbird.core.FileToSend>?>(null) }
@@ -327,11 +329,19 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     }
     LaunchedEffect(reply?.id?.hex()) { if (state.replyTo != null) runCatching { focus.requestFocus() } }
 
+    // A draft written while the field is on screen (asking to be added to a group again).
+    LaunchedEffect(field, chat?.draft) {
+        drafted.changed(field.text.toString())
+        drafted.arrives(chat?.draft ?: "")?.let { field.setTextAndPlaceCursorAtEnd(it) }
+    }
+
     // Typing (/43), the draft and the link preview, as the text changes.
     LaunchedEffect(field) {
         snapshotFlow { field.text.toString() }.drop(1).collect { new ->
             typing.revision++
-            if (!storyReply && (AppModel.settings?.typingIndicators ?: true)) {
+            drafted.changed(new)
+            // A draft put in the field is neither typing nor new words to save.
+            if (!storyReply && drafted.touched && (AppModel.settings?.typingIndicators ?: true)) {
                 if (new.isNotEmpty() && !typing.sent) {
                     typing.sent = true
                     launch { runCatching { AppModel.core?.typing(chatId, true) } }
@@ -344,7 +354,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             }
             // The draft, kept a moment after typing stops.
             typing.draft?.cancel()
-            if (!storyReply && state.editing == null) {
+            if (!storyReply && drafted.touched && state.editing == null) {
                 typing.draft = AppModel.scope.launch {
                     delay(1_500)
                     if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, new) }
@@ -369,8 +379,9 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             stopTyping()
             typing.draft?.cancel()
             if (recorder.recording) recorder.stop(send = false, quiet = true)
+            drafted.changed(field.text.toString())
             val draft = if (state.editing == null) field.text.toString() else ""
-            if (!storyReply) AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
+            if (!storyReply && drafted.touched) AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
         }
     }
 

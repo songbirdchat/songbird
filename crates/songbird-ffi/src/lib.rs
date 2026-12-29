@@ -97,6 +97,9 @@ pub struct CoreConfig {
     /// The content relay link previews are fetched through (`content.<domain>`); `None`:
     /// no previews are fetched.
     pub content_relay: Option<String>,
+    /// The push service's public key (32 bytes) on another server than Songbird's own, whose key
+    /// the core ships; `None` there: a closed app isn't notified of private groups.
+    pub push_key: Option<Vec<u8>>,
     /// Calls can be joined in this process (the app); `false` without a screen (the
     /// notification extension), where calls ring but aren't joined.
     pub media: bool,
@@ -104,6 +107,11 @@ pub struct CoreConfig {
     /// Only a core built with `dev-tls` takes one; [`SongbirdCore::dev_config`]
     /// gives it. `None` in every other build.
     pub dev_ca: Option<Vec<u8>>,
+}
+
+/// A push key as the core takes it; one of another length is none.
+pub(crate) fn push_key(key: Option<Vec<u8>>) -> Option<[u8; 32]> {
+    key?.try_into().ok()
 }
 
 /// Why the core couldn't start.
@@ -1135,6 +1143,7 @@ impl SongbirdCore {
             billing: e.billing,
             proxy: e.proxy,
             content_relay: e.content_relay,
+            push_key: e.push_key.map(|k| k.to_vec()),
             media,
             dev_ca: e.dev_ca,
         })
@@ -1184,6 +1193,7 @@ impl SongbirdCore {
                     billing: config.billing,
                     proxy: config.proxy,
                     content_relay: config.content_relay,
+                    push_key: push_key(config.push_key),
                     dev_ca: config.dev_ca,
                 },
                 media,
@@ -1528,6 +1538,12 @@ impl SongbirdCore {
         Ok(self.core()?.reconnect()?)
     }
 
+    /// A push came while the core runs: reads what waits, in chats and in private groups. A call
+    /// going on isn't disturbed.
+    pub fn woken(&self) -> Result<(), CoreFailure> {
+        Ok(self.core()?.woken()?)
+    }
+
     /// Closes the delivery connection until `reconnect` (the app was put away): the server
     /// then wakes this device with a push rather than writing to a frozen connection.
     pub fn go_offline(&self) -> Result<(), CoreFailure> {
@@ -1619,6 +1635,7 @@ mod tests {
             billing: "https://billing.songbird.chat".into(),
             proxy: None,
             content_relay: None,
+            push_key: None,
             media: false,
             dev_ca: None,
         }

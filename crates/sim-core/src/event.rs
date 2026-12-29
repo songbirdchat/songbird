@@ -98,6 +98,8 @@ kinds! {
     Approved = "approved" @ Endpoint,
     /// A device read a change of members and waits for the keys that go with it.
     AwaitsKeys = "awaits_keys" @ Endpoint,
+    /// A chat says that messages of its group are gone (`certain`) or may be (`possible`).
+    Missed = "missed" @ Endpoint,
     /// A change of members took its place in the log. Its author knows what it was.
     GroupChanged = "group_changed" @ Endpoint,
     /// A device learned the group changed.
@@ -142,6 +144,8 @@ kinds! {
     /// A device was removed from its account: it is signed out.
     SignedOut = "signed_out" @ Endpoint,
 
+    /// A device left a sealed address with a group: the log holds one more.
+    AddressKept = "address_kept" @ Service,
     /// A wake-up left for a device whose app is put away. It says nothing else.
     PushSent = "push_sent" @ Service,
     /// The app woke, took in what waited, and shows a notice.

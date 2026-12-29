@@ -119,6 +119,8 @@ pub struct Counts {
     /// Devices that can't follow a group because whoever changed its members went away before
     /// sending them the keys.
     pub waiting_for_admin: u64,
+    /// Chats that said that messages of their group are missing, or may be.
+    pub gaps_told: u64,
     /// Faults that fired.
     pub hook_hits: u64,
 }

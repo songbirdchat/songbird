@@ -69,6 +69,7 @@ export interface GroupView {
   member: boolean;
   read_up_to: number;
   behind: number;
+  missing?: "certain" | "possible";
 }
 export interface Tile {
   device: string;

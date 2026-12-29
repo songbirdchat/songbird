@@ -7,7 +7,9 @@ use super::{
     bootstrap::access,
     delivery::{Next, Transport},
     directory::Directory,
-    enroll, leaves,
+    enroll,
+    gap::{self, Empty, Gap},
+    leaves,
     transport::Log,
 };
 use crate::{
@@ -21,13 +23,17 @@ use songbird_proto::private_group::{
     ADD_RECORD, MAX_ENTRY, MEMBERS_RECORD, VERSION, rpc, statement,
 };
 
+mod again;
 mod maintenance;
 mod retirement;
+use again::again_name;
 type Id = [u8; 16];
 #[derive(Clone, Copy)]
 pub(crate) enum Change<'a> {
     Add(&'a [Id]),
     Remove(&'a [Id]),
+    /// Every device of the account but this one, to invite them again.
+    Again(Id),
     Retire(&'a [(Id, Id)]),
     Roles(&'a Roles),
     Link(Option<&'a Offer>),
@@ -99,6 +105,23 @@ pub(crate) fn receive_control(
     db(tx.commit())
 }
 
+impl<N: Net> Messenger<N> {
+    /// Changes of members whose keys came before this device read them: the group, and a name
+    /// for the change. The group's log has the change itself.
+    ///
+    /// # Errors
+    /// Storage.
+    pub fn private_keys_waiting(&self) -> Result<Vec<(Id, Vec<u8>)>> {
+        tables(&self.store)?;
+        let mut stmt = db(self
+            .store
+            .db_ref()
+            .prepare("SELECT DISTINCT g,echo FROM pg1_control"))?;
+        let rows = db(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
+        db(rows.collect())
+    }
+}
+
 fn clear(store: &Store, g: Id) -> Result<()> {
     db(store
         .db_ref()
@@ -113,13 +136,23 @@ fn clear(store: &Store, g: Id) -> Result<()> {
     Ok(())
 }
 fn departed(store: &Store, cp: &Checkpoint, author: Id) -> Result<()> {
-    let g = cp.group;
     let tx = db(store.db_ref().unchecked_transaction())?;
+    retire(store, &tx, cp, author)?;
+    db(tx.commit())
+}
+
+/// Drop the group's active state inside `tx`. Its chat stays.
+pub(super) fn retire(
+    store: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    cp: &Checkpoint,
+    author: Id,
+) -> Result<()> {
+    let g = cp.group;
     clear(store, g)?;
     db(tx.execute("DELETE FROM pg1_retired WHERE g=?1", [g]))?;
     db(tx.execute("DELETE FROM pg1_control WHERE g=?1", [g]))?;
-    db(tx.execute("UPDATE messages SET status=-1 WHERE chat=?1 AND author=?2 AND status=0 AND id IN (SELECT id FROM pg1_pending WHERE g=?1)", params![g,author]))?;
-    db(tx.execute("DELETE FROM pg1_pending WHERE g=?1", [g]))?;
+    gap::fail_waiting(tx, g, author)?;
     for k in [
         Checkpoint::store_key(g),
         enroll::name(g),
@@ -135,6 +168,9 @@ fn departed(store: &Store, cp: &Checkpoint, author: Id) -> Result<()> {
         format!("group_link_opts.{}", hex(&g)),
         format!("pg1-grant-{}", hex(&g)),
         format!("pg1-retire-{}", hex(&g)),
+        gap::name(g),
+        gap::seen_name(g),
+        again_name(g),
     ] {
         db(tx.execute("DELETE FROM meta WHERE key=?1", [format!("s.{k}")]))?;
     }
@@ -148,8 +184,7 @@ fn departed(store: &Store, cp: &Checkpoint, author: Id) -> Result<()> {
     for counter in [cp.epoch, cp.rev, cp.seq] {
         floor.extend(counter.checked_add(1).ok_or(Error::Verify)?.to_be_bytes());
     }
-    store.put_secret(&format!("pg1-left-{}", hex(&g)), &floor)?;
-    db(tx.commit())
+    store.put_secret(&format!("pg1-left-{}", hex(&g)), &floor)
 }
 
 impl<N: Net> Messenger<N> {
@@ -305,13 +340,33 @@ impl<N: Net> Messenger<N> {
         Ok(false)
     }
 
+    /// [`Self::sync_native`]. If the group turns out to be closed to this device, an invitation
+    /// back that came first, and was held until this was known, is taken up.
+    pub(super) async fn sync_and_return(&mut self, g: Id, flush: bool) -> Result<Next> {
+        let next = self.sync_native(g, flush).await?;
+        if (matches!(next, Next::Missed) || !self.has_private_group(g)?)
+            && super::deferred::waiting(&self.store, g, self.local.device)?
+        {
+            for group in self.retry_private_invitations()? {
+                self.private_event(crate::messenger::Received::GroupUpdated {
+                    group,
+                    title: String::new(),
+                });
+            }
+        }
+        Ok(next)
+    }
+
     pub(super) async fn sync_native(&self, g: Id, flush: bool) -> Result<Next> {
         tables(&self.store)?;
         self.resume_change(g, flush).await?;
         let delivery = super::delivery::Delivery::native(g, &self.store, self.local.account)?;
         let net = Log(&self.net);
-        let mut submitted = false;
+        let (mut submitted, mut refused) = (false, false);
         let mut dir = self.private_directory(g)?;
+        let mut reads_on = false;
+        // An invitation back that waits for this device to see that it was removed.
+        let mut look = super::deferred::waiting(&self.store, g, self.local.device)?;
         for _ in 0..64 {
             let state = Checkpoint::load(g, &self.store)?;
             let cp = &state.checkpoint;
@@ -325,6 +380,9 @@ impl<N: Net> Messenger<N> {
                 )
                 .await?
             {
+                if !std::mem::replace(&mut reads_on, true) {
+                    self.no_gap(g)?;
+                }
                 if record.starts_with(ADD_RECORD) || record.starts_with(MEMBERS_RECORD) {
                     if !self.apply_control(g, &state, &dir, &record)? {
                         return Ok(Next::WaitingForGrant);
@@ -344,9 +402,15 @@ impl<N: Net> Messenger<N> {
                     )?;
                     self.private_event(event);
                 }
-                submitted = false;
+                (submitted, refused) = (false, false);
                 continue;
             }
+            match self.empty_place(cp, &key, refused, look).await? {
+                Empty::UpToDate => {}
+                Empty::Written => continue,
+                Empty::Missed => return Ok(Next::Missed),
+            }
+            look = false;
             if submitted {
                 return Err(Error::Network);
             }
@@ -363,7 +427,7 @@ impl<N: Net> Messenger<N> {
                 dir.resolve(d, k)
             })? {
                 Next::Send(a) => {
-                    net.submit(g, &a).await?;
+                    refused = !net.submit(g, &a).await?;
                     submitted = true;
                 }
                 Next::Expired(id) => delivery.fail_head(id)?,
@@ -609,6 +673,26 @@ impl<N: Net> Messenger<N> {
         Ok(packages)
     }
 
+    /// The devices a change takes out.
+    fn leaving(
+        &self,
+        view: &Roster<'_>,
+        dir: &Directory,
+        change: Change<'_>,
+    ) -> Result<Vec<openmls::prelude::LeafNodeIndex>> {
+        match change {
+            Change::Retire(targets) => retirement::indices(view, targets),
+            Change::Remove(accounts) => removal_indices(view, dir, &self.local, accounts),
+            Change::Again(account) => Ok(view
+                .leaves
+                .iter()
+                .filter(|(_, (d, a))| *a.as_bytes() == account && *d != self.local.device)
+                .map(|(i, _)| *i)
+                .collect()),
+            _ => Err(Error::Verify),
+        }
+    }
+
     async fn trial(&mut self, g: Id, change: Change<'_>) -> Result<Trial> {
         let mut state = Checkpoint::load(g, &self.store)?;
         let mut dir = self.private_directory(g)?;
@@ -643,14 +727,8 @@ impl<N: Net> Messenger<N> {
             Change::Roles(roles) => {
                 roles_commit(&mut state, &dir, &self.local, &self.mls_signer, roles)?
             }
-            Change::Retire(_) | Change::Remove(_) => {
-                let removed = match change {
-                    Change::Retire(targets) => retirement::indices(&view, targets)?,
-                    Change::Remove(accounts) => {
-                        removal_indices(&view, &dir, &self.local, accounts)?
-                    }
-                    _ => return Err(Error::Verify),
-                };
+            Change::Retire(_) | Change::Remove(_) | Change::Again(_) => {
+                let removed = self.leaving(&view, &dir, change)?;
                 leaves::remove(
                     &mut state.group,
                     &state.provider,
@@ -716,7 +794,7 @@ impl<N: Net> Messenger<N> {
         // write. Rebuild on the verified cursor, never across a change
         // of authority. An ambiguous write stays in the recovery journal.
         for attempt in 0..3 {
-            if !matches!(self.sync_native(g, false).await?, Next::Idle)
+            if !matches!(self.sync_and_return(g, false).await?, Next::Idle)
                 || !self.has_private_group(g)?
             {
                 return Err(Error::Verify);
@@ -889,6 +967,35 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
+    /// Write a change of members at the next place, unless something is there, and answer
+    /// what is.
+    async fn write_change(
+        &self,
+        cp: &Checkpoint,
+        seq: u64,
+        key: &[u8; 16],
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        let g = cp.group;
+        let net = Log(&self.net);
+        if let Some(record) = net.record(g, cp.epoch, seq, key).await? {
+            return Ok(record);
+        }
+        let sent = net.offer(request).await;
+        if let Some(record) = net.record(g, cp.epoch, seq, key).await? {
+            return Ok(record);
+        }
+        let refused = !sent?;
+        if refused && self.empty_place(cp, key, true, false).await? == Empty::Missed {
+            // The change was made for a group that has moved on.
+            let tx = db(self.store.db_ref().unchecked_transaction())?;
+            clear(&self.store, g)?;
+            db(tx.commit())?;
+            return Err(Error::Verify);
+        }
+        Err(Error::Network)
+    }
+
     async fn resume_change(&self, g: Id, flush: bool) -> Result<()> {
         let conn = self.store.db_ref();
         let Some((request, echo, expires)) = db(conn
@@ -919,17 +1026,7 @@ impl<N: Net> Messenger<N> {
             let cp = &state.checkpoint;
             let key = access(&state.provider, &state.group)?;
             let seq = cp.seq.checked_add(1).ok_or(Error::Verify)?;
-            let slot = if let Some(record) = net.record(g, cp.epoch, seq, &key).await? {
-                record
-            } else {
-                let sent = net.write(request).await;
-                if let Some(record) = net.record(g, cp.epoch, seq, &key).await? {
-                    record
-                } else {
-                    sent?;
-                    return Err(Error::Network);
-                }
-            };
+            let slot = self.write_change(cp, seq, &key, request).await?;
             if sha256(&[&slot]) != echo {
                 let tx = db(conn.unchecked_transaction())?;
                 clear(&self.store, g)?;
@@ -997,7 +1094,13 @@ fn proposal_key(cp: &Checkpoint) -> [u8; 32] {
 }
 impl<N: Net> Messenger<N> {
     pub(crate) async fn private_depart(&mut self, g: Id) -> Result<()> {
-        if !matches!(self.sync_native(g, false).await?, Next::Idle)
+        if self.private_gap(g)? == Some(Gap::Certain) {
+            // Nobody can act on a request made with the group's old keys. Close the chat here:
+            // the others drop a device they haven't heard from for 60 days.
+            let state = Checkpoint::load(g, &self.store)?;
+            return departed(&self.store, &state.checkpoint, self.local.account);
+        }
+        if !matches!(self.sync_and_return(g, false).await?, Next::Idle)
             || self.private_work()?.iter().any(|(id, _)| *id == g)
         {
             return Err(Error::Verify);
@@ -1084,9 +1187,14 @@ impl<N: Net> Messenger<N> {
     /// Only an administrator can publish the corresponding fresh permissions.
     pub async fn refresh_private_group(&mut self, g: Id) -> Result<bool> {
         let before = Checkpoint::load(g, &self.store)?.checkpoint;
-        let outcome = self.sync_native(g, false).await?;
+        let gap = self.private_gap(g)?;
+        let outcome = self.sync_and_return(g, false).await?;
         if !self.has_private_group(g)? {
             return Ok(true);
+        }
+        if matches!(outcome, Next::Missed) {
+            // Joined again just now, or found out just now.
+            return Ok(self.private_gap(g)? != gap);
         }
         let state = Checkpoint::load(g, &self.store)?;
         let cp = &state.checkpoint;
@@ -1102,6 +1210,9 @@ impl<N: Net> Messenger<N> {
                 self.private_depart(g).await?;
             }
             return Ok(changed);
+        }
+        if self.finish_again(g).await? {
+            return Ok(true);
         }
         let key = proposal_key(cp);
         let Some((device,account,wire))=db(self.store.db_ref().query_row(

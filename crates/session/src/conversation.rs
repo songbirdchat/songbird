@@ -14,6 +14,7 @@ use prost::Message as _;
 use songbird_app_core::messenger::{
     album_in, attachment_label, attachments_of, location_of, poll_in, view_once_in,
 };
+use songbird_app_core::mls::private::gap::Gap;
 use songbird_app_core::store::{MessageRow, Status};
 use songbird_content::schema::{self, Content, DataMessage, content::Body, data_message};
 
@@ -31,7 +32,18 @@ pub(crate) fn ensure_not_left(m: &Messenger, chat: [u8; 16]) -> Result<(), CoreE
             "you’re no longer a member of this group",
         ));
     }
+    if missed(m, chat)? {
+        return Err(CoreError::Invalid(
+            "messages are missing here, so someone needs to add you to this group again",
+        ));
+    }
     Ok(())
+}
+
+/// Messages of this group were deleted before this device read them, and it can't follow the
+/// group until it is invited again.
+pub(crate) fn missed(m: &Messenger, chat: [u8; 16]) -> songbird_app_core::Result<bool> {
+    Ok(m.private_gap(chat)? == Some(Gap::Certain))
 }
 
 /// An answer to an event.
@@ -1045,7 +1057,7 @@ impl Core {
             let views = std::sync::Arc::clone(&self.shared().views);
             self.shared().handle.spawn(async move {
                 if let Some(actor) = actor.upgrade()
-                    && crate::groups::catch_up(&actor, chat).await
+                    && crate::groups::catch_up(&actor, chat, &crate::groups::Limit::none()).await
                 {
                     views.touch();
                 }

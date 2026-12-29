@@ -356,7 +356,7 @@ impl Worker {
                 Err(_) => Outcome::Retry(None),
             },
             // Not this service's stream.
-            Work::Push { .. } | Work::Ring { .. } => Outcome::Dead,
+            Work::Push { .. } | Work::Ring { .. } | Work::Wake { .. } => Outcome::Dead,
         }
     }
 

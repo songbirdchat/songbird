@@ -15,7 +15,7 @@ use futures_util::StreamExt as _;
 use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
     Account, CallMedia, CallState, ChatItem, Config, Core, CoreEvent, Endpoint, HistoryState,
-    Lifecycle, Link, MessageBody, MessageItem, Received,
+    Lifecycle, Link, MessageBody, MessageItem, Pass, PassError, Received,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -27,7 +27,8 @@ pub struct Phone {
     pub name: &'static str,
     pub core: Core,
     pub events: broadcast::Receiver<CoreEvent>,
-    _dir: PathBuf,
+    dir: PathBuf,
+    key: [u8; 32],
 }
 
 /// The sample rate the test media sends and reads.
@@ -60,6 +61,49 @@ pub async fn group_contacts(a: &mut Phone, b: &mut Phone, c: &mut Phone) {
     exchange(c, b).await;
 }
 
+/// A phone whose app is closed, with its data.
+pub struct Closed {
+    name: &'static str,
+    dir: PathBuf,
+    key: [u8; 32],
+}
+
+impl Closed {
+    /// The app is opened again.
+    pub async fn open(self, endpoint: &Endpoint) -> Phone {
+        let phone = Phone::start_keyed(self.name, self.dir, endpoint, self.key).await;
+        phone.core.set_app_focused(true);
+        phone
+    }
+
+    /// A push came: what iOS's notification extension does with it, on the same data.
+    pub async fn pass(&self, endpoint: &Endpoint) -> Result<Pass, PassError> {
+        let core = Arc::new(
+            Core::start(
+                Arc::new(Keychain(self.key)),
+                Config {
+                    data_dir: self.dir.clone(),
+                    endpoint: endpoint.clone(),
+                    media: None,
+                    headless: true,
+                },
+            )
+            .unwrap(),
+        );
+        let (_cut, never) = tokio::sync::watch::channel(false);
+        let worker = Arc::clone(&core);
+        let pass = core
+            .handle()
+            .spawn(async move { worker.pass(Duration::from_secs(20), never).await })
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || core.stop())
+            .await
+            .unwrap();
+        pass
+    }
+}
+
 impl Phone {
     /// Wait until the initial archive can no longer race live message delivery.
     pub async fn wait_for_history(&self) {
@@ -79,6 +123,22 @@ impl Phone {
         tokio::task::spawn_blocking(move || core.stop())
             .await
             .unwrap();
+    }
+
+    /// The app is closed and opened again: the same data, a new process.
+    pub async fn restart(self, endpoint: &Endpoint) -> Self {
+        self.close().await.open(endpoint).await
+    }
+
+    /// The app is closed: nothing of it runs until [`Closed::open`].
+    pub async fn close(self) -> Closed {
+        let closed = Closed {
+            name: self.name,
+            dir: self.dir.clone(),
+            key: self.key,
+        };
+        self.stop().await;
+        closed
     }
 
     pub async fn start(name: &'static str, dir: PathBuf, endpoint: &Endpoint) -> Self {
@@ -148,7 +208,8 @@ impl Phone {
             name,
             core,
             events,
-            _dir: dir,
+            dir,
+            key,
         }
     }
 

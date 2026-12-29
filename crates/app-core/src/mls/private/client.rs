@@ -211,7 +211,7 @@ impl<N: Net> Messenger<N> {
             let result = if creating {
                 self.resume_private_group(g).await
             } else {
-                self.sync_native(g, true).await.map(|_| ())
+                self.sync_and_return(g, true).await.map(|_| ())
             };
             if let Err(e) = result {
                 failure = Some(e);
@@ -388,6 +388,22 @@ pub(super) fn content_class(content: &Content) -> super::Class {
         super::Class::Edit
     } else {
         super::Class::Post
+    }
+}
+
+/// Whether `content` is worth waking phones that are away: a message, or a call that starts.
+/// Everything else (receipts, reactions, votes, edits, deletions, pins, group info) waits for
+/// the next wake-up or the app's next look, so that a phone isn't woken to show nothing.
+pub(super) fn worth_a_notice(content: &Content) -> bool {
+    match &content.body {
+        Some(Body::Data(data)) => {
+            matches!(&data.kind, Some(Kind::Message(m)) if m.story_id.is_empty())
+        }
+        Some(Body::Call(call)) => matches!(
+            call.kind,
+            Some(songbird_content::schema::call_message::Kind::Offer(_))
+        ),
+        _ => false,
     }
 }
 
@@ -638,8 +654,8 @@ impl<N: Net> Messenger<N> {
             |r| r.get(0),
         ))
     }
-    pub async fn sync_private_group(&self, g: Id) -> Result<Next> {
-        self.sync_native(g, false).await
+    pub async fn sync_private_group(&mut self, g: Id) -> Result<Next> {
+        self.sync_and_return(g, false).await
     }
     pub(crate) async fn send_private_post(
         &mut self,

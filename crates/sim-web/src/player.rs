@@ -88,7 +88,7 @@ impl Player {
         const LONG: u64 = 2_500;
         const BEFORE: u64 = 900;
         let at = self.script.front()?.at_ms;
-        (self.engine().quiet() && at > self.engine().now() + LONG).then(|| at - BEFORE)
+        (self.engine().uneventful() && at > self.engine().now() + LONG).then(|| at - BEFORE)
     }
 
     /// Drops the script.
@@ -318,6 +318,26 @@ mod tests {
         assert!(lia.connected && lia.messages.len() == 1 && lia.waiting_total == 0);
         let last = p.replay().actions.last().unwrap().command.clone();
         assert_eq!(last, Command::Heal {});
+    }
+
+    /// A month in which nothing happens is passed over, not played.
+    #[test]
+    fn a_month_away_is_passed_over() {
+        for s in [
+            include_str!("../../../tests/simulation/scenarios/left-too-long.json"),
+            include_str!("../../../tests/simulation/scenarios/a-month-away.json"),
+            include_str!("../../../tests/simulation/scenarios/back-after-a-month.json"),
+        ] {
+            let mut p = Player::open(&Scenario::parse(s).unwrap()).unwrap();
+            let mut played = 0;
+            while p.scripted() > 0 {
+                let now = p.engine().now();
+                let to = p.lull().unwrap_or(now + 100);
+                p.advance(to, 1_000_000);
+                played += 1;
+                assert!(played < 1_200, "two minutes, and still at {now} ms");
+            }
+        }
     }
 
     #[test]

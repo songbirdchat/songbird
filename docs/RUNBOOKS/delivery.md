@@ -258,6 +258,10 @@ up to four idle sealed connections per HTTP client.
    and fingerprint independently against deployment records before release.
    Leave `SONGBIRD_KT_LOG_KEY` and `SONGBIRD_KT_VRF_KEY` unset. If provided,
    both must match. Never put private key material in build settings.
+   `config/testflight/push-public.hex` is the push service's public key: the
+   deployment's `push_public_key`, copied over a trusted channel. A release build
+   stops without it, because a closed app would then stay silent about private
+   groups. After a new push key, publish an app with it before the old one goes.
 2. Before distributing, confirm the API supports the limited unsigned reads in
    §4.9. Run `python3 scripts/check-testflight-kt.py --live` to compare its public
    responses for both the transparency pair and the current token key. An

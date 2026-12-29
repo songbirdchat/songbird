@@ -1,0 +1,64 @@
+# A phone dies in the middle of changing a group's members
+
+Status: **waiting for a choice**. Nothing below is built.
+
+## Why the group stops
+
+A member change happens in two steps: the change wins its place in the group's log, then the phone
+that made it sends every other device a sealed packet over the one-to-one sessions.
+
+- When someone is **removed** or a role changes, new posting, editing, adding, member and admin keys
+  are made on that phone. Until the packets go out, nobody else has them. The server already accepts
+  only the new keys, so not even another admin can post, repair or undo.
+- When someone is **added**, the keys stay the same. The packet carries the signed list of devices.
+  Other members wait for it, and the new person has no invitation.
+
+`VOID` and `REPAIR` do not help with a removal: both need the current admin key.
+
+## Design 1: hand out first, then change (recommended)
+
+The phone prepares the change, sends every packet, and submits the change only once the servers hold
+all of them. A packet already names the hash of the change it belongs to, so a receiver keeps it until
+that change appears in the log, and drops it if another change wins.
+
+- **Who finishes or undoes:** nobody needs to. If the phone dies before the last step, nothing changed.
+  If it dies after, everyone already has their keys.
+- **Security:** no new power for anyone, and no old key stays valid. New keys exist on members' phones
+  a moment before they count, and are worthless if the change loses. A removed person gets no packet.
+- **Server:** no wire change. It sees sealed messages just before a change instead of just after.
+- **Costs:** a change takes one more round trip. When two admins change the group at once, the loser's
+  packets were sent for nothing. An invited person's app must check the log before it shows the group.
+- **Left open:** a device whose mailbox refuses the packet blocks the change, or is left out and asks
+  an admin later.
+
+## Design 2: the keys travel inside the change
+
+The log entry itself carries the device list and the new keys, encrypted: the posting key for all who
+are still members, the higher keys for each admin's device.
+
+- **Who finishes or undoes:** every member finishes for themselves by reading the entry.
+- **Security:** the change and its keys cannot come apart. The higher keys then rest on each admin
+  device's group key and stay in the log for 30 days, instead of using a one-time session key. Someone
+  who takes an admin's phone within that time can open them; that phone holds the current keys anyway.
+- **Server:** entries grow with the number of admins, so their size hints at it. Needs padding.
+- **Costs:** a new entry format and new cryptographic code that needs a review. An added person still
+  needs an invitation by mailbox.
+
+## Design 3: another admin may finish or undo after a wait
+
+The server keeps the previous admin key for a while. If no sign of the hand-out follows, for example
+within 10 minutes, a change signed with the previous key is accepted.
+
+- **Who finishes or undoes:** any admin from before the change.
+- **Security:** the weakest. The admin key is shared, so the server cannot tell who signs. An admin who
+  was just removed still has the previous key and could undo their own removal. A rule against this
+  would need a signature per admin, which tells the server who the admins are.
+- **Server:** stores old keys and learns whether each hand-out finished.
+- **Costs:** the group still stands still during the wait, and a phone that comes back late must accept
+  that its change is gone.
+
+## Recommendation
+
+**Design 1.** It removes the bad state instead of repairing it, gives nobody new power, tells the server
+nothing new and reuses the packets and checks that exist. Design 2 is worth it only if groups become so
+large that sending the packets first is too slow. Design 3 should not be built.

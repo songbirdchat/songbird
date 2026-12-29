@@ -92,9 +92,17 @@ service sees has changed, so the threat model and the field inventory are as the
 
 The simulator shows these and the website says so. They are decisions for the maintainers.
 
-- An app that is closed gets no notification for a private group's message.
-- A device away for more than 30 days misses deleted group entries and isn't told.
+- ~~An app that is closed gets no notification for a private group's message.~~ Built on 2026-12-29
+  ([how](../proposals/private-group-notifications.md)). Not yet seen on a real phone.
+- ~~A device away for more than 30 days misses deleted group entries and isn't told.~~ Fixed on
+  2026-12-27: the chat says so and offers the way back.
 - A group waits for the phone that changed its members if that phone dies before it hands out keys.
+
+Checked again on 2026-12-29 with the fixes: 34 of 34 scenarios, the same bytes natively and as
+WebAssembly, 9 of 9 planted mistakes caught, and 400,000 random runs without a failure. The rule for
+closed phones was put to the test 17,989 times in them. The published run on the site is still the one
+of 2026-12-26. Design choices for the third point are in
+[a proposal](../proposals/unfinished-member-change.md) that waits for a decision.
 
 ## Gates
 
@@ -119,10 +127,33 @@ The simulator shows these and the website says so. They are decisions for the ma
 
 ## Seen in the 30-minute run
 
-The delivery service grew from 52 to 464 MiB, evenly, by about 800 bytes a message. It keeps what it
-needs to recognise a repeated send in memory for six hours, so this should level off after that; 30
-minutes can't show it. At 300 messages a second it would be some 5 GB. This work didn't change that
-part. It is worth a look before the 24-hour soak.
+The delivery service grew from 52 to 464 MiB, evenly, by about 800 bytes a message. This report first
+blamed the memory of repeated sends. A profile on 2026-12-28 named two holders, and the first is the
+larger:
+
+- **Copies of delivered messages.** The cache that serves readers kept each sealed record, about 640
+  bytes, after it was delivered, up to 64 MiB a partition.
+- **The memory of repeated sends**: about 90 bytes a message, for six hours.
+
+Both are fixed. A delivered record leaves the cache. A send is kept whole for five minutes and then
+as a 12-byte entry that points into Iggy, where the full key is compared, so a repeat is recognised
+for the same six hours as before, also after a restart ([PROTOCOL](../PROTOCOL.md) §3.2).
+
+The same load before and after, 400 devices and 256-byte messages, with none lost, doubled or out of
+order in any run:
+
+| Run | Before | After |
+| --- | --- | --- |
+| 30 minutes at 300 messages a second | 216 MiB | 99 MiB |
+| 22 minutes with every time window divided by 20 and a target of 6,000 a second; past the 18 minutes where it should level off | 929 MiB, highest about 957 | 200 MiB |
+| Messages sent in the second run | 6,026,360 | 6,802,708 |
+
+In the second run the memory after the fix was 186 to 200 MiB from minute 14 to the end. Machine: Apple
+M5 Pro, 18 cores, 48 GB; Iggy in a Podman machine with 8 processors and 20 GiB; delivery built for
+release with 6 workers, 4 storage threads, 8 partitions and TLS; the load generator on the same
+machine, with builds running beside it some of the time. It isn't the machine of the first
+measurement, so 464 MiB compares with neither column. Six hours at full length haven't been run: that
+is for the 24-hour soak.
 
 ## Privacy
 

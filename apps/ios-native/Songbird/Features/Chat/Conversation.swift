@@ -554,6 +554,8 @@ struct ConversationScreen: View {
             }
             .background(.bar)
             .accessibilityLabel("You blocked this contact. Tap to unblock.")
+        } else if let chat, chat.missed {
+            MissedBar(chat: chat)
         } else if let chat, chat.leftGroup {
             Text(chat.kind == .channel ? "You’re no longer a member of this channel." : "You’re no longer a member of this group.")
                 .sbFont(.small).foregroundStyle(sb.mutedFg)
@@ -1316,6 +1318,48 @@ struct EncryptionNote: View {
     }
 }
 
+/// Messages of this group are gone, and new ones can't be read: the way back in.
+private struct MissedBar: View {
+    let chat: ChatEntry
+    @State private var asking = false
+    /// Why nobody can be asked.
+    @State private var alone: String?
+    @Environment(\.sb) private var sb
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("Messages are missing here. You can’t read or send new ones until someone adds you to this group again.")
+                .sbFont(.small).foregroundStyle(sb.mutedFg)
+                .multilineTextAlignment(.center)
+            Button("Ask to be added again", action: ask)
+                .buttonStyle(.borderedProminent)
+                .disabled(asking)
+        }
+        .frame(maxWidth: .infinity).padding(16)
+        .background(.bar)
+        .alert("Nobody to ask", isPresented: Binding(get: { alone != nil }, set: { if !$0 { alone = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(alone ?? "")
+        }
+    }
+
+    private func ask() {
+        asking = true
+        Task {
+            defer { asking = false }
+            let group = chat.id
+            let way = await AppModel.shared.ask { try await $0.askToReturn(group: group) }
+            switch way {
+            case .ask(let account, _): Nav.shared.open(chat: account)
+            case .otherDevice: alone = "Open this group on your other device, tap your own name in the member list and choose “Add again”."
+            case .newGroup: alone = "Nobody else can add you again. Start a new group to keep talking."
+            case nil: break
+            }
+        }
+    }
+}
+
 /// A line the core keeps in the conversation: a new device or a key-log mismatch,
 /// tapping through to the chat's info, or a nudge, as quiet as the other notices.
 struct SecurityNotice: View {
@@ -1355,6 +1399,19 @@ struct SecurityNotice: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens Privacy")
+        } else if case .missed(let certain) = line.kind {
+            HStack(spacing: 6) {
+                Glyph(.alert, size: 13)
+                Text(certain
+                    ? "Messages are missing here. Songbird keeps group messages for 30 days, and these were deleted before this iPhone could get them."
+                    : "Messages may be missing here. This iPhone was away for more than 30 days, and Songbird keeps group messages for 30 days.")
+            }
+            .sbFont(.caption)
+            .foregroundStyle(certain ? sb.warning : sb.mutedFg)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
         } else if line.kind == .nudgeSent || line.kind == .nudgeReceived {
             HStack(spacing: 6) {
                 Glyph(.zap, size: 13)
@@ -1392,7 +1449,7 @@ struct SecurityNotice: View {
         switch line.kind {
         case .newDevices(let count): count == 1 ? "\(AppModel.shared.name(of: chat)) added a device. Tap to check." : "\(AppModel.shared.name(of: chat)) added \(count) devices. Tap to check."
         case .keyLogMismatch: "Songbird couldn't confirm this person's keys. Tap to learn more."
-        case .nudgeSent, .nudgeReceived, .timerChanged, .sceneChanged, .sealedRefused: ""
+        case .nudgeSent, .nudgeReceived, .timerChanged, .sceneChanged, .sealedRefused, .missed: ""
         }
     }
 
@@ -1690,7 +1747,7 @@ struct TypingBubble: View {
                 Text(model.name(of: one))
                     .foregroundStyle(Legible.sender(hue: sb.avatar(one), quiet: sb.mutedFg, canvas: ink.canvas, scheme: scheme))
             } else {
-                Text(typists.prefix(3).map { model.first(model.name(of: $0)) }.joined(separator: ", ")
+                Text(typists.prefix(3).map { Names.first(model.name(of: $0)) }.joined(separator: ", ")
                      + (typists.count > 3 ? " +\(typists.count - 3)" : ""))
                     .foregroundStyle(sb.mutedFg)
             }

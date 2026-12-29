@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use bytes::Bytes;
 use songbird_types::DeviceId;
 
 use super::keys::KeyRing;
 use super::record::NEVER;
+use super::retries::{Idem, Retries, Tag};
 
 /// A pending (un-acknowledged) entry: where its sealed slot is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,12 +36,15 @@ pub(crate) struct DeviceState {
 }
 
 /// A record that still holds pending entries.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct RecInfo {
     window: u64,
     live: u32,
     /// Leaf of a shared body, punctured with the record's last entry.
     body_leaf: Option<u32>,
+    /// Its sealed bytes, while there is room ([`State::keep`]): they go with the record, so
+    /// nothing delivered stays in memory.
+    bytes: Option<Bytes>,
 }
 
 /// What a record says, in the form the state needs (built by the writer from what it appended,
@@ -77,10 +82,16 @@ pub(crate) struct State {
     pub(crate) devices: HashMap<DeviceId, DeviceState>,
     /// MLS group -> current epoch.
     pub(crate) epochs: HashMap<[u8; 16], u64>,
-    /// Idempotency tag -> what a retry needs (kept for the idempotency window).
-    pub(crate) idem: HashMap<[u8; 32], Idem>,
+    /// The sends of the idempotency window, to recognise a retry.
+    pub(crate) retries: Retries,
+    /// Sends not yet handed to the idempotency topic, from new records and from replayed ones the
+    /// topic did not hold (a crash came first).
+    pub(crate) unsaved: Vec<(Tag, Idem)>,
     /// Offset -> records still holding pending entries.
     records: BTreeMap<u64, RecInfo>,
+    /// Sealed bytes kept in `records`, and the first offset that may still have some.
+    kept_bytes: usize,
+    kept_from: u64,
     /// Window -> last offset sealed with it.
     windows: BTreeMap<u64, u64>,
     /// (first offset, `at_ms`) of each appended batch, ascending; maps a time to an offset.
@@ -93,17 +104,6 @@ pub(crate) struct State {
     pub(crate) ring: KeyRing,
 }
 
-/// A send's idempotency record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Idem {
-    /// Keyed fingerprint of the send's whole recipient set.
-    pub(crate) fp: [u8; 16],
-    /// When the send was accepted (ms).
-    pub(crate) at_ms: u64,
-    /// Offset of this partition's store record of the send.
-    pub(crate) offset: u64,
-}
-
 impl State {
     /// A state over a loaded key ring.
     pub(crate) fn with_ring(ring: KeyRing) -> Self {
@@ -111,16 +111,6 @@ impl State {
             ring,
             ..Self::default()
         }
-    }
-
-    /// Records a send's idempotency entry (the first one wins).
-    pub(crate) fn add_idem(&mut self, tag: [u8; 32], idem: Idem) {
-        self.idem.entry(tag).or_insert(idem);
-    }
-
-    /// Drops idempotency entries accepted before `cutoff_ms`.
-    pub(crate) fn prune_idem(&mut self, cutoff_ms: u64) {
-        self.idem.retain(|_, i| i.at_ms >= cutoff_ms);
     }
 
     fn puncture(&mut self, window: u64, leaf: u32) {
@@ -136,20 +126,59 @@ impl State {
                 window,
                 live: 0,
                 body_leaf: None,
+                bytes: None,
             })
             .live += 1;
     }
 
-    fn record_remove(&mut self, offset: u64) {
-        let gone = match self.records.get_mut(&offset) {
-            Some(r) => {
-                r.live = r.live.saturating_sub(1);
-                (r.live == 0).then_some(*r)
-            }
-            None => None,
+    /// Keeps the sealed bytes of the record at `offset` for reads, unless nobody waits for it.
+    /// Past `budget` the oldest go first (they are read from the log then).
+    pub(crate) fn keep(&mut self, offset: u64, bytes: Bytes, budget: usize) {
+        let Some(r) = self.records.get_mut(&offset) else {
+            return;
         };
-        if let Some(r) = gone {
-            self.records.remove(&offset);
+        self.kept_bytes += bytes.len();
+        if let Some(old) = r.bytes.replace(bytes) {
+            self.kept_bytes -= old.len();
+        }
+        self.kept_from = self.kept_from.min(offset);
+        if self.kept_bytes <= budget {
+            return;
+        }
+        for (o, r) in self.records.range_mut(self.kept_from..) {
+            if self.kept_bytes <= budget {
+                break;
+            }
+            self.kept_bytes -= r.bytes.take().map_or(0, |b| b.len());
+            self.kept_from = o + 1;
+        }
+    }
+
+    /// The sealed bytes of the record at `offset`, if kept.
+    pub(crate) fn kept(&self, offset: u64) -> Option<Bytes> {
+        self.records.get(&offset)?.bytes.clone()
+    }
+
+    /// Sealed bytes kept.
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.kept_bytes
+    }
+
+    /// Whether the record at `offset` still holds an entry somebody waits for.
+    pub(crate) fn is_live(&self, offset: u64) -> bool {
+        self.records.contains_key(&offset)
+    }
+
+    fn record_remove(&mut self, offset: u64) {
+        let Some(r) = self.records.get_mut(&offset) else {
+            return;
+        };
+        r.live = r.live.saturating_sub(1);
+        if r.live > 0 {
+            return;
+        }
+        if let Some(r) = self.records.remove(&offset) {
+            self.kept_bytes -= r.bytes.map_or(0, |b| b.len());
             if let Some(b) = r.body_leaf {
                 self.puncture(r.window, b);
             }
@@ -337,14 +366,14 @@ impl State {
                 self.note_batch(offset, *at_ms);
                 if let (Some((t, fp)), true) = (tag, at_ms.saturating_add(tag_window_ms) >= now_ms)
                 {
-                    self.add_idem(
-                        *t,
-                        Idem {
-                            fp: *fp,
-                            at_ms: *at_ms,
-                            offset,
-                        },
-                    );
+                    let idem = Idem {
+                        fp: *fp,
+                        at_ms: *at_ms,
+                        offset,
+                    };
+                    if self.retries.add(*t, idem, None) {
+                        self.unsaved.push((*t, idem));
+                    }
                 }
                 if let Some((g, e)) = mls {
                     let cur = self.epochs.entry(*g).or_default();
@@ -419,6 +448,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use super::super::retries::Seen;
     use super::*;
 
     fn d(b: u8) -> DeviceId {
@@ -460,7 +490,7 @@ mod tests {
         assert_eq!(st.next_offset, 4);
         let one = &st.devices[&d(1)];
         assert_eq!((one.last, one.acked, one.pending.len()), (2, 1, 1));
-        assert_eq!(st.idem[&[7; 32]].offset, 1);
+        assert!(matches!(st.retries.seen(&[7; 32], 0), Seen::Yes(i) if i.offset == 1));
         assert!(
             st.ring.leaf(w, 0).unwrap().is_none(),
             "acknowledged: punctured"
@@ -629,18 +659,43 @@ mod tests {
     }
 
     #[test]
-    fn idempotency_entries_prune_by_age() {
-        let (mut st, _) = state();
-        let e = |at| Idem {
-            fp: [1; 16],
-            at_ms: at,
-            offset: 0,
+    fn a_replayed_send_the_topic_lacks_is_saved_again() {
+        let (mut st, w) = state();
+        let idem = |offset| Idem {
+            fp: [0; 16],
+            at_ms: 5,
+            offset,
         };
-        st.add_idem([1; 32], e(10));
-        st.add_idem([2; 32], e(20));
-        st.add_idem([1; 32], e(99));
-        assert_eq!(st.idem[&[1; 32]].at_ms, 10, "the first one wins");
-        st.prune_idem(15);
-        assert_eq!(st.idem.len(), 1);
+        // The topic held the first; the second reached only the log before the crash.
+        st.retries.add([1; 32], idem(1), Some(0));
+        st.apply(1, w, &store(&[(1, 1, 0)], 5, Some([1; 32])), 1000, 10);
+        st.apply(2, w, &store(&[(1, 2, 1)], 5, Some([2; 32])), 1000, 10);
+        assert_eq!(st.unsaved, vec![([2; 32], idem(2))]);
+    }
+
+    #[test]
+    fn records_are_kept_only_while_somebody_waits_and_within_the_budget() {
+        let (mut st, w) = state();
+        let bytes = || Bytes::from(vec![0; 10]);
+        for i in 1..=4u32 {
+            let seq = u64::from(i);
+            st.apply(seq, w, &store(&[(1, seq, i)], 5, None), 1000, 10);
+            st.keep(seq, bytes(), 30);
+        }
+        assert_eq!(st.kept_bytes(), 30);
+        assert!(st.kept(1).is_none(), "the oldest made room");
+        assert!(st.kept(2).is_some() && st.is_live(1));
+        // An acknowledgement record holds nothing anybody waits for.
+        st.keep(9, bytes(), 30);
+        assert!(st.kept(9).is_none());
+        st.ack(&d(1), 3);
+        assert_eq!(st.kept_bytes(), 10);
+        assert!(!st.is_live(3));
+        st.ack(&d(1), 4);
+        assert_eq!(st.kept_bytes(), 0);
+        // Room again after everything went.
+        st.apply(10, w, &store(&[(1, 5, 5)], 5, None), 1000, 10);
+        st.keep(10, bytes(), 30);
+        assert!(st.kept(10).is_some());
     }
 }

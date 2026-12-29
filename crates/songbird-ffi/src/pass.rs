@@ -108,6 +108,7 @@ impl NotificationPass {
                     billing: config.billing,
                     proxy: config.proxy,
                     content_relay: config.content_relay,
+                    push_key: crate::push_key(config.push_key),
                     dev_ca: config.dev_ca,
                 },
                 media: None,

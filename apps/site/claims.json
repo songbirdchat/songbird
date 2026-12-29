@@ -199,11 +199,11 @@
   },
   {
    "id": "group-wake",
-   "says": "For group messages this isn’t built yet: you see them when you open the app.",
+   "says": "For a group, your phone leaves a sealed address without saying whose it is.",
    "source": [
     {
-     "file": "docs/simulation/README.md",
-     "has": "No wake-ups for group messages"
+     "file": "docs/PROTOCOL.md",
+     "has": "on the anonymous connection of §6, for one group at one revision"
     }
    ]
   },
@@ -223,11 +223,11 @@
   },
   {
    "id": "month-away",
-   "says": "In a group it then needs a new invitation, and the app doesn’t say so yet.",
+   "says": "In a group the chat then says that messages are missing, and someone has to add the device again.",
    "source": [
     {
      "file": "docs/simulation/README.md",
-     "has": "away for more than 30 days"
+     "has": "the chat says that messages are missing"
     }
    ]
   },
@@ -602,12 +602,12 @@
    ]
   },
   {
-   "id": "no-group-push",
-   "says": "For private groups this isn’t built yet: you see those messages when you open the app.",
+   "id": "group-push",
+   "says": "A muted or archived group doesn’t wake your phone, not even for a call.",
    "source": [
     {
-     "file": "docs/simulation/README.md",
-     "has": "No wake-ups for group messages"
+     "file": "docs/PROTOCOL.md",
+     "has": "A muted, archived or left group registers\n  nothing"
     }
    ]
   },

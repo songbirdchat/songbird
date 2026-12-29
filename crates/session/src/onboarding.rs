@@ -259,9 +259,10 @@ impl Core {
                     .into(),
                 )
             })?;
-        let net = s.net.clone();
-        let actor = s.actor.clone();
-        self.spawn(async move { profile::refresh(&actor, &net, account).await });
+        let shared = self.shared_arc();
+        let asker = crate::lookup::Asker::new(&s.actor, &s.net, &shared.views, &shared.events);
+        // Off the caller's thread: the app's own runtime isn't this one.
+        self.spawn(async move { crate::lookup::ask(&asker, account, crate::lookup::Why::News) });
         Ok(Found::Account { account, username })
     }
 

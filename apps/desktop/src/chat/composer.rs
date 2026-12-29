@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use songbird_design_tokens as dt;
 use songbird_session::{
-    ChatItem, ChatKind, CoreError, MUTED_ALWAYS, MessageBody, MessageItem, Status, preview,
+    ChatItem, ChatKind, CoreError, MUTED_ALWAYS, MessageBody, MessageItem, Status, WayBack, preview,
 };
 
 use super::ink::Ink;
@@ -100,7 +100,56 @@ impl PendingSend {
     }
 }
 
+/// The composer and the saved draft. A draft can arrive after the chat is open (the core writes
+/// one when asking to be added again), so the composer takes it until the person types. A
+/// composer nobody typed in is never saved: that would erase the draft it didn't show.
+#[derive(Default)]
+pub(super) struct DraftField {
+    given: String,
+    touched: bool,
+}
+
+impl DraftField {
+    pub(super) fn new(given: String) -> Self {
+        Self {
+            given,
+            touched: false,
+        }
+    }
+
+    /// The composer holds `text`: other words than the draft's are the person's.
+    /// Says whether they wrote in it.
+    pub(super) fn holds(&mut self, text: &str) -> bool {
+        self.touched |= text != self.given;
+        self.touched
+    }
+
+    /// The words to show for the draft there is now, unless the person wrote their own.
+    pub(super) fn arrives(&mut self, draft: &str) -> Option<String> {
+        if self.touched || draft == self.given {
+            return None;
+        }
+        draft.clone_into(&mut self.given);
+        Some(self.given.clone())
+    }
+}
+
 impl Conversation {
+    /// Puts a draft written while the chat is open in the composer.
+    pub(super) fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let written = self.written(cx);
+        self.drafted.holds(&written);
+        let draft = self.item.as_ref().map_or("", |c| c.draft.as_str());
+        if let Some(words) = self.drafted.arrives(draft) {
+            // Without taking the focus: the person may be in the search box or a menu.
+            let end = words.len();
+            self.composer.update(cx, |state, cx| {
+                state.set_value(words, window, cx);
+                state.set_selected_range(end..end, cx);
+            });
+        }
+    }
+
     /// What is written in the composer.
     fn written(&self, cx: &Context<Self>) -> String {
         self.composer.read(cx).value().to_string()
@@ -116,7 +165,8 @@ impl Conversation {
         self.written_turn += 1;
         let turn = self.written_turn;
         let chat = self.chat;
-        if self.editing.is_none() {
+        // A draft put in the composer is neither typing nor new words to save.
+        if self.drafted.holds(&text) && self.editing.is_none() {
             if text.trim().is_empty() {
                 self.stop_typing(cx);
             } else if self.can_send(cx) {
@@ -624,6 +674,21 @@ impl Conversation {
                     .into_any_element(),
             );
         }
+        if chat.missed {
+            return frame(Self::missed_bar(chat.id, l));
+        }
+        if chat.left_group {
+            return frame(
+                bar(l)
+                    .child(icon(Icon::Lock, 16., l.p.muted_foreground))
+                    .child(said_line(
+                        "left-note",
+                        "You’re no longer a member of this group.",
+                        l,
+                    ))
+                    .into_any_element(),
+            );
+        }
         if !self.may_write(chat) {
             if chat.kind == ChatKind::Channel {
                 let muted = chat.muted;
@@ -830,6 +895,48 @@ impl Conversation {
         )
     }
 
+    /// Messages of this group are gone, and new ones can't be read: the way back in.
+    fn missed_bar(id: [u8; 16], l: Look) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded(px(l.r.card))
+            .border_1()
+            .border_color(c(l.p.capsule_border))
+            .bg(c(l.p.capsule))
+            .child(said_line(
+                "missed-note",
+                "Messages are missing here. You can’t read or send new ones until someone adds you \
+                 to this group again.",
+                l,
+            ))
+            .child(div().flex().justify_end().child(
+                button("missed-ask", "Ask to be added again").on_click(move |_, _, cx| {
+                    send(
+                        cx,
+                        move |core| async move { core.ask_to_return(id).await },
+                        |done: Result<WayBack, CoreError>, cx| match done {
+                            Ok(WayBack::Ask { account, .. }) => nav::open_chat(account, cx),
+                            Ok(WayBack::OtherDevice) => toast::show(
+                                "Open this group on your other device, tap your own name in \
+                                     the member list and choose “Add again”.",
+                                cx,
+                            ),
+                            Ok(WayBack::NewGroup) => toast::show(
+                                "Nobody else can add you again. Start a new group to keep \
+                                     talking.",
+                                cx,
+                            ),
+                            Err(e) => toast::show(e.to_string(), cx),
+                        },
+                    );
+                }),
+            ))
+            .into_any_element()
+    }
+
     /// A message request: who it is from, and Block, Report or Accept.
     fn request_bar(&mut self, chat: &ChatItem, l: Look, cx: &mut Context<Self>) -> AnyElement {
         let id = chat.id;
@@ -943,7 +1050,20 @@ fn said_line(id: &'static str, words: &str, l: Look) -> gpui_kit::Stateful<gpui_
 
 #[cfg(test)]
 mod tests {
-    use super::PendingSend;
+    use super::{DraftField, PendingSend};
+
+    #[test]
+    fn a_draft_that_comes_late_is_shown_until_someone_types() {
+        let mut late = DraftField::new(String::new());
+        assert_eq!(late.arrives(""), None);
+        assert_eq!(late.arrives("add me").as_deref(), Some("add me"));
+        assert!(!late.holds("add me"), "closing now must not save");
+
+        assert!(late.holds("add me, Ana"));
+        assert_eq!(late.arrives("older words"), None);
+        assert!(late.holds(""), "cleared by hand: that is saved");
+        assert_eq!(late.arrives("older words"), None);
+    }
 
     #[test]
     fn rejection_restores_after_enter_but_never_over_a_new_draft() {

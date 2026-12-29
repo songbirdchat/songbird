@@ -24,7 +24,7 @@
 
 mod db;
 pub mod push_store;
-pub mod push_token;
+pub use songbird_keys::push_token;
 
 use std::time::Duration;
 
@@ -844,6 +844,10 @@ DEFINE FIELD IF NOT EXISTS handles ON pg1_wake TYPE array<bytes>;
 DEFINE FIELD IF NOT EXISTS rev ON pg1_wake TYPE int;
 DEFINE FIELD IF NOT EXISTS at ON pg1_wake TYPE datetime;
 DEFINE INDEX IF NOT EXISTS pg1_wake_at ON pg1_wake FIELDS at;
+DEFINE TABLE IF NOT EXISTS pg1_last SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS handles ON pg1_last TYPE array<bytes>;
+DEFINE FIELD IF NOT EXISTS at ON pg1_last TYPE datetime;
+DEFINE INDEX IF NOT EXISTS pg1_last_at ON pg1_last FIELDS at;
 ";
 
 impl Registry {

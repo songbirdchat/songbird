@@ -612,17 +612,13 @@ async fn post(
         .unwrap()
         .position;
     assert_eq!(p.seq, 4);
-    use songbird_accounts::{private_log::wake, push_token};
+    use songbird_accounts::push_token::{self, Registration};
     let (secret, public) = push_token::key_pair(&random::<32>().unwrap()).unwrap();
-    let ctx = wake::context(&G, p.rev);
-    let sealed = push_token::seal(
-        &public,
-        &ctx,
-        &push_token::Registration::Fcm {
-            token: "synthetic".into(),
-        },
-    )
-    .unwrap();
+    let ctx = push_token::wake_context(&G, p.rev);
+    let phone = Registration::Fcm {
+        token: "synthetic".into(),
+    };
+    let sealed = push_token::seal_wake(&public, &ctx, &phone).unwrap();
     r.private_wake(&G, p.rev, &read(&a.mls, ga), &sealed)
         .await
         .unwrap();
@@ -637,12 +633,11 @@ async fn post(
     r.private_post(&G, p, &wire, &retry.signature)
         .await
         .unwrap();
-    let handles = r.private_wakes(&G, p.rev).await.unwrap();
-    assert_eq!(handles.len(), 1);
+    let set = r.private_wakes(&G).await.unwrap().unwrap();
+    assert_eq!((set.bind, set.addresses.len()), (ctx, 1));
     assert_eq!(
-        songbird_push::private_wake::dispatch(&secret, &ctx, &handles[0], &Sink, &Sink, &Sink)
-            .await,
-        songbird_push_providers::Outcome::Delivered
+        push_token::open_wake(&secret, &set.bind, &set.addresses[0]).unwrap(),
+        phone
     );
     let record = r
         .private_record(&G, p.epoch, 5, &read(&a.mls, ga))
@@ -709,19 +704,6 @@ async fn post(
     );
     assert_eq!(receiver.edit(7).unwrap().unwrap().as_slice(), b"settings");
     assert_eq!(Checkpoint::load(G, &store).unwrap().checkpoint.seq, 7);
-}
-
-struct Sink;
-impl songbird_push_providers::Provider for Sink {
-    async fn send(&self, t: &songbird_push_providers::Target) -> songbird_push_providers::Outcome {
-        assert_eq!(
-            t,
-            &songbird_push_providers::Target::Fcm {
-                token: "synthetic".into()
-            }
-        );
-        songbird_push_providers::Outcome::Delivered
-    }
 }
 
 mod large {

@@ -9,9 +9,10 @@
 // anything is shown: iOS kills a process frozen holding a lock in the shared container.
 //
 // The app and the extension take turns on the store under the core's lock. When the app is
-// running it has the store (and the connection: the server wouldn't have pushed), so the pass
-// yields; when the app comes back during a pass it says so (StoreTurns), and the pass ends at
-// once. Nothing the server sent reaches the screen: the content is always built here.
+// running it has the store, so the pass yields and tells the app to look (a private group's
+// push comes whether or not this phone is connected: the server can't know). When the app comes
+// back during a pass it says so (StoreTurns), and the pass ends at once. Nothing the
+// server sent reaches the screen: the content is always built here.
 
 import Foundation
 import Intents
@@ -41,11 +42,11 @@ final class NotificationService: UNNotificationServiceExtension {
         fallback = generic
         let pass = NotificationPass()
         self.pass = pass
-        let wanted = StoreTurnsListener { [weak pass] in pass?.cut() }
+        let wanted = StoreTurns.Listener(StoreTurns.wanted) { [weak pass] in pass?.cut() }
         let started = Date()
         let identifier = request.identifier
         Task {
-            let result = await Self.run(pass)
+            let result = await Self.runWhenFree(pass)
             wanted.stop()
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             // Counts and times only: no content, account, device or address (invariant 6); a
@@ -74,6 +75,21 @@ final class NotificationService: UNNotificationServiceExtension {
         handler?(content)
     }
 
+    /// How often a store the app holds is tried again, a second apart: an app just put away
+    /// keeps it for a moment.
+    private static let tries = 5
+
+    private static func runWhenFree(_ pass: NotificationPass) async -> PassResult {
+        var result = await run(pass)
+        for _ in 0..<tries {
+            guard case .busy = result.outcome else { break }
+            StoreTurns.say(StoreTurns.pushed)
+            try? await Task.sleep(for: .seconds(1))
+            result = await run(pass)
+        }
+        return result
+    }
+
     private static func run(_ pass: NotificationPass) async -> PassResult {
         guard let dir = dataDir() else {
             return PassResult(outcome: .failed(reason: "no store in the app group"), notices: [], me: nil, badge: nil, frames: 0, released: true)
@@ -99,7 +115,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let ep = ServerSetting.current
         return CoreConfig(
             dataDir: dataDir, api: ep.api, apiName: ep.apiName, wsAddr: ep.wsAddr, wsName: ep.wsName,
-            billing: ep.billing, proxy: ProxySetting.address, contentRelay: ep.contentRelay, media: false, devCa: nil)
+            billing: ep.billing, proxy: ProxySetting.address, contentRelay: ep.contentRelay, pushKey: nil, media: false, devCa: nil)
     }
 
     // MARK: - What shows
@@ -112,8 +128,13 @@ final class NotificationService: UNNotificationServiceExtension {
     /// before is the oldest, and stays.
     private func content(for result: PassResult, generic: UNMutableNotificationContent, push: String) async -> UNNotificationContent {
         let center = UNUserNotificationCenter.current()
+        if case .busy = result.outcome {
+            // The app runs and was told: it shows its own notices, and this push repeats nothing.
+            let shown = await center.deliveredNotifications().first { $0.request.identifier == push }
+            return Self.quiet(shown?.request.content ?? generic, badge: nil)
+        }
         guard case .done = result.outcome else {
-            // The app has the store, or the pass couldn't run: what it showed before.
+            // The pass couldn't run: what it showed before.
             return generic
         }
         let me = result.me
@@ -243,29 +264,6 @@ final class NotificationService: UNNotificationServiceExtension {
     private static func reason(_ o: PassOutcome) -> String {
         if case .failed(let reason) = o { return reason }
         return ""
-    }
-}
-
-/// Hears the app ask for the store during a pass (StoreTurns.want).
-private final class StoreTurnsListener: @unchecked Sendable {
-    private let heard: () -> Void
-
-    init(_ heard: @escaping () -> Void) {
-        self.heard = heard
-        let observer = Unmanaged.passUnretained(self).toOpaque()
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), observer,
-            { _, observer, _, _, _ in
-                guard let observer else { return }
-                Unmanaged<StoreTurnsListener>.fromOpaque(observer).takeUnretainedValue().heard()
-            },
-            StoreTurns.wanted as CFString, nil, .deliverImmediately)
-    }
-
-    func stop() {
-        CFNotificationCenterRemoveObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
-            CFNotificationName(StoreTurns.wanted as CFString), nil)
     }
 }
 

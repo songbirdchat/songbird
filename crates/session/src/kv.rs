@@ -12,6 +12,9 @@ use songbird_app_core::store::Store;
 pub(crate) mod key {
     /// Contacts' names: their profile's name and the username typed to reach them.
     pub(crate) const NAMES: &str = "app.names";
+    /// The names the user saved, by username (lowercase): the address book's, kept where names
+    /// are read (`contacts.rs` writes them, from the synced records).
+    pub(crate) const SAVED_NAMES: &str = "app.saved_names";
     /// This account's own profile (name, about, status, links) and username.
     pub(crate) const PROFILE: &str = "app.profile";
     /// The synced-records replica ([`crate::records`]).

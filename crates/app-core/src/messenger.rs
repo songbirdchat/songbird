@@ -542,6 +542,9 @@ pub struct Messenger<N> {
     /// How many times the server refused the access key a waiting message was sent with, by
     /// its idempotency key: kept in memory, a restart only gives it its tries again.
     access_refused: std::collections::HashMap<[u8; 16], u32>,
+    /// Accounts whose messages brought a profile key this device didn't hold, until the host
+    /// takes them ([`Self::take_new_profile_keys`]).
+    new_profile_keys: Vec<[u8; 16]>,
     /// "Only send sealed": nothing that would name this account to a recipient goes
     /// identified. Set by the host from the synced setting.
     pub sealed_only: bool,
@@ -781,6 +784,7 @@ impl<N: Net> Messenger<N> {
             waiting: OutboxWaiting::default(),
             private_events: PrivateEvents::default(),
             access_refused: std::collections::HashMap::new(),
+            new_profile_keys: Vec::new(),
             sealed_only: false,
             linked_device: false,
             read_receipts: true,
@@ -951,6 +955,12 @@ impl<N: Net> Messenger<N> {
         Ok(*account != self.local.account
             && !self.store.is_accepted(account)?
             && !self.store.is_blocked(account)?)
+    }
+
+    /// The accounts that shared a new profile key since the last call: their profile can be
+    /// fetched and opened now. Any content brings a key, so no [`Received`] names it.
+    pub fn take_new_profile_keys(&mut self) -> Vec<[u8; 16]> {
+        std::mem::take(&mut self.new_profile_keys)
     }
 
     /// Deletes one message from this device only (a failed send before it is sent again, or
@@ -4457,8 +4467,9 @@ impl<N: Net> Messenger<N> {
         };
         if let Some(pk) = opened.profile_key
             && account != self.local.account
+            && self.store.set_profile_key(&account, &pk)?
         {
-            self.store.set_profile_key(&account, &pk)?;
+            self.new_profile_keys.push(account);
         }
         let content = opened.content.clone();
         match &content.body {

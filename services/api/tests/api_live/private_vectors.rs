@@ -130,6 +130,16 @@ fn add(g: [u8; 16], request: Option<[u8; 32]>) -> Vec<u8> {
     )
 }
 
+/// The entry after `seq` in a new group: a post wakes phones, an edit does not.
+const fn first(seq: u64) -> Slot {
+    Slot {
+        epoch: 0,
+        rev: 0,
+        seq,
+        notify: seq == 0,
+    }
+}
+
 struct Vectors<'a> {
     r: &'a Registry,
     out: String,
@@ -175,16 +185,15 @@ async fn anonymous_log_over_http_registry_vectors() {
     v.run("create", create(g)).await;
     v.run("head", encode(HEAD, g, &[&READ])).await;
     v.run("unknown", encode(HEAD, g, &[&[0; 16]])).await;
-    v.run("wake", encode(WAKE, g, &[&ZERO, &READ, &[1; 65]]))
+    v.run("wake", encode(WAKE, g, &[&ZERO, &READ, &[1; ADDRESS_LEN]]))
         .await;
     let b = body(g, Class::Post, &[42; 32]);
     v.run(
         "post",
-        post(
+        entry(
+            POST,
             g,
-            0,
-            0,
-            0,
+            first(0),
             &sign(1, &statement(&g, 0, 0, 1, Class::Post, &b)),
             &b,
         ),
@@ -194,16 +203,12 @@ async fn anonymous_log_over_http_registry_vectors() {
     let b = body(g, Class::Edit, &[]);
     v.run(
         "edit",
-        encode(
+        entry(
             EDIT,
             g,
-            &[
-                &ZERO,
-                &ZERO,
-                &1u64.to_be_bytes(),
-                &sign(2, &statement(&g, 0, 0, 2, Class::Edit, &b)),
-                &b,
-            ],
+            first(1),
+            &sign(2, &statement(&g, 0, 0, 2, Class::Edit, &b)),
+            &b,
         ),
     )
     .await;

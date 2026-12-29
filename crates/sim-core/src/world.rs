@@ -25,6 +25,12 @@ impl Platform {
     pub const fn restarts_client(self) -> bool {
         matches!(self, Self::Iphone | Self::Android)
     }
+
+    /// Whether Apple or Google wakes it: the desktop app leaves no push address.
+    #[must_use]
+    pub const fn is_woken_by_push(self) -> bool {
+        matches!(self, Self::Iphone | Self::Android)
+    }
 }
 
 /// A person (one account).

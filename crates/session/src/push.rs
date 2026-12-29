@@ -1,14 +1,19 @@
 //! Register APNs, PushKit, FCM and Web Push credentials through `PUT /v1/push`.
 //! A wake-up prompts the device to fetch and decrypt pending messages locally.
+//!
+//! The same address is kept in the store, for private groups: the server doesn't know who is in
+//! one, so this device leaves its sealed address with each (`group_wakes.rs`). A notification
+//! pass has to do that too, and the platform gives an extension no token of its own.
 
 use serde_json::json;
+use songbird_keys::push_token::Registration;
 
 use crate::answers::{call, ok_json};
 use crate::core::{Core, CoreError};
 use crate::wire;
 
 /// All providers share one server row per device. Keep writes in arrival order
-/// within this session, including deletes. Never cache tokens or hold the actor.
+/// within this session, including deletes, and never hold the actor meanwhile.
 #[derive(Default)]
 pub(crate) struct PushWrites(tokio::sync::Mutex<()>);
 
@@ -37,7 +42,11 @@ impl Core {
             Some(v) => json!({ "token": wire::hex(&alert), "voip": wire::hex(&v) }),
             None => json!({ "token": wire::hex(&alert) }),
         };
-        self.put_push(json!({ "apns": apns })).await
+        let address = Registration::Apns {
+            token: alert,
+            voip: None,
+        };
+        self.put_push(json!({ "apns": apns }), address).await
     }
 
     /// Registers this device's FCM token (Android).
@@ -48,8 +57,12 @@ impl Core {
         if token.trim().is_empty() {
             return Err(CoreError::Invalid("an empty push token"));
         }
-        self.put_push(json!({ "fcm": { "token": token.trim() } }))
-            .await
+        let token = token.trim().to_owned();
+        self.put_push(
+            json!({ "fcm": { "token": token } }),
+            Registration::Fcm { token },
+        )
+        .await
     }
 
     /// Registers this device's Web Push subscription (Android with UnifiedPush): the
@@ -71,20 +84,25 @@ impl Core {
                 "a push endpoint that isn't an https address",
             ));
         }
-        if p256dh.len() != 65 || p256dh.first() != Some(&4) {
-            return Err(CoreError::Invalid(
+        let p256dh = <[u8; 65]>::try_from(p256dh)
+            .ok()
+            .filter(|k| k.first() == Some(&4))
+            .ok_or(CoreError::Invalid(
                 "a push key that isn't an uncompressed P-256 point",
-            ));
-        }
-        if auth.len() != 16 {
-            return Err(CoreError::Invalid("a push auth secret that isn't 16 bytes"));
-        }
-        self.put_push(json!({ "webpush": {
+            ))?;
+        let auth = <[u8; 16]>::try_from(auth)
+            .map_err(|_| CoreError::Invalid("a push auth secret that isn't 16 bytes"))?;
+        let body = json!({ "webpush": {
             "endpoint": endpoint,
             "p256dh": wire::hex(&p256dh),
             "auth": wire::hex(&auth),
-        } }))
-        .await
+        } });
+        let address = Registration::WebPush {
+            endpoint: endpoint.to_owned(),
+            p256dh,
+            auth,
+        };
+        self.put_push(body, address).await
     }
 
     /// Stops pushes to this device.
@@ -92,15 +110,24 @@ impl Core {
     /// # Errors
     /// As [`Self::set_apns_tokens`].
     pub async fn clear_push(&self) -> Result<(), CoreError> {
-        self.write_push("DELETE", None).await
+        self.write_push("DELETE", None, None).await
     }
 
-    async fn put_push(&self, body: serde_json::Value) -> Result<(), CoreError> {
-        self.write_push("PUT", Some(body.to_string().into_bytes()))
+    async fn put_push(
+        &self,
+        body: serde_json::Value,
+        address: Registration,
+    ) -> Result<(), CoreError> {
+        self.write_push("PUT", Some(body.to_string().into_bytes()), Some(address))
             .await
     }
 
-    async fn write_push(&self, method: &str, body: Option<Vec<u8>>) -> Result<(), CoreError> {
+    async fn write_push(
+        &self,
+        method: &str,
+        body: Option<Vec<u8>>,
+        address: Option<Registration>,
+    ) -> Result<(), CoreError> {
         let session = self.session()?;
         session
             .push_writes
@@ -108,6 +135,16 @@ impl Core {
                 // A queued request must not outlive the session that submitted it.
                 if !std::sync::Arc::ptr_eq(&session, &self.session()?) {
                     return Err(CoreError::NoAccount);
+                }
+                // Kept first: private groups don't depend on the request below.
+                let kept = session
+                    .actor
+                    .with(move |m| m.set_push_address(address.as_ref()))
+                    .await?;
+                match kept {
+                    Ok(true) => self.shared().views.wakes.changed(),
+                    Ok(false) => {}
+                    Err(e) => log::warn!("the push address wasn't kept: {e}"),
                 }
                 ok_json(&call(&session.net, method, "/v1/push", body).await?).map(|_| ())
             })

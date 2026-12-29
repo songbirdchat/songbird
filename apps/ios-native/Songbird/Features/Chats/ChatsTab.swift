@@ -514,10 +514,8 @@ func letters(_ name: String) -> String {
     return kept.isEmpty ? name : kept.joined(separator: " ")
 }
 
-/// The first word of a name, skipping a lone emoji ("Familia 🏡" → "Familia").
-func firstWord(_ name: String) -> String {
-    name.split(separator: " ").first { $0.contains(where: { $0.isLetter || $0.isNumber }) }.map(String.init) ?? name
-}
+/// The first word of a name (`Names.first`).
+func firstWord(_ name: String) -> String { Names.first(name) }
 
 /// Search's answers: chats and contacts whose names match, then messages.
 struct SearchResults: View {

@@ -53,8 +53,8 @@ to test the checker are behind the `planted-defects` feature, which only the nat
   received a message, and it doesn't use the shared production rules.
 - A run ends `passed`, `failed`, `blocked`, `inconclusive`, `cancelled` or `unsupported`.
 
-`verify` also plants seven mistakes, one at a time, and fails unless the checker catches each. The
-checker has 22 tests of its own with histories that are wrong on purpose.
+`verify` also plants nine mistakes, one at a time, and fails unless the checker catches each. The
+checker has 25 tests of its own with histories that are wrong on purpose.
 
 ## Reproduce a failure
 
@@ -101,10 +101,15 @@ cargo xtask sim export --public --evidence target/sim/evidence.json \
 
 These are how the product works now. The website says so where a visitor would run into them.
 
-- No wake-ups for group messages: the service doesn't know who is in a private group, so an app that
-  is closed gets no notification for one. The message appears when the app is opened.
-- A device that was away for more than 30 days misses a group's entries that have been deleted. It
-  needs a new invitation, and the app doesn't tell its user.
+- Wake-ups for group messages go to the phones that left an address for the group's current members.
+  The rule `closed-phone-woken` says that a closed phone is woken for a message worth a notice. It
+  asks nothing of a phone whose own last wake-up was lost: that one stays silent for the group until
+  it is woken for something else or opened. Computers get no wake-ups.
+- A message that reaches an open connection just before the app closes, unread, wakes nobody. It shows
+  at the next wake-up or when the app is opened.
+- A device that was away for more than 30 days misses a group's entries that have been deleted. When
+  that is certain, the chat says that messages are missing, and nothing newer is read or sent until
+  someone adds the device again. When it can't be known, the chat says that they may be missing.
 - A change of a group's members waits for the phone that made it. If the phone dies between the
   change and handing out the new keys, the others can't read new messages until it is back.
 

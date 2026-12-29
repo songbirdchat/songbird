@@ -88,10 +88,16 @@ class SongbirdConnection(private val incoming: Boolean, video: Boolean, name: St
         connectionProperties = PROPERTY_SELF_MANAGED
         connectionCapabilities = CAPABILITY_MUTE
         audioModeIsVoip = true
-        setAddress(Uri.fromParts(Telecom.SCHEME, name, null), TelecomManager.PRESENTATION_ALLOWED)
-        setCallerDisplayName(name, TelecomManager.PRESENTATION_ALLOWED)
+        named(name)
         videoState = if (video) VideoProfile.STATE_BIDIRECTIONAL else VideoProfile.STATE_AUDIO_ONLY
         if (incoming) setRinging() else setDialing()
+    }
+
+    /** Who the call is with, as Telecom's own displays show it. */
+    fun named(name: String) {
+        if (over) return
+        setAddress(Uri.fromParts(Telecom.SCHEME, name, null), TelecomManager.PRESENTATION_ALLOWED)
+        setCallerDisplayName(name, TelecomManager.PRESENTATION_ALLOWED)
     }
 
     /** The call is being set up: an outgoing one dials; an incoming one was answered, so it's on. */

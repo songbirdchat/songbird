@@ -422,11 +422,15 @@ object Push {
 
     /** A push came: connect and fetch, with the CPU kept awake for a moment while it does. */
     fun wake(c: Context) {
-        if (AppModel.inFront) return // the connection has it already
+        if (AppModel.inFront) {
+            // The connection has the rest already; a private group is read.
+            runCatching { AppModel.core?.woken() }
+            return
+        }
         val pm = c.getSystemService(PowerManager::class.java)
         val lock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "songbird:push")
         lock?.acquire(30_000)
-        runCatching { AppModel.core?.reconnect() }
+        runCatching { AppModel.core?.woken() }
         // Fetched, the connection closes again so the next message pushes too.
         Away.later(Away.AFTER_WAKE_MS)
     }

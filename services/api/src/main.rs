@@ -134,6 +134,22 @@ async fn build_messages(
         metrics.push.clone(),
         stop.clone(),
     ));
+    let groups =
+        songbird_api::groups::Groups::new(&cluster_secret).ok_or("groups key derivation failed")?;
+    let mut tasks = vec![follower, pusher];
+    #[cfg(feature = "private-groups")]
+    let groups = {
+        use songbird_api::group_wake::{Dispatcher, GroupWaker};
+        let (waker, rx) = GroupWaker::new(metrics.push.clone());
+        let dispatcher = Arc::new(Dispatcher {
+            registry: Arc::clone(registry),
+            queue: Arc::clone(queue),
+            metrics: metrics.push.clone(),
+        });
+        let window = Duration::from_millis(s.push_debounce_ms);
+        tasks.push(tokio::spawn(dispatcher.run(rx, window, stop.clone())));
+        groups.waking(waker)
+    };
     let messages = Messages {
         path: Box::new(SendStack {
             directory,
@@ -151,12 +167,9 @@ async fn build_messages(
         rate_key: songbird_api::messages::rate_key(&cluster_secret)
             .map_err(|_| "rate-limit key derivation failed")?,
         metrics: metrics.send.clone(),
-        groups: Some(
-            songbird_api::groups::Groups::new(&cluster_secret)
-                .ok_or("groups key derivation failed")?,
-        ),
+        groups: Some(groups),
     };
-    Ok((messages, vec![follower, pusher]))
+    Ok((messages, tasks))
 }
 
 /// Builds the application from settings (connects to every store).

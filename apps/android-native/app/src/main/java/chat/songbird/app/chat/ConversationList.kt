@@ -114,6 +114,7 @@ import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
+import chat.songbird.app.core.firstWord
 import chat.songbird.app.you.SettingsIndex
 import chat.songbird.app.you.Shield
 import chat.songbird.app.calls.callDirection
@@ -774,6 +775,11 @@ fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?)
     when (kind) {
         is SecurityLineKind.TimerChanged -> Quiet(Icon.Timer, timerWords(kind.secs, if (kind.mine) null else line.who.ifEmpty { AppModel.name(chat) }))
         SecurityLineKind.NudgeSent -> Quiet(Icon.Zap, "You sent a nudge")
+        is SecurityLineKind.Missed -> Quiet(
+            Icon.Alert,
+            if (kind.certain) "Messages are missing here. Songbird keeps group messages for 30 days, and these were deleted before this phone could get them."
+            else "Messages may be missing here. This phone was away for more than 30 days, and Songbird keeps group messages for 30 days.",
+        )
         SecurityLineKind.NudgeReceived -> Quiet(Icon.Zap, "${AppModel.name(chat)} sent you a nudge")
         // A scene set for both people: theirs can be swapped for this account's own.
         is SecurityLineKind.SceneChanged -> {
@@ -945,7 +951,7 @@ fun TypingBubble(ink: BubbleInk, typists: List<ByteArray> = emptyList(), line: S
             val one = typists.singleOrNull()
             Text(
                 if (one != null) AppModel.name(one)
-                else shown.joinToString(", ") { AppModel.firstName(AppModel.name(it)) } + if (more > 0) " +$more" else "",
+                else shown.joinToString(", ") { firstWord(AppModel.name(it)) } + if (more > 0) " +$more" else "",
                 style = sbStyle(SBText.Caption, FontWeight.SemiBold),
                 color = if (one != null) Legible.sender(t.avatar(one), t.mutedFg, ink.canvas) else t.mutedFg,
                 maxLines = 1,

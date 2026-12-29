@@ -34,11 +34,13 @@ type Labels = Vec<(&'static str, &'static str)>;
 #[derive(Debug, Clone, Default)]
 pub struct PushMetrics {
     /// Per provider and result: `sent`, `unregistered`, `retried`, `failed`, `debounced`,
-    /// `deferred` (a trailing wake-up scheduled), `unconfigured`.
+    /// `deferred` (a trailing wake-up scheduled), `unconfigured`, `refused_before` (a private
+    /// group address the provider already refused; not sent).
     pub results: Family<Labels, Counter>,
     /// Jobs for devices without a registration (done; the device fetches at next connection).
     pub no_registration: Counter,
-    /// Registrations that did not open (dead-lettered; wrong key or tampering).
+    /// Registrations that did not open (wrong key or tampering; a device's own is
+    /// dead-lettered, a private group's dropped).
     pub unopenable: Counter,
     /// Call jobs for Apple devices without a `PushKit` token.
     pub calls_without_voip: Counter,

@@ -72,6 +72,8 @@ object CallCenter {
     internal var connection: SongbirdConnection? = null
     /** The core's call this device mirrors into Telecom or its own ring. */
     private var bound: Id? = null
+    /** The name the system has for the bound call. */
+    private var shownName: String? = null
     /** The core's last stage seen, to act on changes only. */
     private var lastStage: CallStage? = null
     private var lastId: Id? = null
@@ -218,6 +220,7 @@ object CallCenter {
     private fun ringing(call: CallInfo) {
         minimised = false
         bound = Id.of(call.id)
+        shownName = title(call)
         val acct = account
         val tm = telecom()
         if (acct != null && tm != null) {
@@ -238,6 +241,7 @@ object CallCenter {
     /** Places the system's side of an outgoing call this device started. */
     private fun outgoing(id: Id, name: String, video: Boolean) {
         bound = id
+        shownName = name
         val acct = account
         val tm = telecom()
         val own = ContextCompat.checkSelfPermission(context, Manifest.permission.MANAGE_OWN_CALLS) == PackageManager.PERMISSION_GRANTED
@@ -397,6 +401,20 @@ object CallCenter {
         CallService.stop()
     }
 
+    /**
+     * Names came or changed: the call's notification (the lock screen's too) and Telecom's
+     * displays (a car, a watch) take the caller's. The ring itself never waits for a name.
+     */
+    fun named() {
+        val call = AppModel.call ?: return
+        if (!call.live || Id.of(call.id) != bound) return
+        val name = title(call)
+        if (name == shownName) return
+        shownName = name
+        connection?.named(name)
+        CallService.refresh()
+    }
+
     // MARK: - Helpers
 
     private fun telecom(): TelecomManager? = runCatching { context.getSystemService(TelecomManager::class.java) }.getOrNull()
@@ -408,9 +426,7 @@ object CallCenter {
     fun title(call: CallInfo): String {
         call.group?.let { g -> return AppModel.chat(g)?.displayTitle ?: "Group call" }
         call.peer?.let { p ->
-            AppModel.chat(p)?.let { return it.displayTitle }
-            val name = AppModel.people[Id.of(p)]?.name
-            return if (!name.isNullOrEmpty()) name else "Songbird call"
+            return AppModel.chat(p)?.displayTitle ?: AppModel.name(p)
         }
         val link = call.link
         if (link != null && link.title.isNotEmpty()) return link.title

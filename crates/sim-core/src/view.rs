@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::calls::Phase;
 use crate::engine::{App, Body, Chat, Engine, Entry, account, level_name, status_name};
 use crate::files::Have;
+use crate::groups::Gap;
 use crate::world::Platform;
 
 /// The most of each list a snapshot holds.
@@ -150,6 +151,9 @@ pub struct GroupView {
     pub read_up_to: u64,
     /// Entries after that one.
     pub behind: u64,
+    /// The chat says that messages are missing (`certain`) or may be (`possible`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<&'static str>,
 }
 
 /// A bubble.
@@ -448,11 +452,15 @@ impl Engine {
                         epoch: m.epoch,
                         member: m.active,
                         read_up_to: m.seq,
-                        behind: if m.active {
+                        behind: if m.active && m.gap != Some(Gap::Certain) {
                             self.logs()[*g].last.saturating_sub(m.seq)
                         } else {
                             0
                         },
+                        missing: m.gap.map(|x| match x {
+                            Gap::Certain => "certain",
+                            Gap::Possible => "possible",
+                        }),
                     };
                     (self.world.groups[*g].alias.clone(), v)
                 })

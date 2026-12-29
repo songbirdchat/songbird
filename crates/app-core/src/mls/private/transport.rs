@@ -55,31 +55,22 @@ impl<T: Exchange> Transport for Log<'_, T> {
     async fn record(&self, g: Id, epoch: u64, seq: u64, key: &Id) -> Result<Option<Vec<u8>>> {
         self.request(rpc::record(g, epoch, seq, key)).await
     }
-    async fn submit(&self, g: Id, a: &Attempt) -> Result<()> {
-        let body = if a.class == super::Class::Edit {
-            rpc::encode(
-                rpc::EDIT,
-                g,
-                &[
-                    &a.epoch.to_be_bytes(),
-                    &a.rev.to_be_bytes(),
-                    &a.after.to_be_bytes(),
-                    &a.signature,
-                    &a.wire,
-                ],
-            )
+    async fn submit(&self, g: Id, a: &Attempt) -> Result<bool> {
+        let kind = if a.class == super::Class::Edit {
+            rpc::EDIT
         } else {
-            rpc::post(g, a.epoch, a.rev, a.after, &a.signature, &a.wire)
+            rpc::POST
         };
-        match self.0.exchange(body).await? {
-            (200, data) if data.is_empty() => Ok(()),
-            // Another entry has this slot. The caller reads the slot back after every write, so
-            // it applies the winner and tries the next one now, not after a network failure's wait.
-            (409, _) => Ok(()),
-            (400 | 403, _) => Err(Error::Verify),
-            (404, _) => Err(Error::Server(404)),
-            _ => Err(Error::Network),
-        }
+        let slot = rpc::Slot {
+            epoch: a.epoch,
+            rev: a.rev,
+            seq: a.after,
+            notify: a.notify,
+        };
+        let body = rpc::entry(kind, g, slot, &a.signature, &a.wire);
+        // Another entry may have this slot. The caller reads the slot back after every write, so
+        // it applies the winner and tries the next one now, not after a network failure's wait.
+        self.offer(body).await
     }
 }
 
@@ -109,6 +100,7 @@ mod tests {
     fn a_taken_slot_is_read_back_and_a_failure_waits() {
         let attempt = Attempt {
             class: Class::Post,
+            notify: true,
             id: [1; 16],
             epoch: 2,
             rev: 2,
@@ -120,8 +112,11 @@ mod tests {
             let net = Answer(status, body);
             now(Log(&net).submit([3; 16], &attempt))
         };
-        assert!(submit(200, vec![]).is_ok());
-        assert!(submit(409, vec![]).is_ok(), "the slot says who won");
+        assert!(matches!(submit(200, vec![]), Ok(true)));
+        assert!(
+            matches!(submit(409, vec![]), Ok(false)),
+            "the slot says who won"
+        );
         for status in [204, 429, 500, 503] {
             assert!(matches!(submit(status, vec![]), Err(Error::Network)));
         }

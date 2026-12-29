@@ -462,6 +462,25 @@ impl Core {
         Ok(())
     }
 
+    /// A push came while this core runs. It says nothing, so everything is read: the connection
+    /// is made again, which also reads the private groups. In front, or during a call that the
+    /// connection carries, it is alive and stays: only the groups are read.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub fn woken(&self) -> Result<(), CoreError> {
+        let session = self.session()?;
+        let alive = self.shared().views.focus.get() || self.shared().call.get().is_some();
+        if !alive || session.delivery.link().get() != Link::Connected {
+            session.delivery.reconnect();
+            return Ok(());
+        }
+        let views = Arc::clone(&self.shared().views);
+        self.handle()
+            .spawn(async move { crate::group_wakes::read(&session.actor, &views).await });
+        Ok(())
+    }
+
     /// Closes the delivery connection until [`Self::reconnect`]: the app was put away, and the
     /// server should wake this device with a push for what comes meanwhile.
     ///
@@ -1439,6 +1458,7 @@ impl CoreInbox {
                     actor: hooks.actor.clone(),
                     net: hooks.net.clone(),
                     views: Arc::clone(&hooks.views),
+                    events: hooks.events.clone(),
                     dir: hooks.history_dir.clone(),
                 },
                 archive,
@@ -1451,7 +1471,8 @@ impl CoreInbox {
                 let label = calls.device_label(device, "").await;
                 crate::calls_log::merge(&hooks.actor, &hooks.views.calls, label, sync).await;
             }
-            Received::Nothing => {}
+            // Nothing to show. It may have been the keys of a change in a private group.
+            Received::Nothing => hooks.views.wakes.changed(),
             other => {
                 match &other {
                     Received::GroupUpdated { group, .. } | Received::Joined { group } => {
@@ -1528,8 +1549,14 @@ impl Inbox for CoreInbox {
         let this = self.clone();
         Box::pin(async move {
             let received = actor
-                .run(move |m| Box::pin(async move { m.receive(&envelope).await }))
+                .run(move |m| {
+                    Box::pin(async move { (m.receive(&envelope).await, m.take_new_profile_keys()) })
+                })
                 .await;
+            let received = received.map(|(received, keys)| {
+                hooks.new_profile_keys(keys);
+                received
+            });
             match received {
                 Ok(Ok(r)) => {
                     if matches!(r, Received::Message(_)) {
@@ -1557,10 +1584,16 @@ impl Inbox for CoreInbox {
             self.hooks.clone(),
         );
         Box::pin(async move {
-            if let Ok(Ok(r)) = actor
-                .run(move |m| Box::pin(async move { m.receive(&payload).await }))
-                .await
-            {
+            let received = actor
+                .run(move |m| {
+                    Box::pin(async move { (m.receive(&payload).await, m.take_new_profile_keys()) })
+                })
+                .await;
+            let Ok((received, keys)) = received else {
+                return;
+            };
+            hooks.new_profile_keys(keys);
+            if let Ok(r) = received {
                 Self::dispatch(&calls, &events, &hooks, r).await;
             }
         })
@@ -1596,6 +1629,7 @@ mod tests {
 
     use super::*;
 
+    mod name_tests;
     mod receipt_tests;
 
     struct Keychain {

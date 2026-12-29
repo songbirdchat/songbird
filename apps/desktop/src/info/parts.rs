@@ -29,10 +29,7 @@ pub fn el(name: &'static str, id: &[u8; 16]) -> ElementId {
 }
 
 /// The first word of a name: "Block Mara".
-#[must_use]
-pub fn first_word(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
-}
+pub use songbird_session::first_word;
 
 /// "1 member" or "3 members".
 #[must_use]

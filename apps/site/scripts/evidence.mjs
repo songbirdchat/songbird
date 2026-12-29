@@ -125,8 +125,8 @@ ${summary(last)}
 <p>These are fixed in the source of the last run above, each with a test that failed before.</p>
 <h2 id="open">What is open</h2>
 <ul>
-<li>Group messages don’t wake a closed app yet.</li>
-<li>A device that was away for more than 30 days misses part of a group, and the app doesn’t say so.</li>
+<li>Wake-ups for group messages are new. They are tested against the real services, but not yet on real phones.</li>
+<li>A device that was away for more than 30 days misses part of a group. The app says so, and someone in the group has to add it again.</li>
 <li>If the phone of whoever changes a group’s members dies in the middle of it, the group waits until that phone is back.</li>
 </ul>
 <h2 id="limits">What no test shows</h2>

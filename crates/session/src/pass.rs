@@ -3,7 +3,7 @@
 //! A push says nothing: it only wakes the phone. On iOS the notification extension
 //! then starts a headless core ([`crate::Config::headless`]) on the store it shares with the app,
 //! and runs one pass: connect as this device, take what waits (stored, acknowledged, and a
-//! Delivered receipt sent for each message, as the app does), let the notice rules decide what
+//! Delivered receipt sent for each message, as the app does), read the private groups, let the notice rules decide what
 //! each deserves, close the connection cleanly and hand the notices back. The extension stops
 //! the core before it shows anything, so the store and its lock are let go before iOS suspends
 //! it.
@@ -12,15 +12,19 @@
 //! "Songbird / New message" with no sender; a muted or archived chat, or messages turned off,
 //! give no notice at all. Nothing the server sent decides anything.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use songbird_app_core::mls::private::wake::Renew;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::core::{Core, CoreError, Failure, Lifecycle};
+use crate::core::{Core, CoreError, Failure, Lifecycle, Session};
 use crate::delivery::Link;
+use crate::group_wakes;
+use crate::groups::Limit;
 use crate::notify::Notice;
 use crate::storelock::LockError;
 
@@ -32,6 +36,15 @@ const TICK: Duration = Duration::from_millis(50);
 const CLOSE: Duration = Duration::from_secs(1);
 /// What one photo may take to fetch, within the budget.
 const PHOTO: Duration = Duration::from_secs(3);
+/// What reading the private groups may take: the rest of the budget is for what they brought.
+const GROUPS: Duration = Duration::from_secs(10);
+/// A call that a group's log started decides its notice after the read ended.
+const SETTLE: Duration = Duration::from_millis(300);
+/// The longest random wait before registering with a group whose members changed, when there is
+/// nothing to show meanwhile.
+const REGISTER: Duration = Duration::from_secs(8);
+/// What registering may take once it started.
+const REGISTERING: Duration = Duration::from_secs(3);
 /// Notices kept for one pass: the newest per chat, at most this many chats.
 const MAX_NOTICES: usize = 16;
 
@@ -113,6 +126,15 @@ impl Collected {
         Deciding(Arc::clone(self))
     }
 
+    /// Whether there is something to show already.
+    fn any(&self) -> bool {
+        !self
+            .notices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     /// Whether every notice started was decided.
     fn settled(&self) -> bool {
         self.deciding.load(Ordering::Acquire) == 0
@@ -166,14 +188,30 @@ impl Core {
             Err(e) => return Err(PassError::Failed(e.to_string())),
         };
         let me = self.account().get().ok_or(PassError::NoAccount)?.id;
-        // What waits, until quiet.
+        // What waits, until quiet, and the private groups meanwhile: the push doesn't say which
+        // of the two it was for. One failing takes nothing from the other.
         let delivery = session.delivery.clone();
-        let (reached, frames) = until_quiet(&delivery, deadline, &cut).await?;
+        let groups = Limit::new(deadline.min(Instant::now() + GROUPS), &cut);
+        let (quiet, news) = tokio::join!(
+            until_quiet(&delivery, deadline, &cut),
+            self.read_groups(&session, &groups),
+        );
+        let (reached, frames) = quiet?;
+        // The keys of a change that was read before they came.
+        let news =
+            group_wakes::follow_keys(&session.actor, &mut HashSet::new(), &groups).await || news;
+        if news && !cut_now() {
+            tokio::time::sleep(SETTLE).await;
+        }
         // What the inbox queued on the messenger ends first, then the notices being decided
         // (they read the store through it), within the budget.
         let _ = session.actor.with(|_| ()).await;
         while !collected.settled() && Instant::now() < deadline && !cut_now() {
             tokio::time::sleep(TICK).await;
+        }
+        if reached {
+            self.register_groups(&session, &collected, news, deadline, &cut)
+                .await;
         }
         // The Delivered receipts for what came go now, not on the inbox's timer, which stopping
         // would cancel. Cut short, they stay queued in the store: the app sends them
@@ -222,6 +260,77 @@ impl Core {
             badge: self.badge(),
             frames,
         })
+    }
+
+    /// Reads the private groups once the network is there, those that may notify first and the
+    /// latest chats before the others. Answers whether there was anything new.
+    async fn read_groups(&self, session: &Session, limit: &Limit) -> bool {
+        let link = session.delivery.link();
+        while link.get() != Link::Connected {
+            if limit.is_reached() || matches!(link.get(), Link::Off | Link::Refused(_)) {
+                return false;
+            }
+            tokio::time::sleep(TICK).await;
+        }
+        let views = &self.shared().views;
+        crate::chats::refresh(&session.actor, &session.records, &views.chats).await;
+        let quiet = group_wakes::quiet(&session.records, views);
+        let mut order: Vec<[u8; 16]> = views.chats.get().iter().map(|c| c.id).collect();
+        order.sort_by_key(|chat| quiet.contains(chat));
+        crate::groups::sync_in_order(&session.actor, &order, limit).await
+    }
+
+    /// Registers this device again with the groups that dropped its address: this is what keeps
+    /// a phone notified whose app stays closed after a change of members. What is left undone is
+    /// planned in the store, for the next pass or the app.
+    async fn register_groups(
+        &self,
+        session: &Session,
+        collected: &Collected,
+        news: bool,
+        deadline: Instant,
+        cut: &watch::Receiver<bool>,
+    ) {
+        let Some(key) = group_wakes::push_key(session.net.endpoint()) else {
+            return;
+        };
+        let renew = if news || collected.any() {
+            Renew::No
+        } else {
+            Renew::Woken // maybe the service's last one before it drops the address
+        };
+        let latest = deadline
+            .checked_sub(REGISTERING)
+            .unwrap_or(deadline)
+            .min(Instant::now() + REGISTER);
+        let plan = |within, renew| {
+            let quiet = group_wakes::quiet(&session.records, &self.shared().views);
+            group_wakes::plan(&session.actor, quiet, key, within, renew)
+        };
+        let mut renew = renew;
+        while let Some(wait) = plan(latest.saturating_duration_since(Instant::now()), renew).await {
+            renew = Renew::No;
+            let due = Instant::now() + wait;
+            if due > latest {
+                return; // the service asked to wait
+            }
+            // At a random moment, unless someone is waiting to read a message.
+            while Instant::now() < due && !*cut.borrow() && !collected.any() {
+                tokio::time::sleep(TICK).await;
+            }
+            let last = collected.any() || Instant::now() >= latest;
+            if last {
+                let _ = plan(Duration::ZERO, Renew::No).await;
+            }
+            let limit = Limit::new(deadline.min(Instant::now() + REGISTERING), cut);
+            if limit.is_reached() {
+                return;
+            }
+            group_wakes::register(&session.actor, &limit).await;
+            if last {
+                return;
+            }
+        }
     }
 
     /// Waits for the store to open (the lock, the vault, the session).

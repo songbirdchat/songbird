@@ -175,7 +175,7 @@ pub struct Conversation {
     pub(super) model: Entity<AppModel>,
     /// This chat in the list, as it last was (the core's open conversation being another
     /// chat's, a change here says the messages must be read again).
-    item: Option<ChatItem>,
+    pub(super) item: Option<ChatItem>,
 
     /// The core's window of the latest messages (or this view's own read of it).
     latest: Vec<MessageItem>,
@@ -237,6 +237,8 @@ pub struct Conversation {
     pub(super) turn: u64,
     /// Counts the composer's changes, so a timer knows whether they are still the last.
     pub(super) written_turn: u64,
+    /// What the saved draft put in the composer, and whether the person wrote in it since.
+    pub(super) drafted: super::composer::DraftField,
     pub(super) pending_send: super::composer::PendingSend,
     pub(super) typing_sent: bool,
     /// When "started" was last sent: said again while the typing goes on, so the others
@@ -303,6 +305,7 @@ impl Conversation {
                 .submit_on_enter(enter_sends)
         });
         let draft = item.as_ref().map(|c| c.draft.clone()).unwrap_or_default();
+        let drafted = super::composer::DraftField::new(draft.clone());
         if !draft.is_empty() {
             let end = draft.len();
             composer.update(cx, |state, cx| {
@@ -312,7 +315,10 @@ impl Conversation {
         }
         let weak = cx.entity().downgrade();
         let subscriptions = vec![
-            cx.observe(&model, |this, _, cx| this.model_changed(cx)),
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.model_changed(cx);
+                this.take_draft(window, cx);
+            }),
             cx.subscribe(&model, |this, _, event: &CoreEvent, cx| {
                 this.heard(event, cx)
             }),
@@ -419,6 +425,7 @@ impl Conversation {
             enter_sends,
             turn: 0,
             written_turn: 0,
+            drafted,
             pending_send: Default::default(),
             typing_sent: false,
             typing_said: None,
@@ -1352,10 +1359,12 @@ impl Conversation {
     fn closed(&mut self, cx: &mut App) {
         let chat = self.chat;
         let stop_typing = self.typing_sent;
+        let written = self.composer.read(cx).value().to_string();
+        let touched = self.drafted.holds(&written);
         let draft = if self.editing.is_some() {
             self.set_aside.clone()
         } else {
-            self.composer.read(cx).value().to_string()
+            written
         };
         crate::core::model::send(
             cx,
@@ -1363,7 +1372,11 @@ impl Conversation {
                 if stop_typing {
                     let _sent = core.typing(chat, false).await;
                 }
-                core.set_draft(chat, draft).await
+                if touched {
+                    core.set_draft(chat, draft).await
+                } else {
+                    Ok(())
+                }
             },
             |saved, _| {
                 if let Err(e) = saved {

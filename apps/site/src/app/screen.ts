@@ -295,7 +295,7 @@ export class Screen {
     this.#notices(P, mine, chat);
     if (low || before !== P.log.childElementCount) P.log.scrollTop = P.log.scrollHeight;
     // Quick words: what this person would say next.
-    const out = group !== undefined && !group.member;
+    const out = group !== undefined && (!group.member || group.missing === "certain");
     P.form.hidden = out;
     const said = new Set(mine.map((m) => m.fixture));
     const next = out ? [] : (REPLIES[d.person] ?? ["ok"]).filter((x) => !said.has(x)).slice(0, 3);
@@ -304,7 +304,7 @@ export class Screen {
   }
   #head(P: Parts, chat: string, wide: boolean) {
     const d = this.#d, group = d.groups[chat];
-    const busy = d.call !== null || !d.connected || (group ? !group.member : false);
+    const busy = d.call !== null || !d.connected || (group ? !group.member || group.missing === "certain" : false);
     const sub = !d.signal ? "No signal" : !d.connected ? "Connecting…" : group ? (group.member ? plural(group.members.length, "member") : "You left this group") : "Direct chat";
     if (!this.#new([chat, sub, busy, group?.members.join(), wide].join("|"), P.head)) return;
     const call = (video: boolean) => h("button", { type: "button", class: "ch-icon", title: video ? "Video call" : "Call", "aria-label": `${video ? "Video call" : "Call"} ${chatName(chat)}`, disabled: busy,
@@ -318,10 +318,12 @@ export class Screen {
     const held = d.held.find((id) => mine.some((m) => m.id === id));
     const unread = mine.some((m) => !m.read && personOf(m.author) !== d.person) && d.open !== chat;
     const editing = this.#sheet?.mode === "edit";
-    if (!this.#new([held, unread, this.#reply, editing].join("|"), P.notice)) return;
+    const missing = d.groups[chat]?.missing;
+    if (!this.#new([held, unread, this.#reply, editing, missing].join("|"), P.notice)) return;
     const review = (send: boolean) => () => held && this.#hands.give({ op: "review", device: d.alias, id: held, send });
     const quote = (text: string, name: string, stop: () => void) => h("div", { class: "nt quote" }, h("span", {}, text), h("button", { type: "button", class: "ch-icon", "aria-label": name, onclick: () => { stop(); this.#again(); } }, icon("close", 16)));
     fill(P.notice,
+      missing ? h("div", { class: "nt slim" }, h("span", {}, missing === "certain" ? "Messages are missing here. New ones can’t be read or sent until someone adds this phone to the group again." : "Messages may be missing here: this phone was away for more than 30 days.")) : null,
       held ? h("div", { class: "nt" }, h("p", {}, "The group has changed since you wrote this. Send it to everyone who is in it now?"), h("div", { class: "nt-row" }, h("button", { type: "button", class: "ph-button", onclick: review(true) }, "Send to everyone"), h("button", { type: "button", class: "ph-button quiet", onclick: review(false) }, "Don’t send"))) : null,
       !held && unread ? h("div", { class: "nt slim" }, h("span", {}, `${nameOf(d.person)} hasn’t opened this chat.`), h("button", { type: "button", class: "ph-button", onclick: () => this.#hands.give({ op: "open", device: d.alias, chat }) }, "Open it")) : null,
       this.#reply ? quote(`Replying to “${words(mine.find((m) => m.id === this.#reply)?.fixture ?? "")}”`, "Don’t reply to it", () => (this.#reply = undefined)) : null,

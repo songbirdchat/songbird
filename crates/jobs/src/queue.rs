@@ -1,6 +1,8 @@
 //! The queue: Valkey Streams with one consumer group per stream.
 //!
 //! - **Enqueue**: `XADD <stream> * s <sealed>`, many jobs in one pipeline.
+//!   Jobs that should not all start at once go to the retry set below with a random due time
+//!   ([`Queue::enqueue_spread`]).
 //! - **Consume**: `XREADGROUP` on a connection of its own (blocking reads must not hold up
 //!   acknowledgements), a short `BLOCK` under the client's response timeout.
 //! - **Finish**: only the current consumer and delivery count can commit an outcome.
@@ -234,6 +236,18 @@ redis.call('XDEL', KEYS[1], ARGV[2])
 return 1
 ";
 
+/// Adds jobs that start later. KEYS: delayed. ARGV: delay ms, sealed, delay ms, sealed, …
+const LATER_LUA: &str = r"
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+for i = 1, #ARGV, 2 do
+  redis.call('ZADD', KEYS[1], now + tonumber(ARGV[i]), ARGV[i+1])
+end
+return #ARGV / 2
+";
+/// Jobs one [`LATER_LUA`] adds.
+const LATER_BATCH: usize = 256;
+
 /// Moves due jobs back to the stream. KEYS: stream, delayed. ARGV: limit.
 const PROMOTE_LUA: &str = r"
 local t = redis.call('TIME')
@@ -429,6 +443,41 @@ impl Queue {
         Ok(())
     }
 
+    /// Adds jobs of one stream, each to start at a random moment within `spread`: devices woken
+    /// for one event are not all woken in the same instant.
+    ///
+    /// # Errors
+    /// [`QueueError`]; on error some jobs may have been added.
+    pub async fn enqueue_spread(
+        &self,
+        stream: Stream,
+        jobs: &[Job],
+        spread: Duration,
+    ) -> Result<(), QueueError> {
+        let within = u32::try_from(spread.as_millis()).unwrap_or(u32::MAX).max(1);
+        for batch in jobs.chunks(LATER_BATCH) {
+            let mut cmd = redis::cmd("EVAL");
+            cmd.arg(LATER_LUA).arg(1).arg(stream.delayed_key());
+            for j in batch {
+                if j.work.stream() != stream {
+                    return Err(QueueError::Protocol("a job of another stream"));
+                }
+                let mut draw = [0; 4];
+                aws_lc_rs::rand::fill(&mut draw).map_err(|_| QueueError::Seal)?;
+                let sealed = self
+                    .sealer
+                    .seal(stream.key(), j)
+                    .map_err(|_| QueueError::Seal)?;
+                cmd.arg(u32::from_le_bytes(draw) % within).arg(sealed);
+            }
+            let _: i64 = self.conn.query(&cmd).await?;
+            self.stats
+                .enqueued
+                .fetch_add(u64::try_from(batch.len()).unwrap_or(0), Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
     /// Up to `count` new jobs from `stream`, waiting briefly when there are none.
     ///
     /// # Errors
@@ -487,7 +536,14 @@ impl Queue {
         for (i, (entry, sealed)) in items.into_iter().enumerate() {
             // XREADGROUP with '>' only returns first deliveries.
             let generation = generations.and_then(|g| g.get(i)).copied().unwrap_or(1);
+            let job = sealed
+                .as_deref()
+                .and_then(|s| self.sealer.open(stream.key(), s).ok());
             if generations.is_some() && generation > self.cfg.max_deliveries {
+                if job.is_some_and(|j| !j.work.kept_when_failed()) {
+                    self.done(stream, &entry, generation).await?;
+                    continue;
+                }
                 self.dead_raw(
                     stream,
                     &entry,
@@ -497,9 +553,6 @@ impl Queue {
                 .await?;
                 continue;
             }
-            let job = sealed
-                .as_deref()
-                .and_then(|s| self.sealer.open(stream.key(), s).ok());
             if let Some(job) = job {
                 out.push(Delivery {
                     stream,
@@ -551,13 +604,7 @@ impl Queue {
     /// [`QueueError`]; the job stays pending and is reclaimed later.
     pub async fn finish(&self, d: &Delivery, outcome: Outcome) -> Result<(), QueueError> {
         match outcome {
-            Outcome::Done => {
-                let mut cmd = self.settlement(d.stream, &d.entry, d.generation, None);
-                if self.conn.query::<i64>(cmd.arg("done")).await? == 1 {
-                    self.stats.done.fetch_add(1, Ordering::Relaxed);
-                }
-                Ok(())
-            }
+            Outcome::Done => self.done(d.stream, &d.entry, d.generation).await,
             Outcome::Retry(after) => {
                 let next = Job {
                     attempt: d.job.attempt.saturating_add(1),
@@ -592,7 +639,18 @@ impl Queue {
         }
     }
 
+    async fn done(&self, stream: Stream, entry: &str, generation: u64) -> Result<(), QueueError> {
+        let mut cmd = self.settlement(stream, entry, generation, None);
+        if self.conn.query::<i64>(cmd.arg("done")).await? == 1 {
+            self.stats.done.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
     async fn dead(&self, d: &Delivery) -> Result<(), QueueError> {
+        if !d.job.work.kept_when_failed() {
+            return self.done(d.stream, &d.entry, d.generation).await;
+        }
         // Dead letters stay sealed, bound to their original stream.
         let sealed = self
             .sealer

@@ -15,10 +15,6 @@ fn world() -> World {
 /// and m3 waits until Mara says it may go to her too.
 fn good() -> Vec<Event> {
     let mut run = Run::new(world(), 11);
-    let give = |run: &mut Run, c: Command, wait: u64| {
-        run.give(&c).unwrap();
-        run.advance_until(run.engine().now() + wait, u64::MAX);
-    };
     let send = |from: &str, to: &str, id: &str| Command::Send {
         from: from.into(),
         to: to.into(),
@@ -33,27 +29,31 @@ fn good() -> Vec<Event> {
             Command::Remove { by, group, person }
         }
     };
-    give(&mut run, send("mara.phone", GROUP, "m1"), 8_000);
-    give(&mut run, send("mara.phone", "lia", "d1"), 4_000);
+    give(&mut run, &send("mara.phone", GROUP, "m1"), 8_000);
+    give(&mut run, &send("mara.phone", "lia", "d1"), 4_000);
     for _ in 0..2 {
         let device = || "lia.phone".into();
-        give(&mut run, Command::Disconnect { device: device() }, 1_000);
-        give(&mut run, Command::Reconnect { device: device() }, 5_000);
+        give(&mut run, &Command::Disconnect { device: device() }, 1_000);
+        give(&mut run, &Command::Reconnect { device: device() }, 5_000);
     }
-    give(&mut run, member(false), 9_000);
-    give(&mut run, send("mara.phone", GROUP, "m2"), 9_000);
+    give(&mut run, &member(false), 9_000);
+    give(&mut run, &send("mara.phone", GROUP, "m2"), 9_000);
     for device in ["lia.phone", "sami.phone"] {
         let (device, chat) = (device.into(), GROUP.into());
-        give(&mut run, Command::Open { device, chat }, 9_000);
+        give(&mut run, &Command::Open { device, chat }, 9_000);
     }
     let laptop = || "mara.laptop".into();
-    give(&mut run, Command::Disconnect { device: laptop() }, 100);
-    give(&mut run, send("mara.laptop", GROUP, "m3"), 100);
-    give(&mut run, member(true), 9_000);
-    give(&mut run, Command::Reconnect { device: laptop() }, 60_000);
+    give(&mut run, &Command::Disconnect { device: laptop() }, 100);
+    give(&mut run, &send("mara.laptop", GROUP, "m3"), 100);
+    give(&mut run, &member(true), 9_000);
+    give(&mut run, &Command::Reconnect { device: laptop() }, 60_000);
     let (device, id) = (laptop(), "m3".into());
-    let send = true;
-    give(&mut run, Command::Review { device, id, send }, 30_000);
+    let review = Command::Review {
+        device,
+        id,
+        send: true,
+    };
+    give(&mut run, &review, 30_000);
     let from = || "mara.phone".to_owned();
     let photo = Command::SendFile {
         from: from(),
@@ -62,22 +62,27 @@ fn good() -> Vec<Event> {
         id: "photo".into(),
         bytes: 40_000_000,
     };
-    give(&mut run, photo, 40_000);
+    give(&mut run, &photo, 40_000);
     let call = Command::Call {
         from: from(),
         to: GROUP.into(),
         video: true,
         id: "call".into(),
     };
-    give(&mut run, call, 3_000);
+    give(&mut run, &call, 3_000);
     let device = || "lia.phone".to_owned();
-    give(&mut run, Command::Answer { device: device() }, 5_000);
-    give(&mut run, Command::HangUp { device: device() }, 1_000);
-    give(&mut run, Command::HangUp { device: from() }, 90_000);
+    give(&mut run, &Command::Answer { device: device() }, 5_000);
+    give(&mut run, &Command::HangUp { device: device() }, 1_000);
+    give(&mut run, &Command::HangUp { device: from() }, 90_000);
     run.engine().events().to_vec()
 }
 
 const GROUP: &str = "platform-six";
+
+fn give(run: &mut Run, c: &Command, wait: u64) {
+    run.give(c).unwrap();
+    run.advance_until(run.engine().now() + wait, u64::MAX);
+}
 
 fn judge(events: &[Event]) -> Report {
     check(&world(), events, RunEnd::Settled, &Expect::new())
@@ -111,11 +116,80 @@ fn the_real_history_passes_and_exercises_the_checks() {
     let idle: Vec<_> = r
         .checks
         .iter()
-        .filter(|c| c.checked == 0)
+        .filter(|c| c.checked == 0 && c.invariant != WOKEN)
         .map(|c| c.invariant.as_str())
         .collect();
     assert!(idle.is_empty(), "never tested: {idle:?}");
     assert_eq!((r.counts.messages, r.counts.held), (5, 1));
+}
+
+/// Lia's phone comes back after 31 days: one entry of the group is gone, a later one isn't.
+fn after_a_month() -> Vec<Event> {
+    const DAY: u64 = 86_400_000;
+    let mut run = Run::new(world(), 82);
+    let lia = || "lia.phone".to_owned();
+    let say = |id: &str, fixture: &str| Command::Send {
+        from: "mara.phone".into(),
+        to: GROUP.into(),
+        fixture: fixture.into(),
+        id: id.into(),
+    };
+    give(&mut run, &Command::Disconnect { device: lia() }, 1_000);
+    give(&mut run, &say("early", "platform-4"), 30 * DAY + 100_000);
+    give(&mut run, &say("late", "under-the-clock"), DAY);
+    give(&mut run, &Command::Reconnect { device: lia() }, 60_000);
+    run.engine().events().to_vec()
+}
+
+const WOKEN: &str = "closed-phone-woken";
+
+/// Lia's app is closed, and a wake-up brings her a group message.
+#[test]
+fn a_closed_phone_that_nobody_wakes() {
+    let mut run = Run::new(world(), 84);
+    let device = "lia.phone".to_owned();
+    give(&mut run, &Command::Suspend { device }, 5_000);
+    let send = Command::Send {
+        from: "mara.phone".into(),
+        to: GROUP.into(),
+        fixture: "platform-4".into(),
+        id: "m1".into(),
+    };
+    give(&mut run, &send, 60_000);
+    let mut events = run.engine().events().to_vec();
+    let r = judge(&events);
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.findings);
+    assert!(
+        r.checks
+            .iter()
+            .any(|c| c.invariant == WOKEN && c.checked > 0)
+    );
+
+    let push = events[find(&events, Kind::PushSent, "", "lia.phone")].id;
+    events.retain(|e| {
+        e.id < push || e.actor != "lia.phone" && e.device.as_deref() != Some("lia.phone")
+    });
+    red(WOKEN, &events);
+}
+
+#[test]
+fn messages_are_gone_and_nobody_says_so() {
+    let mut events = after_a_month();
+    assert_eq!(judge(&events).outcome, Outcome::Passed);
+    events.retain(|e| e.kind != Kind::Missed);
+    red("no-silent-gap", &events);
+}
+
+#[test]
+fn messages_are_said_to_be_gone_and_are_not() {
+    let mut events = good();
+    let mut e = events[find(&events, Kind::Applied, "", "lia.phone")].clone();
+    e.id = events.last().map_or(0, |l| l.id + 1);
+    e.t = events.last().map_or(0, |l| l.t);
+    e.kind = Kind::Missed;
+    e.outcome = Some("certain".into());
+    events.push(e);
+    red("no-silent-gap", &events);
 }
 
 #[test]

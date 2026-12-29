@@ -36,6 +36,17 @@ secret() { # a 64-hex secret file, made once
   echo "$PWD/$f"
 }
 
+# The push service's key pair, made once. The apps get the public half with the endpoint: they
+# seal their push addresses for private groups to it. No push service runs here.
+push_public() {
+  [ -s "$dir/push-public.hex" ] || {
+    rm -f "$dir/push-key.hex"
+    cargo run -q -p songbird-admin -- reports keygen --out "$dir/push-key.hex" \
+      | tr -d '\r\n' > "$dir/push-public.hex"
+  }
+  cat "$dir/push-public.hex"
+}
+
 if [ "${1:-}" = "invite" ]; then
   # Into the backend's own database when SONGBIRD_DEV_DATABASE names one.
   db=${SONGBIRD_DEV_DATABASE:-songbird}
@@ -75,8 +86,9 @@ TOML
   ca_hex=$(od -An -v -tx1 "$tls/dev-ca.crt" | tr -d ' \n')
   # A partially restarted backend must never advertise the previous pin.
   rm -f "$tls/token-public.hex"
+  push_pub=$(push_public)
   cat > "$tls/endpoint.json" <<JSON
-{"api":"https://$lan:$api_port","api_name":"api.localhost","ws_addr":"$lan:$delivery_port","ws_name":"$lan","billing":"https://$lan:$api_port","proxy":null,"content_relay":"$lan:$content_port","dev_ca":"$ca_hex"}
+{"api":"https://$lan:$api_port","api_name":"api.localhost","ws_addr":"$lan:$delivery_port","ws_name":"$lan","billing":"https://$lan:$api_port","proxy":null,"content_relay":"$lan:$content_port","push_key":"$push_pub","dev_ca":"$ca_hex"}
 JSON
 else
   host=127.0.0.1
@@ -146,7 +158,7 @@ chmod 700 "$dir/mailbox-keys"
 curl -fsS -o /dev/null -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
   --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" http://127.0.0.1:47900/songbird-vault 2>/dev/null || true
 
-push_pub=$(openssl rand -hex 32)
+push_pub=$(push_public)
 cat > "$dir/api.toml" <<TOML
 [common]
 environment = "dev"

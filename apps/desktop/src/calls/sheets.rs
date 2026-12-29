@@ -400,7 +400,7 @@ fn verify(seen: &Seen, l: Look) -> Div {
         "Compare these with the others in the call. If they match, your call is end-to-end encrypted."
             .to_owned()
     } else {
-        let first = seen.title.split_whitespace().next().unwrap_or(&seen.title);
+        let first = songbird_session::first_word(&seen.title);
         format!("Compare these with {first}. If they match, your call is end-to-end encrypted.")
     };
     body.child(

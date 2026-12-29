@@ -300,6 +300,12 @@ itself) and not linked to the sender; envelopes already acknowledged are not sto
 again. The server detects a changed recipient set when the sends share a mailbox partition and returns reason 7. Disjoint partitions may accept the second send as new. A retry after 6 hours may be stored again;
 recipients drop it by the message ID inside the envelope.
 
+A node keeps the last 5 minutes of sends whole in memory. Of older ones it keeps 12 bytes each: 8
+bytes of the keyed hash and where the idempotency topic holds the rest. A send counts as a retry
+only when the whole record in that topic matches. If the topic can't be read at that moment, the
+send is refused as retryable, never stored twice. See
+[the table of sends](../crates/mailbox/src/iggy/retries.rs).
+
 ### 3.3 Delivery and ordering
 
 Each device has a sequence `seq` starting at 1, strictly increasing with no gaps at allocation.
@@ -827,6 +833,11 @@ version u8 (1) | profile_version u64 | access_key [16] | flags u8 (1 anyone may 
 - A pending device may not change it (403 `pending`).
 - `POST /v1/profile/fetch` `{"account": hex}` answers `{"version", "profile": hex}` and is
   throttled per requesting account.
+- An app looks a person up when it first meets them, by a message or a call, when their profile key
+  arrives or changes, and when it reconnects while a lookup is still due. Only a success ends a
+  lookup. A failure is tried again after 1 second, then with doubling waits of at most 5 minutes. A
+  call rings at once and takes the name when it arrives. Until there is one the app shows a plain
+  name that holds nothing of the account ID.
 - Avatars are encrypted by the client and uploaded with `PUT /v1/profile/avatar` (a signed body,
   at most 512 KiB). They are stored in RustFS under a fresh random 32-byte ID (`p/<hex>`), which
   is answered as `{"avatar": hex}` and goes inside the profile blob.
@@ -1691,6 +1702,28 @@ build generation and fresh groups. There is no downgrade negotiation.
   the epoch with the MLS Welcome. On verified removal discard active state
   and retain the removal epoch, revision and sequence. A fresh admission
   must exceed each of these values. The previous history remains local.
+- The byte after the sequence number in POST and EDIT is 1 when the entry is worth
+  a notice: a message, or a call that starts. It is 0 for everything else, such as
+  receipts, reactions, votes, edits and deletions. A 1 wakes the phones that
+  registered an address (§9.3). Any other value is refused. The byte isn't signed
+  and isn't stored: whoever changes it can only wake a phone for nothing, or leave
+  it asleep until the next entry.
+- RECORD answers 204 alike for a place that was never written and for one deleted
+  after 30 days. A device that last knew itself up to date 29 days ago or longer
+  must not take 204 for the end. It checks HEAD with its current read key, then
+  reads a bounded number of later places. If the key no longer opens the head, a
+  later place answers, or a send at the next place is refused although nothing can
+  be read there, entries are gone. The device keeps its last verified state, says
+  so in the chat, fails what waits to be sent and neither reads nor sends more. If
+  nothing proves it either way, the chat says that messages may be missing. An
+  entry read at the next place clears that: entries expire oldest first. See
+  [gap detection](../crates/app-core/src/mls/private/gap.rs).
+- The way back is a fresh `PG1J`. A member who may manage members removes the
+  device's account and adds it again. With proven missing entries a device accepts
+  such an invitation in place of its old state without seeing its own removal.
+  Without that proof it holds the invitation until it has read the removal. The
+  returning account starts as an ordinary member. The owner can't be removed, so
+  an owner whose only device missed entries needs a new group.
 - Linking does not copy active membership. A device with Add authority
   may explicitly invite newly listed devices on its own account. Require
   the signed list to retain all previously enrolled devices for that account.
@@ -2386,6 +2419,39 @@ registration removes it. Transient failures return to the queue with the
 provider's retry delay when available. Permanent failures go to the dead-letter
 queue. See the [provider outage procedure](RUNBOOKS/jobs-push-api-worker.md#push-provider-outage-or-rate-limiting)
 and the [registration integration test](../services/api/tests/api_live.rs).
+
+### 9.3 Private groups
+
+The service doesn't know who is in a private group. It can wake only the devices that left an
+address with it, on the anonymous connection of §6, for one group at one revision.
+
+- **The address.** The app seals the registration of §9.1 to the push service's public key, bound to
+  the group and its revision, and padded to one length for every provider. An address that doesn't
+  fit isn't registered: an FCM token over 507 bytes, or a Web Push endpoint over about 428. The key
+  comes with the app and never from the API, which could otherwise name a key of its own. An app
+  that knows no key for its server registers nothing.
+- **When.** After each change the device has verified, at a random moment within 30 seconds, or 8 in
+  a notification pass. An app that is being put away reads its groups once more and registers at
+  once. A repeat of the same bytes changes nothing. A muted, archived or left group registers
+  nothing. An address registered before the mute stays until the next change and shows nothing.
+- **A new entry** with the notice byte queues one job for each address, spread over 2 seconds. A
+  burst is one wake-up at once and one at its end. The debounce of §9.2 is per opened address, so a
+  phone in several busy groups isn't woken once for each. A job holds the sealed address and the
+  hash it is bound to, never the group.
+- **A change of members ends the addresses.** In the same transaction they are set aside for one last
+  wake-up. The phones read the change and register again. A removed member gets that one wake-up and
+  can't register again. The same happens 25 days after the oldest address of the set.
+- **Confirmation.** A device isn't told why it was woken. When a wake-up brings nothing new, it sends
+  registrations again that were confirmed a day ago or longer. An app that opens does so after a week.
+- **The push** is the constant one of §9.2. The phone reads its groups, for at most 10 seconds and the
+  latest chats first, decrypts, and its own rules decide what shows. The sender's other devices find
+  their own message and show nothing.
+- **Refused addresses.** The push service remembers, hashed and in memory, an address the provider no
+  longer knows. It can't delete the registry's copy, which goes with the next change or after 30 days
+  at most. A wake-up that keeps failing is dropped, not kept as a dead letter.
+
+See [registration](../crates/app-core/src/mls/private/wake.rs), the [wake-up task](../services/api/src/group_wake.rs)
+and the [tests over real services](../crates/songbird-ffi/tests/group_notifications.rs).
 
 ## 10. Settings sync and presence
 

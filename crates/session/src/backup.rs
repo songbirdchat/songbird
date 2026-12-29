@@ -1141,31 +1141,6 @@ pub(crate) fn import_into(
     Ok(fresh)
 }
 
-/// Fetches the profiles of accounts whose keys a restore or the history brought, one after
-/// another (the screens are told every few), so each shows with their current name and photo
-/// without anyone writing again.
-pub(crate) fn refresh_profiles(
-    handle: &tokio::runtime::Handle,
-    actor: &Actor,
-    net: &CoreNet,
-    views: &Arc<crate::views::Views>,
-    accounts: Vec<[u8; 16]>,
-) {
-    if accounts.is_empty() {
-        return;
-    }
-    let (actor, net, views) = (actor.clone(), net.clone(), Arc::clone(views));
-    handle.spawn(async move {
-        for (n, account) in accounts.into_iter().enumerate() {
-            crate::profile::refresh(&actor, &net, account).await;
-            if n % 8 == 7 {
-                views.touch();
-            }
-        }
-        views.touch();
-    });
-}
-
 // ---------------------------------------------------------------------- account recovery
 
 /// A recovery token for `account` and the device it names (`POST /v1/account/recover/token`).
@@ -1404,13 +1379,12 @@ async fn apply(
         .with(move |m| import_into(&mut m.store, &records, &media))
         .await?
         .map_err(|_| refused("Your messages couldn't be written on this device."))?;
-    refresh_profiles(
-        &shared.handle,
-        &session.actor,
-        &session.net,
-        &shared.views,
-        fresh,
-    );
+    // Each shows with their current name and photo without anyone writing again.
+    let asker =
+        crate::lookup::Asker::new(&session.actor, &session.net, &shared.views, &shared.events);
+    for account in fresh {
+        crate::lookup::ask(&asker, account, crate::lookup::Why::News);
+    }
     // A copy of history grants no membership. Only a verified Welcome can join.
     crate::services::apply_synced(
         &session.actor,
@@ -1420,7 +1394,7 @@ async fn apply(
         &keys,
     )
     .await;
-    crate::groups::sync(&session.actor).await;
+    crate::groups::sync(&session.actor, &crate::groups::Limit::none()).await;
     shared.views.touch();
     Ok(summary)
 }

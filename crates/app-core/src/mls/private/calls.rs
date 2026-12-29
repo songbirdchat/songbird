@@ -11,7 +11,7 @@ use songbird_proto::private_group::rpc;
 
 impl<N: Net> Messenger<N> {
     pub(crate) async fn private_call_ticket(
-        &self,
+        &mut self,
         g: [u8; 16],
         join: Option<[u8; 16]>,
         video: bool,

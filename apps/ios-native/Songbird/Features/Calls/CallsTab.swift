@@ -50,7 +50,7 @@ func callLength(_ secs: UInt32) -> String {
 }
 
 extension CallEntry {
-    @MainActor var title: String { AppModel.shared.chat(chat)?.displayTitle ?? (group ? "Group call" : "Call link") }
+    @MainActor var title: String { AppModel.shared.chat(chat)?.displayTitle ?? (group ? "Group call" : AppModel.shared.name(of: chat)) }
 }
 
 /// The Calls tab: call links, recent calls (all or missed), a call's info, the new

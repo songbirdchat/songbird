@@ -14,7 +14,11 @@ use songbird_chat_state::receipts;
 use songbird_delivery_rules::limits::MAX_ENVELOPE_AGE;
 use songbird_proto::private_group::rpc;
 
-use crate::engine::settings::{NETWORK_RETRY_MS, POLL_MS, SYNC_ROUNDS};
+use crate::calls::Signal;
+use crate::engine::settings::{
+    ADDRESSES_LAST_MS, CONFIRM_OPENED_MS, CONFIRM_WOKEN_MS, NETWORK_RETRY_MS, POLL_MS, REGISTER_MS,
+    REGISTER_PASS_MS, SYNC_ROUNDS, WAKE_SPREAD_MS,
+};
 use crate::engine::{
     App, Ask, Body, Chat, Engine, Packet, Reply, Target, Task, envelope, ms, packet_of,
 };
@@ -55,14 +59,23 @@ pub(crate) struct Log {
     pub(crate) epoch: u64,
     pub(crate) last: u64,
     pub(crate) slots: BTreeMap<u64, Slot>,
+    /// Whose addresses it holds, for this epoch only. The service sees how many there are; the
+    /// model writes down whose, to know which phone the push service will reach.
+    addresses: BTreeSet<usize>,
+    /// Since when it holds any.
+    since: u64,
 }
 
-impl Default for Log {
-    fn default() -> Self {
+impl Log {
+    /// A group that has existed for a while: its devices left their addresses long ago.
+    pub(crate) fn of(all: &Leaves, world: &crate::world::World) -> Self {
+        let woken = |d: &usize| world.devices[*d].platform.is_woken_by_push();
         Self {
             epoch: 1,
             last: 0,
             slots: BTreeMap::new(),
+            addresses: all.leaves.iter().copied().filter(woken).collect(),
+            since: 0,
         }
     }
 }
@@ -79,6 +92,32 @@ pub(crate) struct Member {
     pub(crate) active: bool,
     /// It has said that it waits for a change's keys.
     waits_keys: bool,
+    /// When it last knew that it had read everything.
+    known_at: u64,
+    /// What its chat says about messages that are gone.
+    pub(crate) gap: Option<Gap>,
+    /// The epoch it left its address for, and when it last did.
+    registered: u64,
+    registered_at: u64,
+}
+
+/// What a chat's history lacks (`app-core`'s `mls::private::gap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gap {
+    /// Away too long to know.
+    Possible,
+    /// Entries are gone. Nothing newer is read or sent without a new invitation.
+    Certain,
+}
+
+/// Away for this long, an empty next slot may be one that was thrown away: a day less than the
+/// log keeps them.
+const AWAY_MS: u64 = 29 * 24 * 3_600 * 1_000;
+
+/// The slots after the next one that a device looks at, close together first.
+fn further(k: u64) -> Option<u64> {
+    let next = (k + 1).max(k + k / 2);
+    (next <= 100_000).then_some(next)
 }
 
 /// Something for the group, durable on its device until read back.
@@ -122,8 +161,24 @@ pub(crate) struct Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Reading,
+    /// After an empty slot and a long absence: whether the group is still at this epoch.
+    Checking,
+    /// Whether anything can be read this many slots after the next one.
+    Further(u64),
     Posting,
     Changing,
+    /// Leaving its address, for this epoch.
+    Registering(u64),
+}
+
+/// What the service knows an entry by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// Its author said that it is worth a notice.
+    Notice,
+    Silent,
+    /// A change of members.
+    Change,
 }
 
 /// A group's ID in this run.
@@ -154,8 +209,8 @@ fn number(b: &mut &[u8]) -> Option<u64> {
 /// The bytes of a change before its entry: positions, then fields this model leaves at zero.
 const ADD_HEAD: usize = 280;
 const MEMBERS_HEAD: usize = 344;
-/// A post's: its position and a 64-byte signature.
-const POST_HEAD: usize = 88;
+/// A post's: its position, whether it is worth a notice, and a 64-byte signature.
+const POST_HEAD: usize = 89;
 
 impl Engine {
     pub(crate) fn logs(&self) -> &[Log] {
@@ -175,6 +230,10 @@ impl Engine {
             seq: 0,
             active: true,
             waits_keys: false,
+            known_at: 0,
+            gap: None,
+            registered: 1,
+            registered_at: 0,
         }
     }
 
@@ -309,9 +368,6 @@ impl Engine {
 
     /// `groups::sync`: every group, after a connection.
     pub(crate) fn sync_all(&mut self, d: usize, cause: u64) {
-        if self.devices[d].pass {
-            return;
-        }
         let all: Vec<usize> = self.devices[d]
             .disk
             .groups
@@ -321,6 +377,79 @@ impl Engine {
             .collect();
         for g in all {
             self.look(d, g, cause);
+            self.register_later(d, g);
+        }
+    }
+
+    // ------------------------------------------------------------ wake-ups
+
+    /// The device leaves its address with a group whose current members it knows, at a random
+    /// moment: members who read a change together don't answer it together.
+    pub(crate) fn register_later(&mut self, d: usize, g: usize) {
+        let dev = &self.devices[d];
+        if dev.app != App::Running || !self.owes_address(d, g) {
+            return;
+        }
+        let within = match (dev.leaves_by, dev.pass) {
+            (Some(_), _) => 1,
+            (None, true) => REGISTER_PASS_MS,
+            (None, false) => REGISTER_MS,
+        };
+        let life = dev.life;
+        if self.devices[d].registers.insert(g) {
+            let wait = 1 + self.wakes.below(within);
+            self.after(
+                wait,
+                Task::Register {
+                    device: d,
+                    life,
+                    group: g,
+                },
+            );
+        }
+    }
+
+    /// It hasn't left its address for the members the group has now, or long ago: the service may
+    /// have dropped it since.
+    fn owes_address(&self, d: usize, g: usize) -> bool {
+        let confirm = if self.devices[d].pass {
+            CONFIRM_WOKEN_MS
+        } else {
+            CONFIRM_OPENED_MS
+        };
+        let woken = self.world.devices[d].platform.is_woken_by_push();
+        self.mine(d, g).is_some_and(|m| {
+            woken
+                && m.gap.is_none()
+                && m.leaves.contains(&d)
+                && (m.registered != m.epoch || self.now.saturating_sub(m.registered_at) >= confirm)
+        })
+    }
+
+    /// The service ends the addresses it has held for 25 days as a change of members does.
+    pub(crate) fn on_addresses_end(&mut self, g: usize, since: u64) {
+        let log = &self.server.groups[g];
+        if log.since != since || log.addresses.is_empty() {
+            return;
+        }
+        if !self.forgets_addresses(true) {
+            self.wake_group(g, 0);
+        }
+        self.server.groups[g].addresses.clear();
+    }
+
+    pub(crate) fn on_register(&mut self, d: usize, g: usize) {
+        // After a look at the log: the address is for the members the group has now.
+        if self.devices[d].registers.contains(&g) {
+            self.look(d, g, 0);
+        }
+    }
+
+    /// Wakes every address of a group. Nothing in it says which group, or why.
+    fn wake_group(&mut self, g: usize, cause: u64) {
+        for device in self.server.groups[g].addresses.clone() {
+            let wait = 1 + self.wakes.below(WAKE_SPREAD_MS);
+            self.after(wait, Task::GroupWake { device, cause });
         }
     }
 
@@ -440,7 +569,9 @@ impl Engine {
     pub(crate) fn writing(&self, d: usize) -> Option<String> {
         let s = self.devices[d].sync.as_ref()?;
         let p = match s.stage {
-            Stage::Reading => return None,
+            Stage::Reading | Stage::Checking | Stage::Further(_) | Stage::Registering(_) => {
+                return None;
+            }
             Stage::Posting => {
                 self.devices[d]
                     .disk
@@ -510,7 +641,43 @@ impl Engine {
                     }
                 }
             }
-            (Stage::Reading, 204) => self.at_the_end(d, &s, cause),
+            (Stage::Reading, 204) => {
+                if self.away_too_long(d, s.group) {
+                    self.check_head(d, &s);
+                } else {
+                    if let Some(m) = self.devices[d].disk.groups.get_mut(&s.group) {
+                        m.known_at = self.now;
+                    }
+                    self.at_the_end(d, &s, cause);
+                }
+            }
+            // Its key still opens the head: no change was missed. Perhaps messages were.
+            (Stage::Checking, 200) => self.read_further(d, &s, 1),
+            // Its key is an old one, or a later entry is there and the next one isn't.
+            (Stage::Checking, 204) | (Stage::Further(_), 200) => {
+                self.missed(d, s.group, Gap::Certain, cause);
+                self.at_the_end(d, &s, cause);
+            }
+            (Stage::Further(k), 204) => {
+                if let Some(next) = further(k) {
+                    self.read_further(d, &s, next);
+                } else {
+                    self.missed(d, s.group, Gap::Possible, cause);
+                    self.at_the_end(d, &s, cause);
+                }
+            }
+            (Stage::Registering(epoch), 200) => {
+                if let Some(m) = self.devices[d].disk.groups.get_mut(&s.group) {
+                    m.registered = epoch;
+                    m.registered_at = self.now;
+                }
+                self.end_sync(d, cause);
+            }
+            // The members changed meanwhile: read that, and answer it in its turn.
+            (Stage::Registering(_), 409) => {
+                self.register_later(d, s.group);
+                self.read_slot(d);
+            }
             // A taken slot is read back like one's own: it says who won.
             (Stage::Posting | Stage::Changing, 200 | 409) => {
                 if let Some(s) = self.devices[d].sync.as_mut() {
@@ -521,6 +688,77 @@ impl Engine {
             _ => {
                 self.sync_failed(d);
                 self.pump(d, cause);
+            }
+        }
+    }
+
+    /// Whether an empty slot may be one that was thrown away.
+    fn away_too_long(&self, d: usize, g: usize) -> bool {
+        #[cfg(feature = "planted-defects")]
+        if self.has(crate::engine::Defect::TrustsSilence) {
+            return false;
+        }
+        // An app that is there asks all the time (see `poll_later`): once it has caught up, it
+        // knows for as long as it stays.
+        let dev = &self.devices[d];
+        self.mine(d, g).is_some_and(|m| {
+            m.gap.is_none()
+                && m.known_at < dev.connected_at
+                && self.now.saturating_sub(m.known_at.max(dev.followed_until)) >= AWAY_MS
+        })
+    }
+
+    fn check_head(&mut self, d: usize, s: &Sync) {
+        let Some(epoch) = self.mine(d, s.group).map(|m| m.epoch) else {
+            return;
+        };
+        let wire = rpc::encode(rpc::HEAD, group_id(s.group), &[&access(s.group, epoch)]);
+        self.write(d, Stage::Checking, wire, s.cause);
+    }
+
+    fn read_further(&mut self, d: usize, s: &Sync, k: u64) {
+        let Some((epoch, seq)) = self.mine(d, s.group).map(|m| (m.epoch, m.seq)) else {
+            return;
+        };
+        let wire = rpc::record(
+            group_id(s.group),
+            epoch,
+            seq + 1 + k,
+            &access(s.group, epoch),
+        );
+        self.write(d, Stage::Further(k), wire, s.cause);
+    }
+
+    /// The chat says that messages are gone, or may be.
+    fn missed(&mut self, d: usize, g: usize, gap: Gap, cause: u64) {
+        let alias = self.world.groups[g].alias.clone();
+        if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
+            m.gap = Some(gap);
+            m.known_at = self.now;
+        }
+        let id = self.see_at(Kind::Missed, d, &[cause], |e| {
+            e.chat = Some(alias);
+            e.outcome = Some(
+                if gap == Gap::Certain {
+                    "certain"
+                } else {
+                    "possible"
+                }
+                .into(),
+            );
+        });
+        if gap == Gap::Certain {
+            // What waited was sealed to a group this device can't follow.
+            while let Some(i) = self.devices[d].disk.posts.iter().position(|x| x.group == g) {
+                self.drop_post(d, i, "missed", id);
+            }
+            if self.devices[d]
+                .disk
+                .change
+                .as_ref()
+                .is_some_and(|c| c.group == g)
+            {
+                self.devices[d].disk.change = None;
             }
         }
     }
@@ -554,7 +792,7 @@ impl Engine {
         }
         loop {
             let Some(i) = self.devices[d].disk.posts.iter().position(|p| p.group == g) else {
-                self.end_sync(d, cause);
+                self.leave_address(d, g, epoch, cause);
                 return;
             };
             let post = self.devices[d].disk.posts[i].clone();
@@ -573,7 +811,7 @@ impl Engine {
                             e.item = Some(label);
                         });
                     }
-                    self.end_sync(d, cause);
+                    self.leave_address(d, g, epoch, cause);
                     return;
                 }
                 // Never a receipt to someone it wasn't meant for.
@@ -599,10 +837,33 @@ impl Engine {
                 e.item = Some(label);
                 e.n = Some(attempts);
             });
-            let wire = rpc::post(group_id(g), epoch, epoch, seq, &[0; 64], &envelope(packet));
+            let notify = match &self.packets[packet].body {
+                Body::Message(_) => true,
+                Body::Call { signal, .. } => *signal == Signal::Offer,
+                _ => false,
+            };
+            let slot = rpc::Slot {
+                epoch,
+                rev: epoch,
+                seq,
+                notify,
+            };
+            let wire = rpc::entry(rpc::POST, group_id(g), slot, &[0; 64], &envelope(packet));
             self.write(d, Stage::Posting, wire, id);
             return;
         }
+    }
+
+    /// Nothing is left to do in a group: the device leaves its address, if its moment came.
+    fn leave_address(&mut self, d: usize, g: usize, epoch: u64, cause: u64) {
+        let due = self.devices[d].registers.remove(&g) && self.owes_address(d, g);
+        if !due {
+            self.end_sync(d, cause);
+            return;
+        }
+        let address = [0; rpc::ADDRESS_LEN];
+        let wire = rpc::wake(group_id(g), epoch, &access(g, epoch), &address);
+        self.write(d, Stage::Registering(epoch), wire, cause);
     }
 
     fn write(&mut self, d: usize, stage: Stage, wire: Vec<u8>, cause: u64) {
@@ -726,6 +987,9 @@ impl Engine {
         });
         if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
             m.seq = seq;
+            // It is still there, so all that came after it is too.
+            m.gap = None;
+            m.known_at = self.now;
         }
         match packet.body {
             Body::Commit => self.follow(d, g, &packet, id),
@@ -875,7 +1139,10 @@ impl Engine {
             self.enqueue_packet(
                 d,
                 Packet {
-                    body: Body::Keys { group: g },
+                    body: Body::Keys {
+                        group: g,
+                        welcome: kind == "welcome",
+                    },
                     from: d,
                     label: format!("{}:{kind}:{who}", packet.label),
                     chat: Chat::Direct(*p),
@@ -898,17 +1165,30 @@ impl Engine {
         if known.is_some_and(|m| m.epoch >= packet.epoch) {
             return;
         }
-        if known.is_some_and(|m| m.active) {
+        // With entries gone, only an invitation goes on: the keys of a change can't be checked.
+        let lost = known.is_some_and(|m| m.active && m.gap == Some(Gap::Certain));
+        let welcome = matches!(packet.body, Body::Keys { welcome: true, .. });
+        if lost && !welcome {
+            return;
+        }
+        if known.is_some_and(|m| m.active) && !lost {
             self.devices[d].disk.keys.insert((g, packet.epoch));
         } else {
             // New here, or back: from the entry after the one that added it.
+            let now = self.now;
             self.learn_group(d, g, &packet.members, packet.epoch, cause);
             if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
                 m.seq = packet.position;
                 m.active = true;
+                m.gap = None;
+                m.known_at = now;
             }
         }
-        self.poll_later(d, g);
+        if self.devices[d].pass {
+            self.look(d, g, cause);
+        } else {
+            self.poll_later(d, g);
+        }
     }
 
     fn take_post(&mut self, d: usize, m: usize, cause: u64) {
@@ -948,6 +1228,50 @@ impl Engine {
                 };
                 self.serve_slot(r, g, (epoch, seq), b, cause);
             }
+            rpc::HEAD => {
+                let epoch = self.server.groups[g].epoch;
+                let (status, body) = if !self.server.store_up {
+                    (503, Bytes::new())
+                } else if b == access(g, epoch) {
+                    (200, epoch.to_be_bytes().repeat(2).into())
+                } else {
+                    (204, Bytes::new())
+                };
+                self.log_answer(r, status, body, cause);
+            }
+            rpc::WAKE => {
+                let Some(epoch) = number(&mut b) else {
+                    return;
+                };
+                let from = self.requests[r].device;
+                let now = self.now;
+                let log = &mut self.server.groups[g];
+                let first = log.addresses.is_empty();
+                let status = if !self.server.store_up {
+                    503
+                } else if log.epoch == epoch && b.starts_with(&access(g, epoch)) {
+                    log.addresses.insert(from);
+                    200
+                } else {
+                    409
+                };
+                if status == 200 && first {
+                    self.server.groups[g].since = now;
+                    let end = Task::AddressesEnd {
+                        group: g,
+                        since: now,
+                    };
+                    self.after(ADDRESSES_LAST_MS, end);
+                }
+                if status == 200 {
+                    let alias = self.world.groups[g].alias.clone();
+                    self.see(Kind::AddressKept, "log", &[cause], |e| {
+                        e.chat = Some(alias);
+                        e.n = Some(epoch);
+                    });
+                }
+                self.log_answer(r, status, Bytes::new(), cause);
+            }
             rpc::POST | rpc::ADD | rpc::MEMBERS => {
                 let head = match frame.kind {
                     rpc::POST => POST_HEAD,
@@ -962,7 +1286,14 @@ impl Engine {
                 let Some(p) = b.get(head - 24..).and_then(packet_of) else {
                     return;
                 };
-                self.append(r, g, (epoch, after), p, frame.kind != rpc::POST, cause);
+                let what = if frame.kind != rpc::POST {
+                    Entry::Change
+                } else if frame.notifies() {
+                    Entry::Notice
+                } else {
+                    Entry::Silent
+                };
+                self.append(r, g, (epoch, after), p, what, cause);
             }
             _ => self.log_answer(r, 400, Bytes::new(), cause),
         }
@@ -986,8 +1317,16 @@ impl Engine {
     }
 
     /// Appends at exactly the next slot, or says the slot is taken.
-    fn append(&mut self, r: usize, g: usize, at: (u64, u64), p: usize, change: bool, cause: u64) {
-        let (epoch, after) = at;
+    fn append(
+        &mut self,
+        r: usize,
+        g: usize,
+        (epoch, after): (u64, u64),
+        p: usize,
+        what: Entry,
+        cause: u64,
+    ) {
+        let change = what == Entry::Change;
         let d = self.requests[r].device;
         let label = self.packets[p].label.clone();
         let refused = self.fault(
@@ -1028,7 +1367,12 @@ impl Engine {
                     event: id,
                 },
             );
+            if what != Entry::Silent && !self.forgets_addresses(change) {
+                self.wake_group(g, id);
+            }
             if change {
+                // They were for the members before it: that was their last wake-up.
+                self.server.groups[g].addresses.clear();
                 self.changed(d, g, p, id);
             }
             for x in 0..self.devices.len() {
@@ -1058,6 +1402,20 @@ impl Engine {
             return;
         }
         self.log_answer(r, 200, Bytes::new(), done);
+    }
+
+    #[cfg_attr(
+        not(feature = "planted-defects"),
+        allow(clippy::unused_self, reason = "a planted defect reads it")
+    )]
+    fn forgets_addresses(&self, change: bool) -> bool {
+        #[cfg(feature = "planted-defects")]
+        return change && self.has(crate::engine::Defect::ForgetsAddresses);
+        #[cfg(not(feature = "planted-defects"))]
+        {
+            let _ = change;
+            false
+        }
     }
 
     /// What a change was, for whoever watches: its author knows, the service doesn't.

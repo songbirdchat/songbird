@@ -347,15 +347,16 @@ impl Registry {
         result
     }
 
-    /// Remove expired encrypted entries, including their old read hashes.
+    /// Remove expired encrypted entries, including their old read hashes, and have phones
+    /// renew addresses that are about to expire.
     ///
     /// # Errors
     /// Database unavailable.
     pub async fn purge_private_groups(&self) -> Result<()> {
         self.db
-            .exec("DELETE pg1_request WHERE at <= time::now() - 7d; DELETE pg1_link WHERE expires <= time::now(); DELETE pg1_entry WHERE at <= time::now() - 30d; DELETE pg1_wake WHERE at <= time::now() - 30d;", vec![])
+            .exec("DELETE pg1_request WHERE at <= time::now() - 7d; DELETE pg1_link WHERE expires <= time::now(); DELETE pg1_entry WHERE at <= time::now() - 30d; DELETE pg1_wake WHERE at <= time::now() - 30d; DELETE pg1_last WHERE at <= time::now() - 7d;", vec![])
             .await?;
-        Ok(())
+        self.renew_private_wakes().await
     }
 }
 
@@ -496,6 +497,36 @@ fn verify(key: &[u8; 32], input: &[u8], signature: &[u8; 64]) -> Result<()> {
     }
 }
 
+/// Order the commit, move the addresses of the revision it ends to their last wake-up, and
+/// publish the next epoch's keys: all or nothing.
+const COMMIT: &str = concat!(
+    "BEGIN TRANSACTION;
+             LET $h = (SELECT epoch, rev, seq FROM ONLY pg1_head:[$g]);
+             IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $prev { THROW 'songbird:stale' };
+             IF $join {
+                LET $l = (SELECT grp,max,uses,approval,expires FROM ONLY pg1_link:[$link]);
+                LET $q = (SELECT grp,at FROM ONLY pg1_request:[$link,$req]);
+                IF $l = NONE OR $l.grp != $g OR $l.uses >= $l.max OR $l.expires <= time::now()
+                  OR ($l.approval AND !$approved) OR $q = NONE OR $q.grp != $g OR $q.at <= time::now() - 7d { THROW 'songbird:stale' };
+                UPDATE pg1_link:[$link] SET uses+=1 RETURN NONE;
+                IF $l.uses + 1 >= $l.max {
+                    DELETE pg1_request WHERE grp=$g AND record::id(id)[0]=$link RETURN NONE;
+                } ELSE {
+                    DELETE pg1_request:[$link,$req] RETURN NONE;
+                };
+             };
+             IF array::len($revoked) > 0 {
+                DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+                DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+             };
+             CREATE pg1_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
+             ",
+    wake::last_wake!(),
+    "
+             UPDATE pg1_head:[$g] SET epoch+=1, rev+=1, seq=$s, access=$next, roles=$roles, last=$winner RETURN NONE;
+             COMMIT TRANSACTION;"
+);
+
 impl Registry {
     /// Order an encrypted commit and publish the next epoch's capabilities atomically.
     /// The closing commit remains readable with the old epoch's read key only.
@@ -565,32 +596,9 @@ impl Registry {
         let revoked = change.revoked()?;
         let roles = change.next.roles();
         let entry = repair::encode(change, pos, signature, admin);
-        let sql = "BEGIN TRANSACTION;
-             LET $h = (SELECT epoch, rev, seq FROM ONLY pg1_head:[$g]);
-             IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $prev { THROW 'songbird:stale' };
-             IF $join {
-                LET $l = (SELECT grp,max,uses,approval,expires FROM ONLY pg1_link:[$link]);
-                LET $q = (SELECT grp,at FROM ONLY pg1_request:[$link,$req]);
-                IF $l = NONE OR $l.grp != $g OR $l.uses >= $l.max OR $l.expires <= time::now()
-                  OR ($l.approval AND !$approved) OR $q = NONE OR $q.grp != $g OR $q.at <= time::now() - 7d { THROW 'songbird:stale' };
-                UPDATE pg1_link:[$link] SET uses+=1 RETURN NONE;
-                IF $l.uses + 1 >= $l.max {
-                    DELETE pg1_request WHERE grp=$g AND record::id(id)[0]=$link RETURN NONE;
-                } ELSE {
-                    DELETE pg1_request:[$link,$req] RETURN NONE;
-                };
-             };
-             IF array::len($revoked) > 0 {
-                DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
-                DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
-             };
-             CREATE pg1_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
-             DELETE pg1_wake:[$g] RETURN NONE;
-             UPDATE pg1_head:[$g] SET epoch+=1, rev+=1, seq=$s, access=$next, roles=$roles, last=$winner RETURN NONE;
-             COMMIT TRANSACTION;";
         let result = self
             .retry(
-                sql,
+                COMMIT,
                 || {
                     vec![
                         var("join", Value::Bool(admission.is_some())),
@@ -608,6 +616,7 @@ impl Registry {
                         var("next", bytes(&change.next.read)),
                         var("roles", bytes(&roles)),
                         var("winner", bytes(&winner)),
+                        var("bind", wake::bind(g, pos.rev)),
                     ]
                 },
                 stale,
@@ -706,15 +715,19 @@ impl Registry {
         let mut record = v.statement(g);
         verify(&head.keys.admin, &record, signature)?;
         record.extend(signature);
-        let sql = "BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
              LET $h = (SELECT epoch, rev, seq, last FROM ONLY pg1_head:[$g]);
              IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $s OR $h.last != $w { THROW 'songbird:stale' };
              LET $ent = (SELECT access, epoch, at FROM ONLY pg1_entry:[$g,$s]);
              IF $ent = NONE OR $ent.access != $a OR $ent.epoch != $e - 1 OR $ent.at <= time::now() - 30d { THROW 'songbird:stale' };
              UPDATE pg1_entry:[$g,$s] SET body=$b RETURN NONE;
-             DELETE pg1_wake:[$g] RETURN NONE;
+             ",
+            wake::last_wake!(),
+            "
              UPDATE pg1_head:[$g] SET epoch-=1, rev+=1, access=$a, last=$z RETURN NONE;
-             COMMIT TRANSACTION;";
+             COMMIT TRANSACTION;"
+        );
         self.retry(
             sql,
             || {
@@ -727,6 +740,7 @@ impl Registry {
                     var("a", bytes(&v.previous)),
                     var("b", bytes(&record)),
                     var("z", bytes(&[0; 32])),
+                    var("bind", wake::bind(g, v.pos.rev)),
                 ]
             },
             stale,

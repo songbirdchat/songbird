@@ -311,6 +311,7 @@ object AppModel {
             if (!ready) return@read
             chats = if (l.chats.isEmpty() && chats.isNotEmpty()) core.chatList().chats else l.chats
             Notices.updateBadge()
+            chat.songbird.app.calls.CallCenter.named()
         }
         read(core.conversations()) { conversation = it }
         read(core.settingsChanges()) { adopt(it) }
@@ -442,7 +443,7 @@ object AppModel {
      * and Cy are typing…", "Ana, Bo and 2 others are typing…". First names, as previews use them.
      */
     fun typingLine(chat: ByteArray): String {
-        val names = typists(chat).map { firstName(name(it)) }
+        val names = typists(chat).map { firstWord(name(it)) }
         return when (names.size) {
             0 -> ""
             1 -> "${names[0]} is typing…"
@@ -451,13 +452,6 @@ object AppModel {
             else -> "${names[0]}, ${names[1]} and ${names.size - 2} others are typing…"
         }
     }
-
-    /**
-     * A first name; an @username, or the core's "Songbird user 1a2b3c" for someone with no
-     * name, stays whole (its first word alone would make everyone "Songbird").
-     */
-    fun firstName(name: String) =
-        if (name.startsWith("@") || name.startsWith("Songbird user ")) name else name.substringBefore(' ')
 
     /**
      * A nudge came (the core already dropped it if nudges are off for them): a buzz, unless this
@@ -494,6 +488,7 @@ object AppModel {
             if (asking[key] === request) {
                 asking.remove(key)
                 if (contact != null) people[key] = contact
+                chat.songbird.app.calls.CallCenter.named()
             }
         }
         return null
@@ -508,7 +503,7 @@ object AppModel {
 
     /**
      * The name to show for an account: a saved contact's, else their profile's, else their
-     * @username, else the chat's title.
+     * @username, else the chat's title, else a plain stand-in.
      */
     fun name(account: ByteArray): String {
         if (account sameAs me) return "You"
@@ -520,7 +515,7 @@ object AppModel {
         if (!person?.name.isNullOrEmpty()) return person!!.name
         chats.firstOrNull { it.id sameAs account && it.title.isNotEmpty() }?.let { return it.title }
         if (!username.isNullOrEmpty()) return "@$username"
-        return "Someone"
+        return NO_NAME
     }
 
     /** The chat-list stream and Ready can arrive in either order. Use the core snapshot
@@ -716,6 +711,7 @@ object AppModel {
             billing = ep.billing,
             proxy = ProxySetting.address,
             contentRelay = ep.contentRelay,
+            pushKey = null, // Songbird's own comes with the core
             media = true,
             devCa = null,
         )

@@ -360,11 +360,11 @@ pub fn archived(chats: &[ChatItem]) -> (usize, bool) {
 }
 
 /// The first word of a name that has a letter or a digit ("🏡 Familia Pop" → "Familia"). An
-/// @username, or the core's "Songbird user 1a2b3c" for someone with no name, stays whole: its
-/// first word alone would make everyone "Songbird".
+/// @username, or the core's stand-in for someone with no name, stays whole: its first word alone
+/// would make everyone "Songbird".
 #[must_use]
 pub fn first_name(name: &str) -> String {
-    if name.starts_with('@') || name.starts_with("Songbird user ") {
+    if name.starts_with('@') || name == songbird_session::NO_NAME {
         return name.to_owned();
     }
     name.split_whitespace()
@@ -516,6 +516,7 @@ mod tests {
             id: [n; 16],
             kind: ChatKind::Direct,
             left_group: false,
+            missed: false,
             title: title.into(),
             last_ms: u64::from(n) * 1000,
             preview: "Hello".into(),
@@ -648,8 +649,8 @@ mod tests {
             "Ana and Bo are typing…"
         );
         assert_eq!(
-            typing_words(&names(&["Songbird user 1a2b3c", "@bo"])),
-            "Songbird user 1a2b3c and @bo are typing…"
+            typing_words(&names(&[songbird_session::NO_NAME, "@bo"])),
+            "Songbird user and @bo are typing…"
         );
         assert_eq!(
             typing_words(&names(&["Ana", "Bo", "Cy"])),

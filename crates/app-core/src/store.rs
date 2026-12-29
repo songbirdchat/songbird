@@ -210,6 +210,9 @@ impl SentAs {
 
 /// The chat notice code for "the server refused sealed delivery here".
 pub const NOTICE_SEALED_REFUSED: u8 = 6;
+/// The notice kind for messages deleted before this device read them (count 1), or that may
+/// have been (count 0).
+pub const NOTICE_MISSED: u8 = 8;
 /// Unexplained refusals in one chat before the user is told.
 const REFUSALS_TO_TELL: i64 = 3;
 /// …within this long (a day).
@@ -1801,6 +1804,15 @@ impl Store {
         Ok(())
     }
 
+    /// Takes back the line of `kind` placed in `chat` at `at_ms`.
+    pub fn remove_chat_notice(&self, chat: &[u8; 16], at_ms: u64, kind: u8) -> Result<()> {
+        db(self.db.execute(
+            "DELETE FROM chat_notices WHERE chat = ?1 AND at_ms = ?2 AND kind = ?3",
+            params![&chat[..], i64::try_from(at_ms).unwrap_or(i64::MAX), kind],
+        ))?;
+        Ok(())
+    }
+
     /// `chat`'s security lines since `since_ms`, oldest first: (`at_ms`, kind, count, who).
     pub fn chat_notices(&self, chat: &[u8; 16], since_ms: u64) -> Result<Vec<ChatNoticeRow>> {
         let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
@@ -2441,13 +2453,14 @@ impl Store {
         .collect()
     }
 
-    /// Stores a contact's profile key (from their messages).
-    pub fn set_profile_key(&self, account: &[u8; 16], key: &[u8; 32]) -> Result<()> {
-        db(self.db.execute(
-            "UPDATE accounts SET profile_key = ?2 WHERE account = ?1",
+    /// Stores a contact's profile key (from their messages). Answers whether it is another key
+    /// than the one held.
+    pub fn set_profile_key(&self, account: &[u8; 16], key: &[u8; 32]) -> Result<bool> {
+        let n = db(self.db.execute(
+            "UPDATE accounts SET profile_key = ?2 WHERE account = ?1 AND profile_key IS NOT ?2",
             params![&account[..], &key[..]],
-        ))
-        .map(|_| ())
+        ))?;
+        Ok(n > 0)
     }
 
     /// Every account whose profile key this device holds, with the key (a backup carries them,
@@ -3450,6 +3463,16 @@ mod tests {
         assert_eq!(s.live_location(&[2; 16], &[3; 16]).unwrap(), None);
         s.clear_chat(&[1; 16]).unwrap();
         assert_eq!(s.live_location(&[2; 16], &[6; 16]).unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_new_profile_key_asks_for_a_new_profile() {
+        let s = Store::memory(&[1; 32]).unwrap();
+        s.set_accepted(&[7; 16]).unwrap();
+        assert!(s.set_profile_key(&[7; 16], &[1; 32]).unwrap());
+        assert!(!s.set_profile_key(&[7; 16], &[1; 32]).unwrap());
+        assert!(s.set_profile_key(&[7; 16], &[2; 32]).unwrap());
+        assert_eq!(*s.profile_key(&[7; 16]).unwrap().unwrap(), [2; 32]);
     }
 
     #[test]

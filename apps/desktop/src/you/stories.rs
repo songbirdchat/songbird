@@ -683,6 +683,7 @@ mod tests {
             id: frame.author,
             kind: ChatKind::Direct,
             left_group: false,
+            missed: false,
             title: "River".into(),
             last_ms: 0,
             preview: String::new(),

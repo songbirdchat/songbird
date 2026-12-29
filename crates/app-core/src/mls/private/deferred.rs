@@ -60,6 +60,24 @@ pub(super) fn pending_until(
     ))
 }
 
+/// Whether an invitation back into `group`, a group this device still has, waits.
+pub(super) fn waiting(store: &Store, group: Id, recipient: Id) -> Result<bool> {
+    let conn = store.db_ref();
+    if !db(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pg1_deferred')",
+        [],
+        |r| r.get::<_, bool>(0),
+    ))? {
+        return Ok(false);
+    }
+    db(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pg1_deferred WHERE expires>?1
+         AND substr(body,1,4)=?2 AND substr(body,5,16)=?3 AND substr(body,21,16)=?4)",
+        params![now_ms() / 1000, b"PG1J", group, recipient],
+        |r| r.get(0),
+    ))
+}
+
 pub(crate) fn hold(
     store: &Store,
     msg: &Decrypted,

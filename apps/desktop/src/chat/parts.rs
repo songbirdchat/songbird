@@ -16,9 +16,7 @@ use crate::design::time::{clock, day_of, when_label};
 use crate::design::{CONTENT_MAX_W, Look, assets, button, c, look, muted, overlay, row};
 
 /// The first word of a name ("Block Mara").
-pub(super) fn first_name(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
-}
+pub(super) use songbird_session::first_word as first_name;
 
 /// The words for a message's status.
 pub(super) fn status_words(status: Status) -> &'static str {

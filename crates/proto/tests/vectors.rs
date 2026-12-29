@@ -247,7 +247,25 @@ fn private_group_requests() {
         assert_eq!(rpc::encode(kind, target, &fields), wire, "{name}");
         match kind {
             rpc::RECORD => assert_eq!(rpc::record(target, 7, 9, &[0xaa; 16]), wire),
-            rpc::POST => assert_eq!(rpc::post(target, 7, 8, 9, &[0xbb; 64], &[0, 255]), wire),
+            rpc::POST | rpc::EDIT => {
+                let slot = rpc::Slot {
+                    epoch: 7,
+                    rev: 8,
+                    seq: 9,
+                    notify: kind == rpc::POST,
+                };
+                let body: &[u8] = if kind == rpc::POST {
+                    &[0, 255]
+                } else {
+                    &[1, 255]
+                };
+                assert_eq!(rpc::entry(kind, target, slot, &[0xbb; 64], body), wire);
+                assert_eq!(frame.notifies(), slot.notify);
+            }
+            rpc::WAKE => {
+                let address = [&[1][..], &[0x44; rpc::ADDRESS_LEN - 1]].concat();
+                assert_eq!(rpc::wake(target, 8, &[0xaa; 16], &address), wire);
+            }
             _ => {}
         }
         for n in 0..18 {

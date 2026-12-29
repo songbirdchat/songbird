@@ -46,6 +46,15 @@ struct Stack {
 }
 
 async fn stack() -> Option<Stack> {
+    #[cfg(feature = "private-groups")]
+    return stack_with(None).await;
+    #[cfg(not(feature = "private-groups"))]
+    stack_with().await
+}
+
+async fn stack_with(
+    #[cfg(feature = "private-groups")] waker: Option<songbird_api::group_wake::GroupWaker>,
+) -> Option<Stack> {
     let surreal = env("SONGBIRD_TEST_SURREALDB")?;
     let hot = env("SONGBIRD_TEST_VALKEY")?;
     let jobs = env("SONGBIRD_TEST_VALKEY_JOBS")?;
@@ -113,7 +122,7 @@ async fn stack() -> Option<Stack> {
         #[cfg(not(feature = "private-groups"))]
         messages: None,
         #[cfg(feature = "private-groups")]
-        messages: Some(private_messages()),
+        messages: Some(private_messages(waker)),
         registration: None,
         usernames: None,
         keys: None,
@@ -368,7 +377,9 @@ async fn account_deletion_disables_devices_and_queues_the_job() {
 }
 
 #[cfg(feature = "private-groups")]
-fn private_messages() -> songbird_api::messages::Messages {
+fn private_messages(
+    waker: Option<songbird_api::group_wake::GroupWaker>,
+) -> songbird_api::messages::Messages {
     use songbird_api::{
         groups::Groups,
         messages::{Messages, SendStack, rate_key},
@@ -397,13 +408,20 @@ fn private_messages() -> songbird_api::messages::Messages {
         group_send_burst: 10,
         rate_key: rate_key(&secret).unwrap(),
         metrics: songbird_send::SendMetrics::default(),
-        groups: Some(groups),
+        groups: Some(match waker {
+            Some(waker) => groups.waking(waker),
+            None => groups,
+        }),
     }
 }
 
 #[cfg(feature = "private-groups")]
 #[path = "api_live/private_vectors.rs"]
 mod private_vectors;
+
+#[cfg(feature = "private-groups")]
+#[path = "api_live/group_wake.rs"]
+mod group_wake;
 
 #[cfg(feature = "private-groups")]
 #[tokio::test]
@@ -449,11 +467,15 @@ async fn anonymous_log_over_http() {
     m.extend([1, 1, 1, 7]);
     let input = statement(&g, 0, 0, 1, Class::Post, &m);
     let write = |n| {
-        rpc::post(
+        rpc::entry(
+            rpc::POST,
             g,
-            0,
-            0,
-            0,
+            rpc::Slot {
+                epoch: 0,
+                rev: 0,
+                seq: 0,
+                notify: true,
+            },
             &signer(n).sign(&input).as_ref().try_into().unwrap(),
             &m,
         )

@@ -64,6 +64,13 @@ class PublicPins(unittest.TestCase):
             notify.write_bytes(pins + TOKEN)
             check(app, pins)
 
+    def test_a_release_needs_the_push_service_key(self):
+        check = MODULE["verify_push"]
+        check("5c" * 31 + "0a")
+        for key in ["", "CHANGE_ME", "00" * 32, "5C" * 32, "5c" * 31]:
+            with self.assertRaises(SystemExit):
+                check(key)
+
     def test_only_the_reviewed_manifest_is_embedded(self):
         read = MODULE["read_pair"]
         read(json.dumps(PINS), manifest=True)

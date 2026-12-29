@@ -76,18 +76,18 @@ impl Pusher {
     }
 }
 
-/// Leading- and trailing-edge coalescing of wake-ups per device, pure so it is tested
-/// with paused time. The first wake-up for a device goes at once and opens a window; any later
-/// one inside the window schedules a single wake-up at the window's end. A device that woke,
-/// fetched and slept again inside the window is therefore woken again for what arrived after
-/// its fetch, and a burst is at most two jobs.
+/// Leading- and trailing-edge coalescing of wake-ups per device (or per private group, for its
+/// members' phones), pure so it is tested with paused time. The first wake-up for a device goes
+/// at once and opens a window; any later one inside the window schedules a single wake-up at the
+/// window's end. A device that woke, fetched and slept again inside the window is therefore
+/// woken again for what arrived after its fetch, and a burst is at most two jobs.
 #[derive(Debug)]
-pub struct Coalescer {
+pub struct Coalescer<K = DeviceId> {
     window: Duration,
-    // Randomly seeded SipHash: keys are device IDs, which clients choose to target.
-    windows: HashMap<DeviceId, Window>,
+    // Randomly seeded SipHash: keys are IDs clients choose to target.
+    windows: HashMap<K, Window>,
     // Trailing wake-ups by due time.
-    due: BinaryHeap<Reverse<(Instant, DeviceId)>>,
+    due: BinaryHeap<Reverse<(Instant, K)>>,
 }
 
 /// A device's debounce window.
@@ -98,7 +98,7 @@ struct Window {
     trailing: bool,
 }
 
-impl Coalescer {
+impl<K: Copy + Eq + Ord + std::hash::Hash> Coalescer<K> {
     /// Coalescing over `window` (zero: every wake-up goes).
     #[must_use]
     pub fn new(window: Duration) -> Self {
@@ -111,7 +111,7 @@ impl Coalescer {
 
     /// A wake-up for `d` at `now`: whether it goes now (otherwise it is folded into the window's
     /// trailing wake-up).
-    pub fn offer(&mut self, d: DeviceId, now: Instant) -> bool {
+    pub fn offer(&mut self, d: K, now: Instant) -> bool {
         if self.window.is_zero() {
             return true;
         }
@@ -135,7 +135,7 @@ impl Coalescer {
     }
 
     /// Takes up to `max` trailing wake-ups due at `now`; each opens a new window.
-    pub fn take_due(&mut self, now: Instant, max: usize) -> Vec<DeviceId> {
+    pub fn take_due(&mut self, now: Instant, max: usize) -> Vec<K> {
         let mut out = Vec::new();
         while out.len() < max
             && let Some(Reverse((t, d))) = self.due.peek().copied()
@@ -148,8 +148,13 @@ impl Coalescer {
         out
     }
 
+    /// Everything waiting for its window's end, due or not (the service is stopping).
+    pub fn take_waiting(&mut self) -> Vec<K> {
+        self.due.drain().map(|Reverse((_, d))| d).collect()
+    }
+
     /// Forgets `d` (its job was dropped): its next wake-up goes at once.
-    pub fn forget(&mut self, d: &DeviceId) {
+    pub fn forget(&mut self, d: &K) {
         if self.windows.get(d).is_some_and(|w| !w.trailing) {
             self.windows.remove(d);
         }
@@ -164,7 +169,7 @@ impl Coalescer {
         }
     }
 
-    fn open(&mut self, d: DeviceId, now: Instant) {
+    fn open(&mut self, d: K, now: Instant) {
         self.windows.insert(
             d,
             Window {

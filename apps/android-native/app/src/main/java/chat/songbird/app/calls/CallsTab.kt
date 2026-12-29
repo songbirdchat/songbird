@@ -160,7 +160,7 @@ fun callLength(secs: UInt): String {
 }
 
 private val CallEntry.title: String
-    get() = AppModel.chat(chat)?.displayTitle ?: if (group) "Group call" else "Call link"
+    get() = AppModel.chat(chat)?.displayTitle ?: if (group) "Group call" else AppModel.name(chat)
 
 /** A pushed page's or a tab's Material top app bar, in Songbird's colours. */
 @OptIn(ExperimentalMaterial3Api::class)

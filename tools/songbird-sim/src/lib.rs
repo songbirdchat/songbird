@@ -18,7 +18,7 @@ use songbird_sim_core::engine::Defect;
 use songbird_sim_core::{Engine, Run, Scenario};
 
 /// The names of the mistakes that can be planted.
-pub const DEFECTS: [&str; 7] = [
+pub const DEFECTS: [&str; 9] = [
     "shows-copies",
     "acks-before-saving",
     "replies-before-storing",
@@ -26,6 +26,8 @@ pub const DEFECTS: [&str; 7] = [
     "opens-altered-files",
     "rings-whenever",
     "keeps-old-rooms",
+    "trusts-silence",
+    "forgets-addresses",
 ];
 
 /// A defect by its name on the command line.
@@ -39,6 +41,8 @@ pub fn defect(name: &str) -> Option<Defect> {
         "opens-altered-files" => Some(Defect::OpensAlteredFiles),
         "rings-whenever" => Some(Defect::RingsWhenever),
         "keeps-old-rooms" => Some(Defect::KeepsOldRooms),
+        "trusts-silence" => Some(Defect::TrustsSilence),
+        "forgets-addresses" => Some(Defect::ForgetsAddresses),
         _ => None,
     }
 }

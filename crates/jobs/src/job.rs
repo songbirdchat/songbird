@@ -1,6 +1,7 @@
 //! What a job says, and how it is sealed before it reaches Valkey.
 //!
-//! A job carries IDs only. Even IDs are metadata: `valkey-jobs` persists to
+//! A job carries IDs only, or a private group member's push address, sealed to the push service by
+//! the member's own device. Even IDs are metadata: `valkey-jobs` persists to
 //! disk, and a readable queue of device IDs would record who was messaged and when. So every job
 //! is sealed (AES-256-GCM-SIV) under a key derived from the jobs secret and bound to its stream:
 //! a job moved to another stream does not open, and Valkey, its append-only file and its backups
@@ -20,12 +21,14 @@ const KIND_DELETE_ACCOUNT: u8 = 2;
 const KIND_DELETE_OBJECT: u8 = 3;
 const KIND_RING: u8 = 5;
 const KIND_DELETE_DEVICES: u8 = 4;
+const KIND_WAKE: u8 = 6;
 
 /// The push kind's flags byte. Bit `0x01` was call flag, retired by  (calls are
 /// [`Work::Ring`] on their own stream); a job carrying it no longer opens.
 const PUSH_FLAGS: u8 = 0;
 
-/// Largest sealed job accepted (checked before decrypting; real jobs are under 100 bytes).
+/// Largest sealed job accepted (checked before decrypting; the largest real job, a
+/// group wake-up, is under 700 bytes).
 pub const MAX_SEALED: usize = 1024;
 
 /// An object in the attachment store: 32 random bytes, also its name in `RustFS`.
@@ -67,6 +70,34 @@ impl ObjectKey {
     }
 }
 
+/// A device's push address for one revision of one private group, as its app sealed it to the
+/// push service. The queue and `api` cannot read it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WakeAddress(Vec<u8>);
+
+impl WakeAddress {
+    /// Every address has this length.
+    pub const LEN: usize = 573;
+
+    /// An address of the one valid length.
+    #[must_use]
+    pub fn new(sealed: &[u8]) -> Option<Self> {
+        (sealed.len() == Self::LEN).then(|| Self(sealed.to_vec()))
+    }
+
+    /// The sealed bytes.
+    #[must_use]
+    pub fn sealed(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for WakeAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WakeAddress(<redacted>)")
+    }
+}
+
 /// The work a job asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
@@ -83,6 +114,13 @@ pub enum Work {
         device: DeviceId,
         /// Unix time in milliseconds after which the ring is dropped unsent.
         until_ms: u64,
+    },
+    /// Wake one member of a private group. It names no group, account or device.
+    Wake {
+        /// What the address is bound to: a hash of the group and its revision.
+        bind: [u8; 32],
+        /// The sealed address.
+        address: WakeAddress,
     },
     /// Delete an account from every store (outbox).
     DeleteAccount {
@@ -104,11 +142,19 @@ pub enum Work {
 }
 
 impl Work {
+    /// Whether a job that failed for good is kept as a dead letter. A group wake-up is not: its
+    /// address may not outlive the group's next change, and the entry it announced is still in
+    /// the log.
+    #[must_use]
+    pub const fn kept_when_failed(&self) -> bool {
+        !matches!(self, Self::Wake { .. })
+    }
+
     /// The stream this work belongs on.
     #[must_use]
     pub fn stream(&self) -> crate::Stream {
         match self {
-            Self::Push { .. } => crate::Stream::Push,
+            Self::Push { .. } | Self::Wake { .. } => crate::Stream::Push,
             Self::Ring { .. } => crate::Stream::Ring,
             Self::DeleteAccount { .. } | Self::DeleteDevices { .. } => crate::Stream::Deletion,
             Self::DeleteObject { .. } => crate::Stream::Cleanup,
@@ -186,6 +232,11 @@ impl Job {
                 b.extend_from_slice(device.as_bytes());
                 b.extend_from_slice(&until_ms.to_be_bytes());
             }
+            Work::Wake { bind, address } => {
+                b.push(KIND_WAKE);
+                b.extend_from_slice(bind);
+                b.extend_from_slice(address.sealed());
+            }
             Work::DeleteAccount { account } => {
                 b.push(KIND_DELETE_ACCOUNT);
                 b.extend_from_slice(account.as_bytes());
@@ -227,6 +278,13 @@ impl Job {
                     until_ms: u64::from_be_bytes(
                         until.try_into().map_err(|_| JobError::Malformed)?,
                     ),
+                }
+            }
+            (KIND_WAKE, _) => {
+                let (bind, address) = rest.split_first_chunk().ok_or(JobError::Malformed)?;
+                Work::Wake {
+                    bind: *bind,
+                    address: WakeAddress::new(address).ok_or(JobError::Malformed)?,
                 }
             }
             (KIND_DELETE_ACCOUNT, 16) => Work::DeleteAccount {
@@ -354,6 +412,14 @@ mod tests {
                     object: ObjectKey([4; 32]),
                 },
             },
+            Job {
+                id,
+                attempt: 5,
+                work: Work::Wake {
+                    bind: [6; 32],
+                    address: WakeAddress::new(&[8; WakeAddress::LEN]).unwrap(),
+                },
+            },
         ]
     }
 
@@ -373,7 +439,7 @@ mod tests {
         let other = Sealer::new(&[8; 32]).unwrap();
         for j in jobs() {
             let sealed = s.seal("j:push", &j).unwrap();
-            for needle in [[1u8; 16], [2; 16], [3; 16], [7; 16]] {
+            for needle in [[1u8; 16], [2; 16], [3; 16], [6; 16], [7; 16], [8; 16]] {
                 assert!(!sealed.windows(16).any(|w| w == needle));
             }
             assert!(!sealed.windows(32).any(|w| w == [4u8; 32]));
@@ -387,6 +453,23 @@ mod tests {
             // Two seals of one job differ (random nonce): equal jobs are not linkable.
             assert_ne!(sealed, s.seal("j:push", &j).unwrap());
         }
+    }
+
+    #[test]
+    fn a_wake_job_holds_one_whole_address_and_prints_none_of_it() {
+        for n in [0, WakeAddress::LEN - 1, WakeAddress::LEN + 1] {
+            assert_eq!(WakeAddress::new(&vec![8; n]), None);
+        }
+        let j = jobs().pop().unwrap();
+        let mut b = j.encode();
+        b.push(8);
+        assert_eq!(Job::decode(&b), Err(JobError::Malformed));
+        b.truncate(b.len() - 2);
+        assert_eq!(Job::decode(&b), Err(JobError::Malformed));
+        assert!(format!("{j:?}").contains("WakeAddress(<redacted>)"));
+        // Sealed, it still fits what a consumer accepts.
+        let sealed = Sealer::new(&[9; 32]).unwrap().seal("j:push", &j).unwrap();
+        assert!(sealed.len() <= MAX_SEALED);
     }
 
     #[test]

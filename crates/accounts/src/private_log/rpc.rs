@@ -168,6 +168,10 @@ impl Registry {
             rev: number(&mut s)?,
             seq: number(&mut s)?,
         };
+        if matches!(kind, wire::POST | wire::EDIT) {
+            // Whether the entry wakes anyone is the wake dispatcher's business: never stored.
+            flag(&mut s)?;
+        }
         let sig = field(&mut s)?;
         match kind {
             wire::POST => {

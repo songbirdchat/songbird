@@ -374,7 +374,7 @@ export class Theatre {
     this.#experiment = x;
     this.#before = undefined;
     this.#device = x.device;
-    this.#chat = x.chat;
+    this.#chat = x.variants?.find((v) => v.scenario === s.id)?.chat ?? x.chat;
     this.#follow = this.#stage.follow = s.actions.some((a) => "id" in a && a.id === x.follow) ? x.follow : s.actions.flatMap((a) => (a.op === "send" || a.op === "send_file" ? [a.id] : [])).at(0);
     await this.#open(s, x.journey, x.aim ?? "open");
     if (!same) this.#inspector.show("story");

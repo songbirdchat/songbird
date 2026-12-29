@@ -126,8 +126,12 @@ pub struct ChatEntry {
     pub id: Vec<u8>,
     /// What it is.
     pub kind: ChatKind,
-    /// This device has confirmed departure, even though chat history remains.
+    /// Read-only: this device has confirmed departure, even though chat history remains, or
+    /// it can't follow the group any more (`missed`).
     pub left_group: bool,
+    /// This device was away so long that messages of the group are gone. Someone needs to add
+    /// it again (`ask_to_return`).
+    pub missed: bool,
     /// Its title.
     pub title: String,
     /// When its last message came (ms).
@@ -195,6 +199,7 @@ impl From<core::ChatItem> for ChatEntry {
             id: c.id.to_vec(),
             kind: c.kind.into(),
             left_group: c.left_group,
+            missed: c.missed,
             title: c.title,
             last_ms: c.last_ms,
             preview: c.preview,
@@ -804,6 +809,35 @@ pub enum SecurityLineKind {
     /// The server kept refusing this account's messages here sealed, with no reason this
     /// device could find: they went identified. "Only send sealed" stops that.
     SealedRefused,
+    /// Messages of this group were deleted before this device could read them (`certain`), or
+    /// may have been.
+    Missed { certain: bool },
+}
+
+/// The way back into a group whose messages this device missed.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WayBack {
+    /// A note asking to be added again is ready in the chat with this person. Only the user
+    /// sends it.
+    Ask { account: Vec<u8>, name: String },
+    /// This account's other device can do it, on its own entry in the member list.
+    OtherDevice,
+    /// Nobody can: a new group is needed.
+    NewGroup,
+}
+
+impl From<core::WayBack> for WayBack {
+    fn from(w: core::WayBack) -> Self {
+        match w {
+            core::WayBack::Ask { account, name } => Self::Ask {
+                account: account.to_vec(),
+                name,
+            },
+            core::WayBack::OtherDevice => Self::OtherDevice,
+            core::WayBack::NewGroup => Self::NewGroup,
+        }
+    }
 }
 
 /// A line in a chat this device keeps (its own, never sent): a security notice, a nudge or a
@@ -837,6 +871,7 @@ impl From<core::ChatNotice> for SecurityLine {
                     SecurityLineKind::SceneChanged { removed, mine }
                 }
                 core::ChatNoticeKind::SealedRefused => SecurityLineKind::SealedRefused,
+                core::ChatNoticeKind::Missed { certain } => SecurityLineKind::Missed { certain },
             },
             who: n.who,
         }
@@ -3616,6 +3651,23 @@ impl SongbirdCore {
         let (g, a) = (id16(&group, "the group")?, ids(&accounts, "an account")?);
         self.on_core(move |core| async move { core.remove_members(g, a).await })
             .await
+    }
+
+    /// Takes a member out and invites them again with fresh keys, for someone who was away for
+    /// more than 30 days. For this account it does so with its other devices.
+    pub async fn add_again(&self, group: Vec<u8>, account: Vec<u8>) -> Result<(), CoreFailure> {
+        let (g, a) = (id16(&group, "the group")?, id16(&account, "the account")?);
+        self.on_core(move |core| async move { core.add_again(g, a).await })
+            .await
+    }
+
+    /// The way back into a group this device missed messages of. When someone can help, a note
+    /// to them is ready as the draft of the chat with them.
+    pub async fn ask_to_return(&self, group: Vec<u8>) -> Result<WayBack, CoreFailure> {
+        let g = id16(&group, "the group")?;
+        self.on_core(move |core| async move { core.ask_to_return(g).await })
+            .await
+            .map(WayBack::from)
     }
 
     /// Leaves a group.
