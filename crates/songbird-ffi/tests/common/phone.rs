@@ -76,6 +76,12 @@ impl Closed {
         phone
     }
 
+    /// Android starts the app for a moment in the background: it runs, and isn't connected.
+    pub async fn start_unconnected(self, endpoint: &Endpoint) -> Phone {
+        let (runs, connect) = (Runs::Phone, false);
+        Phone::start_inner(self.name, self.dir, endpoint, None, self.key, runs, connect).await
+    }
+
     /// A push came: what iOS's notification extension does with it, on the same data.
     pub async fn pass(&self, endpoint: &Endpoint) -> Result<Pass, PassError> {
         self.runs(endpoint, true).await
@@ -110,7 +116,11 @@ impl Closed {
                     return worker.pass(budget, never).await;
                 }
                 let looked = worker.look(budget, never).await;
-                assert_eq!(worker.link().get(), Link::Off, "a look makes no connection");
+                assert_eq!(
+                    worker.link().get(),
+                    Link::Off,
+                    "the app's own connection stays closed"
+                );
                 looked
             })
             .await
@@ -171,12 +181,21 @@ impl Phone {
         endpoint: &Endpoint,
         key: [u8; 32],
     ) -> Self {
-        Self::start_inner(name, dir, endpoint, None, key, Runs::Phone).await
+        Self::start_inner(name, dir, endpoint, None, key, Runs::Phone, true).await
     }
 
     /// The same on a computer, which no push ever wakes.
     pub async fn start_computer(name: &'static str, dir: PathBuf, endpoint: &Endpoint) -> Self {
-        Self::start_inner(name, dir, endpoint, None, random_key(), Runs::Computer).await
+        Self::start_inner(
+            name,
+            dir,
+            endpoint,
+            None,
+            random_key(),
+            Runs::Computer,
+            true,
+        )
+        .await
     }
 
     /// A phone that joins calls: LiveKit media fed PCM instead of a microphone.
@@ -199,7 +218,7 @@ impl Phone {
         endpoint: &Endpoint,
         media: Option<Arc<dyn CallMedia>>,
     ) -> Self {
-        Self::start_inner(name, dir, endpoint, media, random_key(), Runs::Phone).await
+        Self::start_inner(name, dir, endpoint, media, random_key(), Runs::Phone, true).await
     }
 
     async fn start_inner(
@@ -209,6 +228,7 @@ impl Phone {
         media: Option<Arc<dyn CallMedia>>,
         key: [u8; 32],
         runs: Runs,
+        connect: bool,
     ) -> Self {
         let core = Core::start(
             Arc::new(Keychain(key)),
@@ -217,7 +237,7 @@ impl Phone {
                 endpoint: endpoint.clone(),
                 media,
                 runs,
-                connect: true,
+                connect,
             },
         )
         .unwrap();

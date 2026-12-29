@@ -14,7 +14,8 @@
 //!
 //! A phone can also be left behind: the last wake-up of its address was lost, and nobody will wake
 //! it again. So a few times a day, when the system lets it, it looks at its private groups by
-//! itself ([`Core::look`]). It doesn't connect for that, and says nothing of its own.
+//! itself ([`Core::look`]), and says nothing of its own. It connects only for the keys of a change
+//! that it can't read on without: delivery then sees a phone that nothing woke.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,6 +40,8 @@ const TICK: Duration = Duration::from_millis(50);
 const CLOSE: Duration = Duration::from_secs(1);
 /// What one photo may take to fetch, within the budget.
 const PHOTO: Duration = Duration::from_secs(3);
+/// What a look leaves for reading on and registering once it has the keys that it lacked.
+const AFTER_KEYS: Duration = Duration::from_secs(5);
 /// What reading the private groups may take: the rest of the budget is for what they brought.
 const GROUPS: Duration = Duration::from_secs(10);
 /// A call that a group's log started decides its notice after the read ended.
@@ -270,9 +273,11 @@ impl Core {
     /// where it is missing or a week old. This is how a phone comes back whose last wake-up was
     /// lost, without anyone opening the app.
     ///
-    /// It only reads and registers: it makes no connection, and what this phone has to say
-    /// waits, receipts among it. If the connection is there already, or this device gets no
-    /// pushes, there is nothing to do. A core with a screen says its notices as events
+    /// It only reads and registers: what this phone has to say waits, receipts among it. It
+    /// connects only where the log of a group has a change whose keys it lacks: they lie in the
+    /// mailbox. It then takes and confirms what waits there, and closes the connection again. If
+    /// the connection is there already, or this device gets no pushes, there is nothing to do. A
+    /// core with a screen says its notices as events
     /// ([`crate::CoreEvent::Notice`]); a headless one answers them, without photos, because
     /// those would have to be fetched. Ends as [`Self::pass`] does.
     ///
@@ -284,8 +289,10 @@ impl Core {
         cut: watch::Receiver<bool>,
     ) -> Result<Pass, PassError> {
         let deadline = Instant::now() + budget;
+        let asks = self.shared().asks();
         self.pass_store_open(deadline, &cut).await?;
         let (session, me) = self.pass_session()?;
+        let mut frames = 0;
         let views = &self.shared().views;
         let collected = self.shared().collected.clone();
         let wakeable = session.actor.with(|m| m.has_push_address()).await;
@@ -293,8 +300,16 @@ impl Core {
             let limits = |until| Limit::new(until, &cut).reading();
             let order = self.reading_order(&session).await;
             let until = deadline.min(Instant::now() + GROUPS);
-            let (news, answered) =
+            let (mut news, answered) =
                 crate::groups::sync_unasked(&session.actor, &order, &limits(until)).await;
+            if answered && self.lacks_keys(&session).await {
+                frames = self.fetch_keys(&session, asks, deadline, &cut).await;
+                if frames > 0 {
+                    news = true;
+                    let until = deadline.min(Instant::now() + GROUPS);
+                    crate::groups::sync_unasked(&session.actor, &order, &limits(until)).await;
+                }
+            }
             if news {
                 views.touch();
                 tokio::time::sleep(SETTLE).await;
@@ -326,8 +341,52 @@ impl Core {
                 .collect(),
             me,
             badge: self.badge(),
-            frames: 0,
+            frames,
         })
+    }
+
+    /// Whether a group that may notify has a change this phone can't read, for want of its keys.
+    async fn lacks_keys(&self, session: &Session) -> bool {
+        let archived = group_wakes::archived(&session.records, &self.shared().views);
+        let missing = session
+            .actor
+            .with(move |m| m.private_keys_missing(|g| archived.contains(g)))
+            .await;
+        matches!(missing, Ok(Ok(true)))
+    }
+
+    /// Connects, takes what waits, and closes the connection again. Answers the frames that
+    /// came. An app that opens meanwhile makes its own connection, and this one ends.
+    async fn fetch_keys(
+        &self,
+        session: &Session,
+        asks: u64,
+        deadline: Instant,
+        cut: &watch::Receiver<bool>,
+    ) -> u64 {
+        let until = deadline.checked_sub(AFTER_KEYS).unwrap_or(deadline);
+        if Instant::now() >= until || !self.shared().run_errand(session, asks) {
+            return 0;
+        }
+        let (reached, frames) = match until_quiet(&session.errand, until, cut).await {
+            Ok(done) => done,
+            Err(e) => {
+                log::info!("the keys of a change weren't fetched: {e}");
+                (false, 0)
+            }
+        };
+        session.errand.close_cleanly(CLOSE).await;
+        if self.shared().asks() != asks {
+            return frames; // the app reads on by itself
+        }
+        if reached {
+            let _ = session.actor.with(|m| m.private_keys_fetched()).await;
+        }
+        // It rings: the app needs its own connection for that, and closes it afterwards.
+        if !self.shared().headless && self.shared().call.get().is_some() {
+            let _ = self.reconnect();
+        }
+        frames
     }
 
     /// The session of the account on this device, and the account.

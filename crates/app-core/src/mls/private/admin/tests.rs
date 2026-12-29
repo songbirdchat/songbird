@@ -377,6 +377,46 @@ fn a_device_that_cant_take_its_packet_holds_up_nobody() {
     }
 }
 
+/// A phone that looks by itself connects for the keys of a change that it can't read on without:
+/// a few times, not for ever, and not for a group that may wait.
+#[test]
+fn missing_keys_are_fetched_a_few_times_for_each_change() {
+    let w = group();
+    let [ana, _, cy, di, _] = five(&w);
+    let missing = |but: bool| cy.with(|m| m.private_keys_missing(|_| but).unwrap());
+    let look = || cy.with(|m| run(m.look_at_private_group(G)).unwrap());
+    look();
+    assert!(!missing(false), "nothing changed");
+
+    w.server.full.borrow_mut().insert(cy.device);
+    ana.with(|m| run(m.remove_members(&G, &[di.account])))
+        .unwrap();
+    look();
+    assert!(missing(false));
+    assert!(!missing(true), "archived");
+    for _ in 0..3 {
+        cy.restart();
+        look();
+        assert!(missing(false));
+        cy.with(|m| m.private_keys_fetched()).unwrap();
+    }
+    look();
+    assert!(!missing(false), "they aren't there");
+
+    // They came after all, and the next change is a new one.
+    w.server.full.borrow_mut().clear();
+    ana.with(|m| {
+        let all = "UPDATE pg1_late SET next=0";
+        m.store.db_ref().execute(all, []).unwrap();
+    });
+    w.settle();
+    assert!(!missing(false));
+    w.server.full.borrow_mut().insert(cy.device);
+    ana.with(|m| run(m.add_members(&G, &[di.account]))).unwrap();
+    look();
+    assert!(missing(false));
+}
+
 #[test]
 fn while_the_service_takes_no_packet_at_all_the_change_waits() {
     let w = group();

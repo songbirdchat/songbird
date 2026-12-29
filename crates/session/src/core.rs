@@ -220,6 +220,9 @@ pub(crate) struct Session {
     pub(crate) actor: Actor,
     thread: Mutex<Option<ActorThread>>,
     pub(crate) delivery: Delivery,
+    /// The connection of [`Core::look`], for keys that it lacks. Opening the app closes it
+    /// first ([`Shared::ask`]): the server keeps the newer one of a device, for good.
+    pub(crate) errand: Delivery,
     pub(crate) calls: Calls,
     /// Signed api calls, off the actor.
     pub(crate) net: CoreNet,
@@ -237,6 +240,8 @@ pub(crate) struct Shared {
     pub(crate) computer: bool,
     /// Whether anyone asked for the connection yet ([`Config::connect`]).
     asked: watch::Sender<bool>,
+    /// How often it was asked for.
+    asks: Mutex<u64>,
     /// The store's lock across processes, from before the vault is read until the core stops;
     /// the actor's thread holds it too, until the store is closed.
     store_lock: Mutex<Option<Arc<crate::storelock::StoreLock>>>,
@@ -334,6 +339,7 @@ impl Core {
             headless: config.runs == Runs::Pass,
             computer: config.runs == Runs::Computer,
             asked: watch::Sender::new(config.connect),
+            asks: Mutex::new(0),
             store_lock: Mutex::new(None),
             collected: (config.runs == Runs::Pass)
                 .then(|| Arc::new(crate::pass::Collected::default())),
@@ -769,6 +775,7 @@ impl Core {
             {
                 let _rt = self.shared.handle.enter();
                 s.calls.stop();
+                s.errand.stop();
                 s.delivery.stop();
             }
             let thread = s
@@ -810,6 +817,7 @@ impl Core {
             {
                 let _rt = self.shared.handle.enter();
                 s.calls.stop();
+                s.errand.stop();
                 s.delivery.stop();
             }
             s.thread
@@ -943,12 +951,12 @@ pub(crate) async fn open_session(
         .ok_or(VaultError::Damaged)?;
     let signer = Arc::new(Signer::new(account.device, &device_seed).ok_or(VaultError::Damaged)?);
     let api = Api::new(http_for(shared, &endpoint)?, Arc::clone(&endpoint));
-    let delivery = Delivery::new(
-        shared.handle.clone(),
-        Arc::clone(&endpoint),
-        Arc::clone(&shared.link),
-    )
-    .counting(Arc::clone(&shared.traffic));
+    let connection = |link| {
+        Delivery::new(shared.handle.clone(), Arc::clone(&endpoint), link)
+            .counting(Arc::clone(&shared.traffic))
+    };
+    let delivery = connection(Arc::clone(&shared.link));
+    let errand = connection(Arc::new(Observable::new(Link::Off)));
     let net = CoreNet::new(api, signer, delivery.clone());
     let (wake, proof_work) = tokio::sync::mpsc::channel(1);
     let (sync_wake, mut sync_work) = tokio::sync::mpsc::channel(1);
@@ -1103,6 +1111,7 @@ pub(crate) async fn open_session(
         actor: actor.clone(),
         thread: Mutex::new(Some(thread)),
         delivery: delivery.clone(),
+        errand: errand.clone(),
         calls: calls.clone(),
         net: net.clone(),
         push_writes: crate::push::PushWrites::default(),
@@ -1139,6 +1148,7 @@ pub(crate) async fn open_session(
         bursts: Arc::clone(&shared.bursts),
         receipts: Arc::default(),
         headless: shared.headless,
+        link: Arc::clone(&shared.link),
         hooks: crate::services::Hooks {
             headless: shared.headless,
             collected: shared.collected.clone(),
@@ -1180,6 +1190,7 @@ pub(crate) async fn open_session(
             });
         })
         .await?;
+    errand.prepare(account.device, &device_seed, Arc::new(Errand::new(&inbox)))?;
     delivery.prepare(account.device, &device_seed, inbox)?;
     if first {
         shared.ask(); // someone is making this account now
@@ -1281,9 +1292,30 @@ async fn register(shared: &Arc<Shared>, invite: Option<String>) -> Result<Accoun
 }
 
 impl Shared {
-    /// The connection is wanted from now on.
+    /// The connection is wanted from now on. One that a look made ends here.
     fn ask(&self) {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        *asks += 1;
+        if let Some(session) = self.current_session() {
+            session.errand.go_offline();
+        }
         self.asked.send_replace(true);
+    }
+
+    /// How often the connection was asked for ([`Self::run_errand`]).
+    pub(crate) fn asks(&self) -> u64 {
+        *self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes the connection of a look that began after `asks`, unless the app asked for its own
+    /// since then.
+    pub(crate) fn run_errand(&self, session: &Session, asks: u64) -> bool {
+        let now = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = *now == asks;
+        if free {
+            session.errand.reconnect();
+        }
+        free
     }
 
     fn is_asked(&self) -> bool {
@@ -1422,6 +1454,8 @@ struct CoreInbox {
     actor: Actor,
     /// A headless pass: nothing goes out on connecting; the app sends it.
     headless: bool,
+    /// The app's connection, which receipts wait for.
+    link: Arc<Observable<Link>>,
     calls: Calls,
     events: broadcast::Sender<CoreEvent>,
     hooks: crate::services::Hooks,
@@ -1475,10 +1509,14 @@ impl CoreInbox {
             return;
         }
         let (actor, flag) = (self.actor.clone(), Arc::clone(&self.receipts));
+        let link = Arc::clone(&self.link);
         tokio::spawn(async move {
             let [draw] = wire::random();
             tokio::time::sleep(receipt_delay(draw)).await;
             flag.store(false, Ordering::Release);
+            if link.get() != Link::Connected {
+                return; // a look, or the connection was lost: they go at the next connect
+            }
             let _ = actor
                 .run(|m| {
                     Box::pin(async move {
@@ -1543,6 +1581,38 @@ impl CoreInbox {
                 let _ = events.send(CoreEvent::Received(other));
             }
         }
+    }
+}
+
+/// The inbox of a look's connection ([`Core::look`]): what waits is stored and confirmed as
+/// always, and nothing else follows. No receipt goes, nor anything from the outbox, and no file
+/// or profile is fetched: the app does those when it connects.
+struct Errand(CoreInbox);
+
+impl Errand {
+    fn new(inbox: &CoreInbox) -> Self {
+        let mut inbox = inbox.clone();
+        inbox.headless = true;
+        inbox.hooks.headless = true;
+        Self(inbox)
+    }
+}
+
+impl Inbox for Errand {
+    fn connected(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn deliver(&self, envelope: Bytes) -> BoxFuture<'static, bool> {
+        self.0.deliver(envelope)
+    }
+
+    fn ephemeral(&self, _: Bytes) -> BoxFuture<'static, ()> {
+        Box::pin(async {}) // nobody is looking
+    }
+
+    fn attention(&self, payload: Bytes) -> BoxFuture<'static, ()> {
+        self.0.attention(payload)
     }
 }
 

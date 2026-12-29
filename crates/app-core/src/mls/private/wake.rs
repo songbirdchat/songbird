@@ -193,7 +193,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// This device is on its way out of `g`, or lost its place in it.
-    fn closed_to_wakes(&self, g: Id) -> Result<bool> {
+    pub(super) fn closed_to_wakes(&self, g: Id) -> Result<bool> {
         Ok(self
             .store
             .secret(&format!("pg1-leaving-{}", hex(&g)))?

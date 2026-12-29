@@ -703,16 +703,23 @@ impl Servers {
 
     /// Stops the api alone: the phones stay connected to delivery.
     pub fn stop_api(&mut self) {
-        let at = self
-            .children
-            .iter()
-            .position(|(name, _)| *name == "api.toml");
-        let (_, mut api) = self.children.remove(at.expect("the api runs"));
-        api.kill().unwrap();
-        api.wait().unwrap();
+        self.stop("api.toml");
     }
 
-    pub async fn start_api(&mut self) {
+    /// Stops delivery alone: the api still answers.
+    pub fn stop_delivery(&mut self) {
+        self.stop("delivery.toml");
+    }
+
+    fn stop(&mut self, service: &str) {
+        let at = self.children.iter().position(|(name, _)| *name == service);
+        let (_, mut child) = self.children.remove(at.expect("the service runs"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// Starts what was stopped.
+    pub async fn start_stopped(&mut self) {
         self.launch_missing().await;
     }
 

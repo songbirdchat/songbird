@@ -1554,9 +1554,9 @@ impl SongbirdCore {
     }
 
     /// The system gives the app a moment in the background, and nothing woke it: reads the
-    /// private groups without connecting, and leaves this phone's address again where that was
-    /// lost. What deserves a notice comes as an event. Answers whether the groups were read, or
-    /// there was nothing to do.
+    /// private groups, and leaves this phone's address again where that was lost. It connects
+    /// only for the keys of a change that it lacks. What deserves a notice comes as an event.
+    /// Answers whether the groups were read, or there was nothing to do.
     pub async fn look(&self, budget_ms: u32) -> bool {
         let budget = Duration::from_millis(u64::from(budget_ms));
         let never = tokio::sync::watch::Sender::new(false);

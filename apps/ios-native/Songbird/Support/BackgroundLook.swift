@@ -5,7 +5,8 @@ import UserNotifications
 /// A phone whose last wake-up was lost gets no other: its private groups no longer have its
 /// address. So a few times a day, when iOS lets it, Songbird reads its groups by itself, shows
 /// what it missed and leaves its address again. It does that as the notification extension does
-/// its pass, with a core of its own on the store the app let go of, and without connecting.
+/// its pass, with a core of its own on the store the app let go of. It connects only when it lacks
+/// the keys of a change of members.
 @MainActor
 enum BackgroundLook {
     static let id = "chat.songbird.app.look"

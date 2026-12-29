@@ -100,7 +100,8 @@ impl NotificationPass {
 
     /// Nothing woke this phone, and the system gives it a moment: reads its private groups,
     /// answers what deserves showing (without photos), and leaves its address again where that
-    /// was lost. No connection is made. Otherwise as [`Self::run`].
+    /// was lost. It connects only for the keys of a change that it lacks. Otherwise as
+    /// [`Self::run`].
     pub async fn look(
         &self,
         platform: Arc<dyn PlatformHost>,

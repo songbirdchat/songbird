@@ -219,13 +219,18 @@ fn adopt_scenes(
         drop(shared2);
         if let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade()) {
             crate::scenes::adopt(&actor, &records, &net).await;
-            let deferred = actor.with(|m| m.take_deferred_scenes()).await;
-            for (chat, by, scene) in deferred.ok().and_then(Result::ok).unwrap_or_default() {
-                crate::scenes::take_shared(&actor, &records, chat, by, scene).await;
-            }
-            views.touch();
+            take_deferred_scenes(&actor, &records, &views).await;
         }
     });
+}
+
+/// Applies the scenes set for both that a notification pass or a look kept for the app.
+async fn take_deferred_scenes(actor: &Actor, records: &Arc<Records>, views: &Views) {
+    let deferred = actor.with(|m| m.take_deferred_scenes()).await;
+    for (chat, by, scene) in deferred.ok().and_then(Result::ok).unwrap_or_default() {
+        crate::scenes::take_shared(actor, records, chat, by, scene).await;
+    }
+    views.touch();
 }
 
 /// A call ringing here, and the notice it rang with.
@@ -401,7 +406,11 @@ impl Hooks {
         let asker = self.asker();
         tokio::spawn(async move { lookup::ask_owed(&asker).await });
         let (actor, views) = (self.actor.clone(), Arc::clone(&self.views));
-        tokio::spawn(async move { group_wakes::read(&actor, &views).await });
+        let records = Arc::clone(&self.records);
+        tokio::spawn(async move {
+            take_deferred_scenes(&actor, &records, &views).await;
+            group_wakes::read(&actor, &views).await;
+        });
     }
 
     fn asker(&self) -> Asker {
