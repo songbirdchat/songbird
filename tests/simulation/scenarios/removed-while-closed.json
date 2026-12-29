@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "removed-while-closed",
+  "seed": "1053191",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "send", "from": "lia.phone", "to": "platform-six", "fixture": "campaign", "id": "m1"},
+    {"at_ms": 0, "op": "remove", "by": "mara.phone", "group": "platform-six", "person": "noa"},
+    {"at_ms": 0, "op": "service", "service": "delivery", "up": false},
+    {"at_ms": 105886, "op": "arm", "hook": "before_send_reply", "device": "noa.phone", "times": 1, "effect": "drop"},
+    {"at_ms": 106438, "op": "crash", "device": "sami.laptop"},
+    {"at_ms": 172102, "op": "service", "service": "delivery", "up": true},
+    {"at_ms": 183585, "op": "suspend", "device": "noa.phone"},
+    {"at_ms": 185610, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "probe", "id": "probe"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
+  "expect": {"messages_on_noa_phone": 1, "eligible_pending_after_drain": 0}
+}

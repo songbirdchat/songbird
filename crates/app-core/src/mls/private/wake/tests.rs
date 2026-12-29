@@ -368,8 +368,8 @@ fn a_look_at_a_group_sends_nothing_that_waits() {
     let _ = run(p.m.send_group_text(&G, "hello"));
     p.m.net().entries.take();
     assert!(!run(p.m.look_at_private_group(G)).unwrap());
-    assert!(p.m.net().entries.take().is_empty());
+    assert_eq!(p.m.net().entries.take(), [false; 0]);
     // It still waits, and goes when the group is read as usual.
     let _ = run(p.m.read_group(G));
-    assert!(!p.m.net().entries.take().is_empty());
+    assert_ne!(p.m.net().entries.take(), [false; 0]);
 }

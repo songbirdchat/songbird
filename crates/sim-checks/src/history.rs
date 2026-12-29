@@ -55,6 +55,8 @@ invariants! {
 const RING_MS: u64 = 120_000;
 /// How long someone who left a group may still be on their way out of its call.
 const LEAVE_MS: u64 = 5_000;
+/// What reached a group's log this shortly before a run's time was up isn't late.
+const MOMENT_MS: u64 = 5_000;
 const RETENTION_MS: u64 = 30 * 24 * 3_600 * 1_000;
 const MAX_IN_FLIGHT: u64 = 256;
 /// Findings kept per property; the tally counts them all.
@@ -1387,7 +1389,13 @@ impl<'a> History<'a> {
             }
             if healthy && ended {
                 late.push((alias.clone(), left));
-                late.push((alias.clone(), self.unread(d)));
+                let mut owed = self.unread(d);
+                if end == RunEnd::OutOfTime {
+                    // The run stopped in the middle of it: not late, only not done.
+                    owed.retain(|(_, _, _, at)| self.now.saturating_sub(*at) >= MOMENT_MS);
+                }
+                let owed = owed.into_iter().map(|(s, l, id, _)| (s, l, id)).collect();
+                late.push((alias.clone(), owed));
             }
         }
         if ended {
@@ -1455,6 +1463,10 @@ impl<'a> History<'a> {
                 continue;
             }
             for (g, at) in &d.cursors {
+                // Someone who was removed meanwhile is not to be woken for what comes after.
+                if !self.roster(g).contains(alias) {
+                    continue;
+                }
                 let left = self.logs.get(g).and_then(|l| {
                     l.entries
                         .range(at + 1..)
@@ -1501,7 +1513,7 @@ impl<'a> History<'a> {
 
     /// What a member device has not read of its groups' logs. Nobody away is an excuse: the keys
     /// of a change go out before it is made.
-    fn unread(&self, d: &DeviceState) -> Vec<(u64, String, u64)> {
+    fn unread(&self, d: &DeviceState) -> Vec<(u64, String, u64, u64)> {
         let mut owed = Vec::new();
         for (g, at) in &d.cursors {
             let Some(l) = self.logs.get(g) else {
@@ -1515,7 +1527,7 @@ impl<'a> History<'a> {
             owed.extend(
                 l.entries
                     .range(at + 1..)
-                    .map(|(s, (label, _, id))| (*s, label.clone(), *id)),
+                    .map(|(s, (label, at, id))| (*s, label.clone(), *id, *at)),
             );
         }
         owed

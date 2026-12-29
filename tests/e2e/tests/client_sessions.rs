@@ -3718,7 +3718,7 @@ async fn receive_invite(p: &mut Person, gid: [u8; 16]) {
             for review in p.core.private_key_reviews().unwrap() {
                 p.core.request_private_keys(&review.token).await.unwrap();
             }
-            p.core.retry_private_invitations().unwrap();
+            p.core.retry_private_invitations().await.unwrap();
         }
     })
     .await
