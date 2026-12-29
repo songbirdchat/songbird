@@ -161,6 +161,60 @@ fn draw(item: Option<&Item>, picture: Option<Arc<RenderImage>>) -> AnyElement {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "dev-shots")]
+    struct Row(Vec<(Item, Option<Arc<RenderImage>>)>);
+
+    #[cfg(feature = "dev-shots")]
+    impl gpui_kit::Render for Row {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            let shown = self.0.iter().map(|(f, p)| draw(Some(f), p.clone()));
+            gpui_kit::div()
+                .flex()
+                .children(shown)
+                .child(draw(None, None))
+        }
+    }
+
+    #[cfg(feature = "dev-shots")]
+    #[test]
+    fn every_kind_of_post_can_be_drawn_small() {
+        let post = |mime: &str, text: &str, palette| Item {
+            id: [1; 16],
+            author: [2; 16],
+            text: text.into(),
+            palette,
+            font: palette,
+            end: 1,
+            mime: mime.into(),
+            likes: true,
+            replies: true,
+            liked: false,
+            seen: false,
+        };
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::RgbImage::new(18, 32))
+            .unwrap();
+        let picture = photo::texture(&jpeg);
+        assert!(picture.is_some());
+        let posts = vec![
+            (post("", "Sunday hike 🌄", 2), None),
+            // A newer app may have more colors and fonts.
+            (post("", "Later", usize::MAX), None),
+            (post("image/jpeg", "", 0), None),
+            (post("image/jpeg", "Dusk", 0), picture.clone()),
+            (post("video/mp4", "", 1), picture),
+            (post("audio/mp4", "", 1), None),
+        ];
+        let mut app = gpui_kit::TestAppContext::single();
+        let (_, cx) = app.add_window_view(|_, _| Row(posts));
+        cx.run_until_parked();
+    }
+
     #[test]
     fn a_kept_picture_is_small_and_sound_has_none() {
         // Noise compresses worst.
