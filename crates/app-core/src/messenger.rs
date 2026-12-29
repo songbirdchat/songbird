@@ -2785,8 +2785,19 @@ impl<N: Net> Messenger<N> {
         }
     }
 
+    /// Forgets the sessions with the devices the server named as changed or unknown.
+    ///
+    /// A server that reads the directory a moment late calls a device linked just now unknown
+    /// too. Only the signed list says that a device is gone, and reading it forgets the session
+    /// ([`Self::devices_of`]). Until then the session stays: what that device sends on it could
+    /// never be opened without.
     pub(crate) fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
-        for d in m.stale.iter().chain(&m.extra) {
+        let listed = self.store.devices(to)?;
+        let gone = m
+            .extra
+            .iter()
+            .filter(|d| !listed.iter().any(|(id, _)| id == d.as_slice()));
+        for d in m.stale.iter().chain(gone) {
             if let Ok(d) = <[u8; 16]>::try_from(d.as_slice()) {
                 self.sessions.remove(&(*to, d));
                 self.store.save_sessions(&self.sessions, &(*to, d))?;
@@ -3231,13 +3242,7 @@ impl<N: Net> Messenger<N> {
                     }
                     refreshed = Some(fresh);
                 }
-                SendStatus::DeviceMismatch(mut m) => {
-                    // A sending replica can temporarily report a current device as
-                    // extra. For receipts, let the signed list refresh remove actual
-                    // departures. Discarding a current session loses replies in flight.
-                    if matches!(&content.body, Some(Body::Receipt(_))) {
-                        m.extra.clear();
-                    }
+                SendStatus::DeviceMismatch(m) => {
                     if !accepting {
                         self.on_mismatch(to, &m)?;
                     }

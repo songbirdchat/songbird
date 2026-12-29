@@ -256,3 +256,50 @@ fn link_admission_is_for_one_account_only() {
     assert!(bind_link_account(&mut admitted, b).is_err());
     assert_eq!(admitted, Some(a));
 }
+
+/// A device linked moments ago is unknown to a server that still reads the old directory. What
+/// that device sends keeps opening: only the signed list says that a device is gone.
+#[test]
+fn a_device_the_server_does_not_know_yet_keeps_its_session() {
+    use super::world::{World, run};
+    use crate::messenger::Received;
+    use songbird_proto::control::DeviceMismatch;
+    let w = World::of(2);
+    let (phone, desk) = (&w.phones[0], &w.phones[1]);
+    let key = |index| {
+        desk.with(|m| {
+            run(m.link_key_envelope(
+                &phone.account,
+                &phone.device,
+                &[7; 16],
+                "desk",
+                index,
+                &[8; 32],
+            ))
+        })
+        .unwrap()
+    };
+    let opens = |envelope: Vec<u8>| {
+        matches!(
+            phone.with(|m| run(m.receive(&envelope))),
+            Ok(Received::Call { .. })
+        )
+    };
+    assert!(opens(key(0)));
+    let unknown = DeviceMismatch {
+        extra: vec![desk.device.to_vec()],
+        ..DeviceMismatch::default()
+    };
+    phone
+        .with(|m| m.on_mismatch(&desk.account, &unknown))
+        .unwrap();
+    assert!(opens(key(1)));
+    // Off the signed list it is gone, and its session with it.
+    phone
+        .with(|m| m.store.set_devices(&desk.account, 2, &[]))
+        .unwrap();
+    phone
+        .with(|m| m.on_mismatch(&desk.account, &unknown))
+        .unwrap();
+    assert!(!opens(key(2)));
+}
