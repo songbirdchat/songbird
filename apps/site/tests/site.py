@@ -485,6 +485,23 @@ def paused_it_holds_still_and_a_seek_draws_the_same_picture(b):
 
 
 @test
+def turned_while_paused_it_frames_the_same_as_when_opened_so(b):
+    seen = "document.querySelector('.stage-svg').getAttribute('viewBox')"
+    with Page(b, "/sim/#a-tap-on-the-shoulder", 1280, 800) as x, Page(b, "/sim/#a-tap-on-the-shoulder", 390, 844) as y:
+        for page in (x, y):
+            page.ready()
+            page.js("async () => { theatre.run.pause(); await theatre.run.runTo(2_000); }")
+            page.p.wait_for_timeout(1_200)
+        wide = x.js(seen)
+        x.p.set_viewport_size({"width": 390, "height": 844})
+        x.p.wait_for_timeout(1_200)
+        assert x.js(seen) == y.js(seen)
+        x.p.set_viewport_size({"width": 1280, "height": 800})
+        x.p.wait_for_timeout(1_200)
+        assert x.js(seen) == wide
+
+
+@test
 def speed_and_weight(b):
     out = {}
     for name, w, h, slow in [("computer", 1440, 900, 1), ("phone, processor 4 times slower", 390, 844, 4)]:

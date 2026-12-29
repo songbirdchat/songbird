@@ -87,6 +87,7 @@ export class Theatre {
     this.#mode = o.mode;
     const calm = matchMedia("(prefers-reduced-motion: reduce)");
     this.#still = calm.matches;
+    addEventListener("resize", () => this.#set && this.#look(this.#at));
     this.#stage = new Stage(this.#still);
     this.#screen = new Screen({
       give: (c) => void this.give(c),
@@ -326,6 +327,8 @@ export class Theatre {
   }
   /** The same line the styles draw. */
   #narrow = matchMedia("(max-width: 960px) and (not ((orientation: landscape) and (max-height: 520px)))");
+  /** What was last asked to be seen. A turned screen shows the same, in its own way. */
+  #at = "open";
   /** The picture is framed in what the copy and the phone leave free. */
   #frame() {
     const all = this.#stage.node.getBoundingClientRect();
@@ -336,6 +339,7 @@ export class Theatre {
     this.#stage.cover(wide && copy ? Math.max(0, copy.right - all.left) : 0, wide && !free && !this.#crowded() ? Math.max(0, all.right - dock.left) : 0, !wide && !free && !this.#crowded() && dock.height ? Math.max(0, all.bottom - dock.top) : 0, wide ? 0 : 64);
   }
   #look(at: string) {
+    this.#at = at;
     this.node.dataset.aim = at === "all" && !this.#crowded() ? "all" : "";
     this.#frame();
     const narrow = this.#narrow.matches;
@@ -373,8 +377,9 @@ export class Theatre {
     const same = this.#experiment === x;
     this.#experiment = x;
     this.#before = undefined;
-    this.#device = x.device;
-    this.#chat = x.variants?.find((v) => v.scenario === s.id)?.chat ?? x.chat;
+    const variant = x.variants?.find((v) => v.scenario === s.id);
+    this.#device = variant?.device ?? x.device;
+    this.#chat = variant?.chat ?? x.chat;
     this.#follow = this.#stage.follow = s.actions.some((a) => "id" in a && a.id === x.follow) ? x.follow : s.actions.flatMap((a) => (a.op === "send" || a.op === "send_file" ? [a.id] : [])).at(0);
     await this.#open(s, x.journey, x.aim ?? "open");
     if (!same) this.#inspector.show("story");
