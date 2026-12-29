@@ -478,7 +478,8 @@ mod tests {
                 data_dir: dir.path().to_path_buf(),
                 endpoint: Endpoint::public("songbird.chat"),
                 media: None,
-                headless: true,
+                runs: songbird_session::Runs::Pass,
+                connect: true,
             },
         )
         .unwrap();

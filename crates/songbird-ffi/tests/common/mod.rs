@@ -373,6 +373,7 @@ pub async fn bound_servers(
     let key_dir = key_dir.display().to_string();
     let dd = d.display().to_string();
     let livekit_ws = livekit.replacen("http", "ws", 1);
+    let jobs_secret = secret(d, "jobs");
     let api_toml = format!(
         r#"
 [common]
@@ -473,7 +474,6 @@ secret = {{ file = "{tokens}" }}
 key = "{support_key}"
 "#,
         push_index = secret(d, "push-index"),
-        jobs_secret = secret(d, "jobs"),
         registration = secret(d, "registration"),
         usernames = secret(d, "usernames"),
         keys = secret(d, "keys"),
@@ -537,6 +537,11 @@ user = "{surreal_user}"
 database = "{database}"
 pass = {{ env = "SB_TEST_SURREAL_PASS" }}
 timeout_ms = 30000
+[delivery.jobs]
+secret = {{ file = "{jobs_secret}" }}
+[delivery.jobs.valkey]
+addr = "{jobs}"
+pass = {{ env = "SB_TEST_VALKEY_JOBS_PASS" }}
 "#,
         delivery_name = if tls { name.as_str() } else { "localhost" },
         master = secret(d, "mailbox-master"),

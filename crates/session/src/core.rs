@@ -13,7 +13,7 @@ use songbird_app_core::messenger::{Net as _, Received};
 use songbird_app_core::session::Local;
 use songbird_app_core::store::Store;
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
@@ -111,6 +111,21 @@ pub enum CoreError {
     Refused(String),
 }
 
+/// What a core runs for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runs {
+    /// The app on a phone. Away from the screen a push wakes it.
+    Phone,
+    /// The app on a computer. No push ever comes, so while it runs in the background it looks
+    /// at its private groups by itself.
+    Computer,
+    /// One short pass with no screen (iOS's notification extension, or a look at the groups):
+    /// it takes what waits, sends its receipts and says the notices, and does nothing else. No
+    /// presence, no records sync, no publishing, no scheduled jobs, no downloads, no profile
+    /// fetches; it waits only briefly for the store's lock.
+    Pass,
+}
+
 /// What the app hands the core at start.
 #[derive(Clone)]
 pub struct Config {
@@ -121,11 +136,12 @@ pub struct Config {
     pub endpoint: Endpoint,
     /// Joins call rooms; `None` in a process without a screen.
     pub media: Option<Arc<dyn CallMedia>>,
-    /// A core for one short pass with no screen (iOS's notification extension): it
-    /// takes what waits, sends its receipts and says the notices, and does nothing else. No
-    /// presence, no records sync, no publishing, no scheduled jobs, no downloads, no profile
-    /// fetches; it waits only briefly for the store's lock.
-    pub headless: bool,
+    /// What this core runs for.
+    pub runs: Runs,
+    /// Whether it connects as soon as it is open. Without, it does nothing on the network by
+    /// itself until [`Core::reconnect`] or [`Core::woken`]: a process the system started only
+    /// for [`Core::look`].
+    pub connect: bool,
 }
 
 impl fmt::Debug for Config {
@@ -133,7 +149,8 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("endpoint", &self.endpoint.api)
             .field("media", &self.media.is_some())
-            .field("headless", &self.headless)
+            .field("runs", &self.runs)
+            .field("connect", &self.connect)
             .finish_non_exhaustive()
     }
 }
@@ -214,8 +231,12 @@ pub(crate) struct Session {
 pub(crate) struct Shared {
     pub(crate) handle: Handle,
     data_dir: PathBuf,
-    /// A one-pass core with no screen ([`Config::headless`]).
+    /// A one-pass core with no screen ([`Runs::Pass`]).
     pub(crate) headless: bool,
+    /// The app on a computer ([`Runs::Computer`]).
+    pub(crate) computer: bool,
+    /// Whether anyone asked for the connection yet ([`Config::connect`]).
+    asked: watch::Sender<bool>,
     /// The store's lock across processes, from before the vault is read until the core stops;
     /// the actor's thread holds it too, until the store is closed.
     store_lock: Mutex<Option<Arc<crate::storelock::StoreLock>>>,
@@ -310,10 +331,11 @@ impl Core {
         let shared = Arc::new(Shared {
             handle: runtime.handle().clone(),
             data_dir: config.data_dir,
-            headless: config.headless,
+            headless: config.runs == Runs::Pass,
+            computer: config.runs == Runs::Computer,
+            asked: watch::Sender::new(config.connect),
             store_lock: Mutex::new(None),
-            collected: config
-                .headless
+            collected: (config.runs == Runs::Pass)
                 .then(|| Arc::new(crate::pass::Collected::default())),
             endpoint: config.endpoint,
             media: config.media,
@@ -352,6 +374,13 @@ impl Core {
                     };
                     true
                 });
+                // Asked for while the session was being opened.
+                if shared.is_asked()
+                    && shared.link.get() == Link::Off
+                    && let Some(session) = shared.current_session()
+                {
+                    session.delivery.reconnect();
+                }
             });
         }
         Ok(Self {
@@ -453,11 +482,13 @@ impl Core {
 
     // ------------------------------------------------------------------ the connection
 
-    /// Makes the delivery connection again (the app's Reconnect, or the network came back).
+    /// Makes the delivery connection again (the app's Reconnect, or the network came back). A
+    /// core that is still opening connects once it is open.
     ///
     /// # Errors
     /// [`CoreError`].
     pub fn reconnect(&self) -> Result<(), CoreError> {
+        self.shared.ask();
         self.session()?.delivery.reconnect();
         Ok(())
     }
@@ -469,6 +500,7 @@ impl Core {
     /// # Errors
     /// [`CoreError`].
     pub fn woken(&self) -> Result<(), CoreError> {
+        self.shared.ask();
         let session = self.session()?;
         let alive = self.shared().views.focus.get() || self.shared().call.get().is_some();
         if !alive || session.delivery.link().get() != Link::Connected {
@@ -1085,6 +1117,7 @@ pub(crate) async fn open_session(
         let vault2 = Arc::clone(vault);
         let actor2 = actor.clone();
         shared.handle.spawn(async move {
+            shared2.asked().await;
             publish(&shared2, &vault2, &actor2, identity_seed, recovered).await;
         });
     }
@@ -1092,8 +1125,10 @@ pub(crate) async fn open_session(
     // changed.
     if !shared.headless {
         let calls = calls.clone();
+        let shared2 = Arc::clone(shared);
         shared.handle.spawn(async move {
             calls.load_names().await;
+            shared2.asked().await;
             calls.share_name(false).await;
         });
     }
@@ -1145,7 +1180,13 @@ pub(crate) async fn open_session(
             });
         })
         .await?;
-    delivery.start(account.device, &device_seed, inbox)?;
+    delivery.prepare(account.device, &device_seed, inbox)?;
+    if first {
+        shared.ask(); // someone is making this account now
+    }
+    if shared.is_asked() {
+        delivery.reconnect();
+    }
     *shared
         .session
         .lock()
@@ -1240,6 +1281,22 @@ async fn register(shared: &Arc<Shared>, invite: Option<String>) -> Result<Accoun
 }
 
 impl Shared {
+    /// The connection is wanted from now on.
+    fn ask(&self) {
+        self.asked.send_replace(true);
+    }
+
+    fn is_asked(&self) -> bool {
+        *self.asked.borrow()
+    }
+
+    /// Waits until the connection is wanted: what a core does on the network by itself starts
+    /// then ([`Config::connect`]).
+    pub(crate) async fn asked(&self) {
+        // The sender lives as long as `self`.
+        let _ = self.asked.subscribe().wait_for(|asked| *asked).await;
+    }
+
     /// The vault, once open.
     pub(crate) fn vault(&self) -> Option<Arc<Vault>> {
         self.vault
@@ -1656,7 +1713,8 @@ mod tests {
             data_dir: dir.to_owned(),
             endpoint: Endpoint::public("songbird.chat"),
             media: None,
-            headless: false,
+            runs: Runs::Phone,
+            connect: true,
         }
     }
 
@@ -1773,7 +1831,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("Songbird");
         let mut c = config(&store);
-        c.headless = true;
+        c.runs = Runs::Pass;
         let keys = keychain(Ok([6; 32]));
         let platform: Arc<dyn Platform> = keys.clone();
         let pass = Core::start(platform, c).unwrap();
@@ -1795,7 +1853,7 @@ mod tests {
         let app = Core::start(keychain(Ok([4; 32])), config(dir.path())).unwrap();
         assert_eq!(settled(&app), Some(Lifecycle::Ready));
         let mut c = config(dir.path());
-        c.headless = true;
+        c.runs = Runs::Pass;
         let pass = Core::start(keychain(Ok([4; 32])), c.clone()).unwrap();
         assert_eq!(
             settled_within(&pass, Duration::from_secs(10)),
@@ -1816,7 +1874,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         vault_in(dir.path(), [5; 32]);
         let mut c = config(dir.path());
-        c.headless = true;
+        c.runs = Runs::Pass;
         let pass = Core::start(keychain(Ok([5; 32])), c).unwrap();
         assert_eq!(settled(&pass), Some(Lifecycle::Ready));
         let app = Core::start(keychain(Ok([5; 32])), config(dir.path())).unwrap();

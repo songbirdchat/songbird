@@ -424,7 +424,7 @@ fn headless_pass_honors_privacy_after_stopping_during_record_sync() {
     assert!(core.stop());
 
     let mut config = local(dir.path());
-    config.headless = true;
+    config.runs = crate::Runs::Pass;
     let pass = Core::start(keychain(Ok([7; 32])), config).unwrap();
     assert_eq!(settled(&pass), Some(Lifecycle::Ready));
     let restored = pass.settings().get();
@@ -480,7 +480,7 @@ fn deleting_a_contact_during_sync_hides_it_and_keeps_the_deletion() {
     assert!(core.stop());
 
     let mut config = local(dir.path());
-    config.headless = true;
+    config.runs = crate::Runs::Pass;
     let pass = Core::start(keychain(Ok([7; 32])), config).unwrap();
     assert_eq!(settled(&pass), Some(Lifecycle::Ready));
     let contacts = pass.contacts().get();
@@ -616,7 +616,7 @@ fn linked_restart_can_use_a_profile_record_saved_before_adoption() {
     assert!(core.stop());
 
     let mut config = local(dir.path());
-    config.headless = true;
+    config.runs = crate::Runs::Pass;
     let pass = Core::start(keychain(Ok([7; 32])), config).unwrap();
     assert_eq!(settled(&pass), Some(Lifecycle::Ready));
     let adopted = pass

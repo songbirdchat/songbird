@@ -117,12 +117,22 @@ final class AppModel {
     /// or where a call or a live location keeps it running in the background. One being put away
     /// leaves it to the extension's next try.
     private func pushCame() {
+        BackgroundLook.yield()
         guard UIApplication.shared.applicationState != .background || staysConnectedAway else { return }
         try? core?.woken()
     }
 
     var ready: Bool { state == .ready && !restarting && core != nil }
     var me: Data? { account?.id }
+
+    /// At launch. One that iOS made in the background starts no core yet: the call it rings for,
+    /// or a backup, asks for one (`hold`), and a look at the groups runs its own.
+    func launch() {
+        if UIApplication.shared.applicationState == .background { parked = true } else { start() }
+    }
+
+    /// The core is stopped and nothing is starting it: the store is anyone's to take.
+    var storeIsFree: Bool { core == nil && parked && holds == 0 }
 
     /// Starts the core once; later calls do nothing. After the app handed the store to the
     /// notification extension (`park`), starts it again: the screens stay meanwhile, and the
@@ -138,7 +148,8 @@ final class AppModel {
             return
         }
         parked = false
-        restarting = true
+        restarting = state != .starting
+        BackgroundLook.yield()
         StoreTurns.want()
         // The core stopped as the app was put away may still be closing the store: the new one
         // starts once it has (one core per process), then waits for the extension's pass, if
@@ -720,7 +731,7 @@ final class AppModel {
     /// The addresses the running core connects to (the development server's in a dev build).
     private(set) static var endpoints = ServerSetting.current
 
-    private static func config() throws -> CoreConfig {
+    static func config() throws -> CoreConfig {
         let dir = try dataDir()
         if let dev = SongbirdCore.devConfig(dataDir: dir.path, media: true) {
             // The development server's pinned certificate never goes through a proxy.
@@ -742,6 +753,7 @@ final class AppModel {
             contentRelay: ep.contentRelay,
             pushKey: nil, // Songbird's own comes with the core
             media: true,
+            connect: true,
             devCa: nil
         )
     }

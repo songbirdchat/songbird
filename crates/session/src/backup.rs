@@ -1618,6 +1618,7 @@ pub(crate) fn schedule(shared: &Arc<Shared>) {
     let shared2 = Arc::clone(shared);
     shared.handle.spawn(async move {
         let shared = shared2;
+        shared.asked().await;
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
             let Some(session) = session.upgrade() else {

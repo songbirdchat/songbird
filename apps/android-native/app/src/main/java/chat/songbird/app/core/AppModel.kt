@@ -243,7 +243,7 @@ object AppModel {
     }
 
     private fun boot() {
-        val core = SongbirdCore(KeystoreVault(app), config())
+        val core = SongbirdCore(KeystoreVault(app), config().copy(connect = restarting || Away.online))
         this.core = core
         state = CoreState.Starting
         DeviceName.of(app)?.let { name -> runCatching { core.setDeviceName(name) } }
@@ -291,7 +291,7 @@ object AppModel {
                 onboarded = false
             }
             account = a.account
-            if (a.account != null) Push.send()
+            if (a.account != null && Away.online) Push.send()
         }
         read(core.links()) { link = it }
         read(core.calls()) { u ->
@@ -368,7 +368,8 @@ object AppModel {
             }
 
             override fun onAvailable(network: Network) {
-                runCatching { core.reconnect() }
+                // Away, the connection stays closed: the server would write to a frozen app.
+                if (Away.online) runCatching { core.reconnect() }
             }
         }
         cm.registerDefaultNetworkCallback(cb)
@@ -716,6 +717,7 @@ object AppModel {
             contentRelay = ep.contentRelay,
             pushKey = null, // Songbird's own comes with the core
             media = true,
+            connect = true,
             devCa = null,
         )
     }

@@ -103,6 +103,10 @@ pub struct CoreConfig {
     /// Calls can be joined in this process (the app); `false` without a screen (the
     /// notification extension), where calls ring but aren't joined.
     pub media: bool,
+    /// The core connects as soon as it is open. `false`: only at the first
+    /// [`SongbirdCore::reconnect`] or [`SongbirdCore::woken`], for a process the system may have
+    /// started only to look at the groups ([`SongbirdCore::look`]).
+    pub connect: bool,
     /// A development machine's CA (PEM or DER), pinned to this endpoint's private addresses.
     /// Only a core built with `dev-tls` takes one; [`SongbirdCore::dev_config`]
     /// gives it. `None` in every other build.
@@ -1148,6 +1152,7 @@ impl SongbirdCore {
             content_relay: e.content_relay,
             push_key: e.push_key.map(|k| k.to_vec()),
             media,
+            connect: true,
             dev_ca: e.dev_ca,
         })
     }
@@ -1200,7 +1205,8 @@ impl SongbirdCore {
                     dev_ca: config.dev_ca,
                 },
                 media,
-                headless: false,
+                runs: songbird_session::Runs::Phone,
+                connect: config.connect,
             },
         );
         let core = match started {
@@ -1547,6 +1553,24 @@ impl SongbirdCore {
         Ok(self.core()?.woken()?)
     }
 
+    /// The system gives the app a moment in the background, and nothing woke it: reads the
+    /// private groups without connecting, and leaves this phone's address again where that was
+    /// lost. What deserves a notice comes as an event. Answers whether the groups were read, or
+    /// there was nothing to do.
+    pub async fn look(&self, budget_ms: u32) -> bool {
+        let budget = Duration::from_millis(u64::from(budget_ms));
+        let never = tokio::sync::watch::Sender::new(false);
+        self.on_core(|core| async move { Ok(core.look(budget, never.subscribe()).await.is_ok()) })
+            .await
+            .unwrap_or(false)
+    }
+
+    /// How long until the app should ask the system for its next look, at random.
+    #[must_use]
+    pub fn next_look_ms() -> u64 {
+        u64::try_from(songbird_session::next_look().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Closes the delivery connection until `reconnect` (the app was put away): the server
     /// then wakes this device with a push rather than writing to a frozen connection.
     pub fn go_offline(&self) -> Result<(), CoreFailure> {
@@ -1648,6 +1672,7 @@ mod tests {
             content_relay: None,
             push_key: None,
             media: false,
+            connect: true,
             dev_ca: None,
         }
     }

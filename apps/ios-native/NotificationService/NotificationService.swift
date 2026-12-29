@@ -115,7 +115,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let ep = ServerSetting.current
         return CoreConfig(
             dataDir: dataDir, api: ep.api, apiName: ep.apiName, wsAddr: ep.wsAddr, wsName: ep.wsName,
-            billing: ep.billing, proxy: ProxySetting.address, contentRelay: ep.contentRelay, pushKey: nil, media: false, devCa: nil)
+            billing: ep.billing, proxy: ProxySetting.address, contentRelay: ep.contentRelay, pushKey: nil, media: false, connect: true, devCa: nil)
     }
 
     // MARK: - What shows

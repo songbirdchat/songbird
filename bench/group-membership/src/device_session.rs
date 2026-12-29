@@ -339,7 +339,8 @@ pub(super) fn run() -> Trial<()> {
             data_dir: data_dir.clone(),
             endpoint,
             media: None,
-            headless: false,
+            runs: songbird_session::Runs::Phone,
+            connect: true,
         },
     )?;
     let result = tokio::runtime::Builder::new_current_thread()

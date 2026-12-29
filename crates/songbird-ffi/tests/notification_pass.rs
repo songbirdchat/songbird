@@ -59,6 +59,7 @@ fn config(dir: &Path, ep: &Endpoint) -> CoreConfig {
         content_relay: ep.content_relay.clone(),
         push_key: ep.push_key.map(|k| k.to_vec()),
         media: false,
+        connect: true,
         dev_ca: ep.dev_ca.clone(),
     }
 }

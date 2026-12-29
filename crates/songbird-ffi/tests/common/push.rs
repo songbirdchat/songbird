@@ -23,8 +23,18 @@ impl Drop for PushService {
 }
 
 impl PushService {
-    /// Starts it on the queue and the database of `stack`.
+    /// Starts it on the queue of `stack`. It knows no phone's own registration, so it counts
+    /// the wake-ups of private groups alone, which carry their address.
     pub async fn start(stack: &Servers) -> Option<Self> {
+        Self::on(stack, &format!("{}_unregistered", stack.database)).await
+    }
+
+    /// The same, with the registrations the api keeps: messages between two people wake too.
+    pub async fn start_registered(stack: &Servers) -> Option<Self> {
+        Self::on(stack, &format!("{}_push", stack.database)).await
+    }
+
+    async fn on(stack: &Servers, database: &str) -> Option<Self> {
         let bin = binary("SONGBIRD_TEST_PUSH_BIN", "examples/push_stand_in")?;
         let file = |name: &str| {
             let path = stack.config_dir.path().join(format!("{name}.hex"));
@@ -41,7 +51,7 @@ impl PushService {
                 env("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|| "root".into()),
             )
             .env("SB_STAND_IN_PASS", env("SONGBIRD_TEST_SURREALDB_PASS")?)
-            .env("SB_STAND_IN_DATABASE", &stack.database)
+            .env("SB_STAND_IN_DATABASE", database)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

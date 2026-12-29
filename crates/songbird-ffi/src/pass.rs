@@ -1,7 +1,8 @@
 //! The notification extension's pass for iOS: [`NotificationPass`] starts a
 //! headless core on the store the extension shares with the app, takes what waits, and stops
 //! the core again (closing the store and letting its lock go) before it answers. The extension
-//! never holds a core: one call, and the store is closed when it returns.
+//! never holds a core: one call, and the store is closed when it returns. The app does the same,
+//! while it is put away, to look at its private groups ([`NotificationPass::look`]).
 #![allow(
     clippy::needless_pass_by_value,
     reason = "BoltFFI's exports take their arguments as owned values from the other side"
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use boltffi::{data, export};
-use songbird_session::{Config, Core, Endpoint, PassError};
+use songbird_session::{Config, Core, Endpoint, PassError, Runs};
 use tokio::sync::{oneshot, watch};
 
 use crate::{CoreConfig, Host, Notification, PlatformHost};
@@ -94,6 +95,45 @@ impl NotificationPass {
         config: CoreConfig,
         budget_ms: u32,
     ) -> PassResult {
+        self.go(platform, config, budget_ms, Kind::Woken).await
+    }
+
+    /// Nothing woke this phone, and the system gives it a moment: reads its private groups,
+    /// answers what deserves showing (without photos), and leaves its address again where that
+    /// was lost. No connection is made. Otherwise as [`Self::run`].
+    pub async fn look(
+        &self,
+        platform: Arc<dyn PlatformHost>,
+        config: CoreConfig,
+        budget_ms: u32,
+    ) -> PassResult {
+        self.go(platform, config, budget_ms, Kind::Look).await
+    }
+
+    /// Ends the pass now, keeping what it took: the app wants the store, or the extension's
+    /// time is running out.
+    pub fn cut(&self) {
+        self.cut.send_replace(true);
+    }
+}
+
+/// Why a pass runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A push came.
+    Woken,
+    /// None did.
+    Look,
+}
+
+impl NotificationPass {
+    async fn go(
+        &self,
+        platform: Arc<dyn PlatformHost>,
+        config: CoreConfig,
+        budget_ms: u32,
+        kind: Kind,
+    ) -> PassResult {
         let _turn = ONE.lock().await;
         let budget = Duration::from_millis(u64::from(budget_ms));
         let started = Core::start(
@@ -112,7 +152,8 @@ impl NotificationPass {
                     dev_ca: config.dev_ca,
                 },
                 media: None,
-                headless: true,
+                runs: Runs::Pass,
+                connect: kind == Kind::Woken,
             },
         );
         let core = match started {
@@ -123,7 +164,12 @@ impl NotificationPass {
         let worker = Arc::clone(&core);
         let ran = core
             .handle()
-            .spawn(async move { worker.pass(budget, cut).await })
+            .spawn(async move {
+                match kind {
+                    Kind::Woken => worker.pass(budget, cut).await,
+                    Kind::Look => worker.look(budget, cut).await,
+                }
+            })
             .await;
         // Stopping blocks for up to a few seconds: off the caller's executor.
         let (done, stopped) = oneshot::channel();
@@ -153,12 +199,6 @@ impl NotificationPass {
             Ok(Err(PassError::Failed(reason))) => failed(reason, released),
             Err(_) => failed("the core stopped".into(), released),
         }
-    }
-
-    /// Ends the pass now, keeping what it took: the app wants the store, or the extension's
-    /// time is running out.
-    pub fn cut(&self) {
-        self.cut.send_replace(true);
     }
 }
 

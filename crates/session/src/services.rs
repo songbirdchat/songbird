@@ -106,6 +106,9 @@ pub(crate) async fn start(
     }
 
     follow_private_groups(shared, actor);
+    if shared.computer {
+        group_wakes::look_away(shared, actor);
+    }
 
     // The views, rebuilt after changes (coalesced) and every minute, with the security
     // notices app-core queued meanwhile.
@@ -210,7 +213,10 @@ fn adopt_scenes(
     let weak_actor = actor.downgrade();
     let weak_records = Arc::downgrade(records);
     let views = Arc::clone(views);
+    let shared2 = Arc::clone(shared);
     shared.handle.spawn(async move {
+        shared2.asked().await; // a pack may have to be fetched
+        drop(shared2);
         if let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade()) {
             crate::scenes::adopt(&actor, &records, &net).await;
             let deferred = actor.with(|m| m.take_deferred_scenes()).await;

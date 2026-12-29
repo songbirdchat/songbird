@@ -103,10 +103,11 @@ pub use crate::conversation::{
 };
 pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
 pub use crate::core::{
-    Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
+    Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, Runs, StartError,
 };
 pub use crate::delivery::{Delivery, Link, PROXY_WEB_DOMAINS, proxy_address};
 pub use crate::endpoint::{Endpoint, EndpointError};
+pub use crate::group_wakes::next_look;
 pub use crate::groups::{Change, GroupInfo, GroupKeyReview, GroupPolicy, Member, WayBack};
 pub use crate::groups::{
     MAX_ABOUT_CHARS as MAX_GROUP_ABOUT_CHARS, MAX_START_MEMBERS,

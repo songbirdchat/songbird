@@ -15,7 +15,7 @@ use futures_util::StreamExt as _;
 use songbird_ffi::media::{AudioInput, LiveKitMedia};
 use songbird_session::{
     Account, CallMedia, CallState, ChatItem, Config, Core, CoreEvent, Endpoint, HistoryState,
-    Lifecycle, Link, MessageBody, MessageItem, Pass, PassError, Received,
+    Lifecycle, Link, MessageBody, MessageItem, Pass, PassError, Received, Runs,
 };
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -78,6 +78,15 @@ impl Closed {
 
     /// A push came: what iOS's notification extension does with it, on the same data.
     pub async fn pass(&self, endpoint: &Endpoint) -> Result<Pass, PassError> {
+        self.runs(endpoint, true).await
+    }
+
+    /// No push came, and the system gives the app a moment in the background.
+    pub async fn look(&self, endpoint: &Endpoint) -> Result<Pass, PassError> {
+        self.runs(endpoint, false).await
+    }
+
+    async fn runs(&self, endpoint: &Endpoint, woken: bool) -> Result<Pass, PassError> {
         let core = Arc::new(
             Core::start(
                 Arc::new(Keychain(self.key)),
@@ -85,7 +94,8 @@ impl Closed {
                     data_dir: self.dir.clone(),
                     endpoint: endpoint.clone(),
                     media: None,
-                    headless: true,
+                    runs: Runs::Pass,
+                    connect: woken,
                 },
             )
             .unwrap(),
@@ -94,7 +104,15 @@ impl Closed {
         let worker = Arc::clone(&core);
         let pass = core
             .handle()
-            .spawn(async move { worker.pass(Duration::from_secs(20), never).await })
+            .spawn(async move {
+                let budget = Duration::from_secs(20);
+                if woken {
+                    return worker.pass(budget, never).await;
+                }
+                let looked = worker.look(budget, never).await;
+                assert_eq!(worker.link().get(), Link::Off, "a look makes no connection");
+                looked
+            })
             .await
             .unwrap();
         tokio::task::spawn_blocking(move || core.stop())
@@ -153,7 +171,12 @@ impl Phone {
         endpoint: &Endpoint,
         key: [u8; 32],
     ) -> Self {
-        Self::start_inner(name, dir, endpoint, None, key).await
+        Self::start_inner(name, dir, endpoint, None, key, Runs::Phone).await
+    }
+
+    /// The same on a computer, which no push ever wakes.
+    pub async fn start_computer(name: &'static str, dir: PathBuf, endpoint: &Endpoint) -> Self {
+        Self::start_inner(name, dir, endpoint, None, random_key(), Runs::Computer).await
     }
 
     /// A phone that joins calls: LiveKit media fed PCM instead of a microphone.
@@ -176,7 +199,7 @@ impl Phone {
         endpoint: &Endpoint,
         media: Option<Arc<dyn CallMedia>>,
     ) -> Self {
-        Self::start_inner(name, dir, endpoint, media, random_key()).await
+        Self::start_inner(name, dir, endpoint, media, random_key(), Runs::Phone).await
     }
 
     async fn start_inner(
@@ -185,6 +208,7 @@ impl Phone {
         endpoint: &Endpoint,
         media: Option<Arc<dyn CallMedia>>,
         key: [u8; 32],
+        runs: Runs,
     ) -> Self {
         let core = Core::start(
             Arc::new(Keychain(key)),
@@ -192,7 +216,8 @@ impl Phone {
                 data_dir: dir.clone(),
                 endpoint: endpoint.clone(),
                 media,
-                headless: false,
+                runs,
+                connect: true,
             },
         )
         .unwrap();

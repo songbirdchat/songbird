@@ -151,6 +151,12 @@ impl Limit {
         }
     }
 
+    /// The same limit, and only reads ([`Self::reads_only`]).
+    pub(crate) fn reading(mut self) -> Self {
+        self.reads_only = true;
+        self
+    }
+
     /// Whether to stop now.
     pub(crate) fn is_reached(&self) -> bool {
         self.until.is_some_and(|t| tokio::time::Instant::now() >= t)
@@ -215,13 +221,17 @@ async fn look(actor: &Actor, g: [u8; 16], limit: &Limit) -> Look {
                 if !m.has_private_group(g).unwrap_or(false) {
                     return Look::Nothing;
                 }
-                if limit.reads_only {
-                    return m.look_at_private_group(g).await.into();
-                }
+                let reads_only = limit.reads_only;
                 tokio::select! {
                     biased;
                     () = limit.reached() => Look::Nothing,
-                    news = m.refresh_private_group(g) => news.into(),
+                    news = async {
+                        if reads_only {
+                            m.look_at_private_group(g).await
+                        } else {
+                            m.refresh_private_group(g).await
+                        }
+                    } => news.into(),
                 }
             })
         })
@@ -256,6 +266,29 @@ pub(crate) async fn sync_woken(
     enough: impl Fn() -> bool,
 ) -> bool {
     let ids = private_groups(actor, first, limit).await;
+    read_until_answered(actor, ids, limit, enough).await.0
+}
+
+/// What a device does that nothing woke ([`crate::Core::look`]): reads the groups it is in, and
+/// only reads. An invitation it holds waits for the app. Answers whether there was anything
+/// new, and whether the server answered for any.
+pub(crate) async fn sync_unasked(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> (bool, bool) {
+    let limit = limit.clone().reading();
+    let mut ids = joined(actor).await;
+    first_ones_first(&mut ids, first);
+    let groups = ids.len();
+    let (news, unread) = read_until_answered(actor, ids, &limit, || false).await;
+    (news, groups == 0 || unread.len() < groups)
+}
+
+/// Reads `ids`, and again those the server didn't answer for. Answers whether there was
+/// anything new, and the groups still unread.
+async fn read_until_answered(
+    actor: &Actor,
+    ids: Vec<[u8; 16]>,
+    limit: &Limit,
+    enough: impl Fn() -> bool,
+) -> (bool, Vec<[u8; 16]>) {
     let (mut news, mut unread) = read_all(actor, ids, limit).await;
     for wait in AGAIN {
         if unread.is_empty() || enough() {
@@ -270,7 +303,18 @@ pub(crate) async fn sync_woken(
         news |= more;
         unread = left;
     }
-    news
+    (news, unread)
+}
+
+/// The private groups this device is in.
+pub(crate) async fn joined(actor: &Actor) -> Vec<[u8; 16]> {
+    let ids = actor.with(|m| m.private_group_ids()).await;
+    ids.ok().and_then(Result::ok).unwrap_or_default()
+}
+
+/// `ids` with those in `first` before the others, in its order.
+fn first_ones_first(ids: &mut [[u8; 16]], first: &[[u8; 16]]) {
+    ids.sort_by_key(|g| first.iter().position(|f| f == g).unwrap_or(usize::MAX));
 }
 
 /// This device's private groups, those in `first` before the others.
@@ -293,7 +337,7 @@ async fn private_groups(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> Vec
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
-    ids.sort_by_key(|g| first.iter().position(|f| f == g).unwrap_or(usize::MAX));
+    first_ones_first(&mut ids, first);
     ids
 }
 

@@ -1,7 +1,7 @@
 //! The notification extension's pass.
 //!
 //! A push says nothing: it only wakes the phone. On iOS the notification extension
-//! then starts a headless core ([`crate::Config::headless`]) on the store it shares with the app,
+//! then starts a headless core ([`crate::Runs::Pass`]) on the store it shares with the app,
 //! and runs one pass: connect as this device, take what waits (stored, acknowledged, and a
 //! Delivered receipt sent for each message, as the app does), read the private groups, let the notice rules decide what
 //! each deserves, close the connection cleanly and hand the notices back. The extension stops
@@ -11,6 +11,10 @@
 //! The rules are the app's own (`notify.rs`): hidden content, the app lock or a locked chat give
 //! "Songbird / New message" with no sender; a muted or archived chat, or messages turned off,
 //! give no notice at all. Nothing the server sent decides anything.
+//!
+//! A phone can also be left behind: the last wake-up of its address was lost, and nobody will wake
+//! it again. So a few times a day, when the system lets it, it looks at its private groups by
+//! itself ([`Core::look`]). It doesn't connect for that, and says nothing of its own.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -181,12 +185,7 @@ impl Core {
             .ok_or_else(|| PassError::Failed("not a headless core".into()))?;
         let cut_now = || *cut.borrow();
         self.pass_store_open(deadline, &cut).await?;
-        let session = match self.session() {
-            Ok(s) => s,
-            Err(CoreError::NoAccount) => return Err(PassError::NoAccount),
-            Err(e) => return Err(PassError::Failed(e.to_string())),
-        };
-        let me = self.account().get().ok_or(PassError::NoAccount)?.id;
+        let (session, me) = self.pass_session()?;
         // What waits, until quiet, and the private groups meanwhile: the push doesn't say which
         // of the two it was for. One failing takes nothing from the other.
         let delivery = session.delivery.clone();
@@ -208,7 +207,14 @@ impl Core {
             tokio::time::sleep(TICK).await;
         }
         if reached {
-            self.register_groups(&session, &collected, news, deadline, &cut)
+            let renew = if news || collected.any() {
+                Renew::No
+            } else {
+                Renew::Woken // maybe the service's last one before it drops the address
+            };
+            let hurry = || collected.any();
+            let limits = |until| Limit::new(until, &cut);
+            self.register_groups(&session, renew, hurry, deadline, limits)
                 .await;
         }
         // The Delivered receipts for what came go now, not on the inbox's timer, which stopping
@@ -260,6 +266,92 @@ impl Core {
         })
     }
 
+    /// Looks at the private groups of a phone that nothing woke, and leaves its address again
+    /// where it is missing or a week old. This is how a phone comes back whose last wake-up was
+    /// lost, without anyone opening the app.
+    ///
+    /// It only reads and registers: it makes no connection, and what this phone has to say
+    /// waits, receipts among it. If the connection is there already, or this device gets no
+    /// pushes, there is nothing to do. A core with a screen says its notices as events
+    /// ([`crate::CoreEvent::Notice`]); a headless one answers them, without photos, because
+    /// those would have to be fetched. Ends as [`Self::pass`] does.
+    ///
+    /// # Errors
+    /// [`PassError`].
+    pub async fn look(
+        &self,
+        budget: Duration,
+        cut: watch::Receiver<bool>,
+    ) -> Result<Pass, PassError> {
+        let deadline = Instant::now() + budget;
+        self.pass_store_open(deadline, &cut).await?;
+        let (session, me) = self.pass_session()?;
+        let views = &self.shared().views;
+        let collected = self.shared().collected.clone();
+        let wakeable = session.actor.with(|m| m.has_push_address()).await;
+        if session.delivery.link().get() == Link::Off && matches!(wakeable, Ok(Ok(true))) {
+            let limits = |until| Limit::new(until, &cut).reading();
+            let order = self.reading_order(&session).await;
+            let until = deadline.min(Instant::now() + GROUPS);
+            let (news, answered) =
+                crate::groups::sync_unasked(&session.actor, &order, &limits(until)).await;
+            if news {
+                views.touch();
+                tokio::time::sleep(SETTLE).await;
+            }
+            let _ = session.actor.with(|_| ()).await;
+            while collected.as_ref().is_some_and(|c| !c.settled()) && !limits(deadline).is_reached()
+            {
+                tokio::time::sleep(TICK).await;
+            }
+            if !answered {
+                return Err(PassError::Failed(
+                    "the server wasn't reached in time".into(),
+                ));
+            }
+            let hurry = || collected.as_ref().is_some_and(|c| c.any());
+            self.register_groups(&session, Renew::Opened, hurry, deadline, limits)
+                .await;
+            crate::chats::refresh(&session.actor, &session.records, &views.chats).await;
+        }
+        let notices = collected.map(|c| c.take()).unwrap_or_default();
+        Ok(Pass {
+            notices: notices
+                .into_iter()
+                .map(|notice| PassNotice {
+                    notice,
+                    photo: None,
+                    group_photo: None,
+                })
+                .collect(),
+            me,
+            badge: self.badge(),
+            frames: 0,
+        })
+    }
+
+    /// The session of the account on this device, and the account.
+    fn pass_session(&self) -> Result<(Arc<Session>, [u8; 16]), PassError> {
+        let session = match self.session() {
+            Ok(s) => s,
+            Err(CoreError::NoAccount) => return Err(PassError::NoAccount),
+            Err(e) => return Err(PassError::Failed(e.to_string())),
+        };
+        let me = self.account().get().ok_or(PassError::NoAccount)?.id;
+        Ok((session, me))
+    }
+
+    /// The chats in the order their groups are read: those that may notify first, and the
+    /// latest first.
+    async fn reading_order(&self, session: &Session) -> Vec<[u8; 16]> {
+        let views = &self.shared().views;
+        crate::chats::refresh(&session.actor, &session.records, &views.chats).await;
+        let quiet = group_wakes::quiet(&session.records, views);
+        let mut order: Vec<[u8; 16]> = views.chats.get().iter().map(|c| c.id).collect();
+        order.sort_by_key(|chat| quiet.contains(chat));
+        order
+    }
+
     /// Reads the private groups once the network is there, those that may notify first and the
     /// latest chats before the others. Answers whether there was anything new.
     async fn read_groups(&self, session: &Session, collected: &Collected, limit: &Limit) -> bool {
@@ -270,42 +362,33 @@ impl Core {
             }
             tokio::time::sleep(TICK).await;
         }
-        let views = &self.shared().views;
-        crate::chats::refresh(&session.actor, &session.records, &views.chats).await;
-        let quiet = group_wakes::quiet(&session.records, views);
-        let mut order: Vec<[u8; 16]> = views.chats.get().iter().map(|c| c.id).collect();
-        order.sort_by_key(|chat| quiet.contains(chat));
+        let order = self.reading_order(session).await;
         crate::groups::sync_woken(&session.actor, &order, limit, || collected.any()).await
     }
 
     /// Registers this device again with the groups that dropped its address: this is what keeps
     /// a phone notified whose app stays closed after a change of members. What is left undone is
-    /// planned in the store, for the next pass or the app.
+    /// planned in the store, for the next pass or the app. `hurry`: someone is waiting to read
+    /// a message. `limits`: the limit that ends at a moment.
     async fn register_groups(
         &self,
         session: &Session,
-        collected: &Collected,
-        news: bool,
+        mut renew: Renew,
+        hurry: impl Fn() -> bool,
         deadline: Instant,
-        cut: &watch::Receiver<bool>,
+        limits: impl Fn(Instant) -> Limit,
     ) {
         let Some(key) = group_wakes::push_key(session.net.endpoint()) else {
             return;
-        };
-        let renew = if news || collected.any() {
-            Renew::No
-        } else {
-            Renew::Woken // maybe the service's last one before it drops the address
         };
         let latest = deadline
             .checked_sub(REGISTERING)
             .unwrap_or(deadline)
             .min(Instant::now() + REGISTER);
         let plan = |within, renew| {
-            let quiet = group_wakes::quiet(&session.records, &self.shared().views);
-            group_wakes::plan(&session.actor, quiet, key, within, renew)
+            let archived = group_wakes::archived(&session.records, &self.shared().views);
+            group_wakes::plan(&session.actor, archived, key, within, renew)
         };
-        let mut renew = renew;
         while let Some(wait) = plan(latest.saturating_duration_since(Instant::now()), renew).await {
             renew = Renew::No;
             let due = Instant::now() + wait;
@@ -313,14 +396,14 @@ impl Core {
                 return; // the service asked to wait
             }
             // At a random moment, unless someone is waiting to read a message.
-            while Instant::now() < due && !*cut.borrow() && !collected.any() {
+            while !limits(due).is_reached() && !hurry() {
                 tokio::time::sleep(TICK).await;
             }
-            let last = collected.any() || Instant::now() >= latest;
+            let last = hurry() || Instant::now() >= latest;
             if last {
                 let _ = plan(Duration::ZERO, Renew::No).await;
             }
-            let limit = Limit::new(deadline.min(Instant::now() + REGISTERING), cut);
+            let limit = limits(deadline.min(Instant::now() + REGISTERING));
             if limit.is_reached() {
                 return;
             }

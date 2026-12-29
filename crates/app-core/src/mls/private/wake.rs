@@ -5,7 +5,8 @@
 //!   moment, so members who read a change together don't answer it together.
 //! - What was sealed is kept until the revision changes: a request whose answer was lost, or
 //!   one from before a restart, goes again byte for byte and adds nothing.
-//! - A group that may not notify (muted, archived, left) registers nothing.
+//! - A group this device wants nothing from (archived for good, or left) registers nothing. A
+//!   muted one does: its calls ring, and nobody but this device learns that it is muted.
 //! - The service drops addresses after 25 to 30 days with one last wake-up. This device is not
 //!   told why it was woken, so a wake-up that finds nothing new confirms old registrations
 //!   again ([`Renew`]).
@@ -36,7 +37,8 @@ pub enum Renew {
     No,
     /// Those confirmed a day ago or longer: a wake-up brought nothing new.
     Woken,
-    /// Those confirmed a week ago or longer: the app opened, and a last wake-up may be lost.
+    /// Those confirmed a week ago or longer: the app opened, or the phone looked at its groups
+    /// by itself, and a last wake-up may be lost.
     Opened,
 }
 
@@ -144,7 +146,7 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Plans what is left to register: each at a random moment `within` from `now_ms`, or
-    /// sooner if it was planned sooner. `quiet` says which groups may not notify. Answers when
+    /// sooner if it was planned sooner. `quiet` says which groups get no address. Answers when
     /// the first is due.
     ///
     /// # Errors
@@ -293,7 +295,7 @@ fn plan(
     let due = soon(now_ms, within)?;
     let window = u64::try_from(within.as_millis()).map_err(|_| Error::Malformed)?;
     match row {
-        // Muted after it was confirmed: the row stays, so unmuting has nothing to repeat.
+        // Archived after it was confirmed: the row stays, so taking it back repeats nothing.
         Some((have, _, confirmed, _)) if quiet && have == rev && confirmed > 0 => {
             db(tx.execute("UPDATE pg1_wake SET due_ms=NULL WHERE g=?1", [g]))?;
         }

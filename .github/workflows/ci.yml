@@ -452,7 +452,7 @@ jobs:
       - name: the api and delivery servers the cores talk to
         run: |
           cargo build --locked -p songbird-api -p songbird-delivery -p songbird-billing
-          # The real push service with a stand-in for Apple (tests/group_notifications.rs).
+          # The real push service with a stand-in for Apple (tests/group_notifications.rs, tests/closed_phone.rs).
           cargo build --locked -p songbird-push --example push_stand_in
       - name: the core and its services against the stack (no skipping)
         working-directory: crates/songbird-ffi

@@ -7,6 +7,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "synthetic test accounts"
 )]
 #[allow(clippy::too_many_lines, reason = "shared test stack startup")]
@@ -16,7 +17,7 @@ use common::{
     push::PushService,
     random_key, servers,
 };
-use songbird_session::{Account, CoreEvent, MUTED_ALWAYS, Received};
+use songbird_session::{Account, CoreEvent, MUTED_ALWAYS, NoticeKind, Received};
 use std::time::Duration;
 
 type Token = [u8; 32];
@@ -54,7 +55,7 @@ async fn trip() -> Option<Trip> {
     let push = PushService::start(&stack).await?;
     let data = tempfile::tempdir().unwrap();
     let ep = &stack.endpoint;
-    let mut ana = Phone::start("ana", data.path().join("a"), ep).await;
+    let (mut ana, _) = Phone::with_media("ana", data.path().join("a"), ep).await;
     let mut ben = Phone::start("ben", data.path().join("b"), ep).await;
     let mut cara = Phone::start("cara", data.path().join("c"), ep).await;
     let suffix = format!(
@@ -277,10 +278,10 @@ async fn late_keys_of_a_change_leave_no_phone_behind() {
     t.stop().await;
 }
 
-/// Muting is this phone's own business: it stops asking for pushes, and the server isn't told
-/// why. Until the next change of members its address is still there, and shows nothing.
+/// Muting is this phone's own business: the server isn't told, and can't tell. The phone is
+/// woken like any other and stays quiet. A call still rings, also after a change of members.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_muted_group_shows_nothing_and_stops_asking() {
+async fn a_muted_group_shows_nothing_and_its_calls_still_ring() {
     let Some(mut t) = trip().await else { return };
     let ben = t.ben.open(&t.stack.endpoint).await;
     ben.core.set_muted_until(t.g, MUTED_ALWAYS).unwrap();
@@ -290,24 +291,103 @@ async fn a_muted_group_shows_nothing_and_stops_asking() {
     assert_eq!(quiet, Vec::<String>::new());
     t.push.settles().await;
     let b = t.push.count(t.b.1);
-    t.ana
-        .core
-        .remove_members(t.g, vec![t.c.0.id])
-        .await
-        .unwrap();
+    let cara = vec![t.c.0.id];
+    t.ana.core.remove_members(t.g, cara).await.unwrap();
     t.push.wakes(t.b.1, b, 20).await;
     t.push.settles().await;
     t.ben.pass(&t.stack.endpoint).await.unwrap();
-    let b = t.push.count(t.b.1);
-    t.post("hello?").await;
+    // Without its address the phone would never hear of the call.
+    assert_eq!(
+        t.reaches(&t.ben, t.b.1, "hello?").await,
+        Vec::<String>::new()
+    );
     t.push.settles().await;
-    assert_eq!(t.push.count(t.b.1), b, "no address, so no push");
-    // Unmuted, the open app leaves it again.
-    let ben = t.ben.open(&t.stack.endpoint).await;
-    ben.core.set_muted_until(t.g, 0).unwrap();
-    ben.core.set_app_focused(false);
-    tokio::time::sleep(Duration::from_secs(15)).await;
-    t.ben = ben.close().await;
-    says(&t.reaches(&t.ben, t.b.1, "back again").await, "back again");
+    let b = t.push.count(t.b.1);
+    t.ana.core.start_group_call(t.g, false).await.unwrap();
+    t.push.wakes(t.b.1, b, 20).await;
+    let pass = t.ben.pass(&t.stack.endpoint).await.unwrap();
+    let [ring] = pass.notices.as_slice() else {
+        panic!("one notice, not {}", pass.notices.len());
+    };
+    assert_eq!(ring.notice.chat, t.g);
+    assert_eq!(ring.notice.kind, NoticeKind::Call);
+    assert_eq!(ring.notice.body, "Incoming voice call");
+    assert!(!ring.notice.silent);
     t.stop().await;
+}
+
+/// The phone is woken for a change of members while the api is down. It gets the keys and can't
+/// read the group, and that was the last wake-up of its old address. Nobody opens the app: the
+/// phone comes back by looking at its groups when the system lets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_whose_last_wake_up_was_lost_comes_back_by_itself() {
+    let Some(mut t) = trip().await else { return };
+    let b = t.push.count(t.b.1);
+    let cara = vec![t.c.0.id];
+    t.ana.core.remove_members(t.g, cara).await.unwrap();
+    t.push.wakes(t.b.1, b, 20).await;
+    t.push.settles().await;
+    t.stack.stop_api();
+    t.ben.pass(&t.stack.endpoint).await.unwrap();
+    // A look that doesn't get through changes nothing, and the next one makes good for it.
+    assert!(t.ben.look(&t.stack.endpoint).await.is_err());
+    t.stack.start_api().await;
+    let b = t.push.count(t.b.1);
+    t.post("did you see this").await;
+    t.push.settles().await;
+    assert_eq!(t.push.count(t.b.1), b, "nobody has the phone's address");
+
+    let found = t.ben.look(&t.stack.endpoint).await.unwrap().notices;
+    let found: Vec<_> = found.into_iter().map(|n| n.notice.body).collect();
+    says(&found, "did you see this");
+    let again = t.ben.look(&t.stack.endpoint).await.unwrap().notices;
+    assert_eq!(again, [], "shown once");
+    says(&t.reaches(&t.ben, t.b.1, "welcome back").await, "welcome");
+    t.stop().await;
+}
+
+/// No push wakes a computer. While its app is in the background it looks at the group by
+/// itself, about once a minute, and says who wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_in_the_background_says_who_wrote() {
+    let _turn = QUEUE.lock().await;
+    let Some(stack) = servers().await else { return };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut ana = Phone::start("ana", data.path().join("a"), ep).await;
+    let mut ben = Phone::start_computer("ben", data.path().join("b"), ep).await;
+    let mut cara = Phone::start("cara", data.path().join("c"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    ana.register(&format!("anna{suffix}")).await;
+    let b = ben.register(&format!("benn{suffix}")).await;
+    let c = cara.register(&format!("cara{suffix}")).await;
+    common::phone::group_contacts(&mut ana, &mut ben, &mut cara).await;
+    let g = ana
+        .core
+        .create_group("Trip".into(), vec![b.id, c.id])
+        .await
+        .unwrap();
+    tokio::join!(joins(&mut ben, g), joins(&mut cara, g));
+    ben.core.set_app_focused(false);
+    cara.core.set_app_focused(false);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    ana.core
+        .send_text(g, "dinner at eight".into(), None)
+        .await
+        .unwrap();
+    // Twice what one round takes at most.
+    ben.event(185, |e| {
+        matches!(e, CoreEvent::Notice(n) if n.chat == g && n.body.contains("dinner")).then_some(())
+    })
+    .await;
+    // A phone in the same place doesn't: it waits for its push.
+    while let Ok(e) = cara.events.try_recv() {
+        assert!(!matches!(e, CoreEvent::Notice(n) if n.chat == g));
+    }
+    for p in [ana, ben, cara] {
+        p.stop().await;
+    }
 }

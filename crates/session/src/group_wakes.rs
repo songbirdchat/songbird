@@ -9,13 +9,18 @@
 //!   Planning is cheap, and changes nothing when nothing changed.
 //! - A notification pass ([`crate::Core::pass`]) does it once, before it ends: this is what keeps
 //!   a phone registered whose app stays closed.
-//! - A device that gets no pushes (a computer, or notifications are off) does none of this.
+//! - A muted group keeps its address: its calls still ring, and the server can't tell who muted
+//!   it. The phone is woken, decides that there is nothing to show, and stays quiet. Only a group
+//!   that is archived for good leaves none.
+//! - A device that gets no pushes (a computer, or notifications are off) does none of this. A
+//!   computer in the background looks at its groups instead ([`look_away`]).
 //! - An app that is put away is closed a moment later (`park` on iOS), and its phone then depends
 //!   on what it left. So on the way out it reads the groups once more and registers at once.
 //! - After a read that brought nothing new, the wake-up may have been the service's last one
 //!   before it dropped the address. Registrations older than a day are confirmed again then.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -108,12 +113,26 @@ impl Wakes {
     }
 }
 
-/// The groups that may not notify now: muted, or archived and kept so.
+/// The groups whose messages don't notify now: muted, or archived and kept so. The others are
+/// read first.
 pub(crate) fn quiet(records: &Records, views: &Views) -> HashSet<[u8; 16]> {
-    let (now, keep_archived) = (chats::now_ms(), views.settings.get().keep_archived);
+    let now = chats::now_ms();
+    let muted = chats::states(records)
+        .into_iter()
+        .filter(|(_, s)| s.muted_at(now))
+        .map(|(chat, _)| chat);
+    muted.chain(archived(records, views)).collect()
+}
+
+/// The groups this device leaves no address with: archived, and kept so. A muted group isn't
+/// one of them, because its calls ring.
+pub(crate) fn archived(records: &Records, views: &Views) -> HashSet<[u8; 16]> {
+    if !views.settings.get().keep_archived {
+        return HashSet::new();
+    }
     chats::states(records)
         .into_iter()
-        .filter(|(_, s)| s.muted_at(now) || (s.archived && keep_archived))
+        .filter(|(_, s)| s.archived)
         .map(|(chat, _)| chat)
         .collect()
 }
@@ -131,14 +150,14 @@ pub(crate) async fn read(actor: &Actor, views: &Views) {
 /// Plans what is left to register; answers how long until the first is due.
 pub(crate) async fn plan(
     actor: &Actor,
-    quiet: HashSet<[u8; 16]>,
+    silent: HashSet<[u8; 16]>,
     key: [u8; 32],
     within: Duration,
     renew: Renew,
 ) -> Option<Duration> {
     let now = wire::now_ms();
     let planned = actor
-        .with(move |m| m.plan_group_wakes(&key, |g| quiet.contains(g), now, within, renew))
+        .with(move |m| m.plan_group_wakes(&key, |g| silent.contains(g), now, within, renew))
         .await
         .ok()?;
     match planned {
@@ -277,7 +296,14 @@ async fn leave(actor: &Actor, records: &Records, views: &Views, key: [u8; 32]) {
     let limit = groups::Limit::reads_only();
     let mut news = true;
     while std::mem::take(&mut news) {
-        let _ = plan(actor, quiet(records, views), key, Duration::ZERO, Renew::No).await;
+        let _ = plan(
+            actor,
+            archived(records, views),
+            key,
+            Duration::ZERO,
+            Renew::No,
+        )
+        .await;
         register(actor, &limit).await;
         news = groups::sync(actor, &limit).await;
         if news {
@@ -325,9 +351,86 @@ pub(crate) fn follow(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>
             register(&actor, &groups::Limit::none()).await;
             let within = if views.focus.get() { IN_FRONT } else { AWAY };
             let renew = views.wakes.take_renew();
-            due = plan(&actor, quiet(&records, &views), key, within, renew).await;
+            due = plan(&actor, archived(&records, &views), key, within, renew).await;
             if let Some(next) = looked.next(Instant::now()) {
                 due = Some(due.map_or(next, |due| due.min(next)));
+            }
+        }
+    });
+}
+
+/// Between two looks of a computer in the background at one group, at random.
+const LOOK_AWAY: Range<u64> = 30_000..90_000;
+
+/// When a computer in the background looks at each of its groups next.
+#[derive(Debug, Default)]
+struct Rounds(HashMap<[u8; 16], Instant>);
+
+impl Rounds {
+    /// Each of `groups` has its own moment, drawn again after every look, so that the looks of
+    /// one computer don't come together.
+    fn follow(&mut self, groups: &[[u8; 16]], now: Instant) {
+        self.0.retain(|g, _| groups.contains(g));
+        for g in groups {
+            self.0.entry(*g).or_insert_with(|| now + draw(LOOK_AWAY));
+        }
+    }
+
+    /// The group to look at now, if there is one.
+    fn take(&mut self, now: Instant) -> Option<[u8; 16]> {
+        let (g, _) = self
+            .0
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .min_by_key(|(_, at)| **at)?;
+        let g = *g;
+        self.0.insert(g, now + draw(LOOK_AWAY));
+        Some(g)
+    }
+
+    /// How long until the next.
+    fn wait(&self, now: Instant) -> Duration {
+        let next = self.0.values().min();
+        next.map_or(LONGEST_SLEEP, |at| at.saturating_duration_since(now))
+    }
+}
+
+/// A moment in `ms`, at random.
+fn draw(ms: Range<u64>) -> Duration {
+    let some = u64::from_le_bytes(wire::random());
+    let span = ms.end.saturating_sub(ms.start).max(1);
+    Duration::from_millis(ms.start + some % span)
+}
+
+/// How long until a phone looks at its groups again although nothing woke it, at random: about
+/// four times a day.
+#[must_use]
+pub fn next_look() -> Duration {
+    draw(4 * 3_600_000..8 * 3_600_000)
+}
+
+/// A computer in the background: nothing wakes it, so it looks at each of its groups about once
+/// a minute. It only reads; what it has to say to a group waits until the app is in front. In
+/// front the app reads its groups anyway (`services.rs`).
+pub(crate) fn look_away(shared: &Arc<Shared>, actor: &Actor) {
+    let weak = actor.downgrade();
+    let (views, link) = (Arc::clone(&shared.views), Arc::clone(&shared.link));
+    shared.handle.spawn(async move {
+        let mut rounds = Rounds::default();
+        loop {
+            // Looked at often enough to notice that the app left the front, or a new group.
+            let wait = rounds.wait(Instant::now());
+            tokio::time::sleep(wait.clamp(SHORTEST_SLEEP, Duration::from_secs(5))).await;
+            let Some(actor) = weak.upgrade() else { return };
+            if views.focus.get() || link.get() != Link::Connected {
+                rounds = Rounds::default();
+                continue;
+            }
+            rounds.follow(&groups::joined(&actor).await, Instant::now());
+            if let Some(g) = rounds.take(Instant::now())
+                && groups::catch_up(&actor, g, &groups::Limit::reads_only()).await
+            {
+                views.touch();
             }
         }
     });
@@ -336,6 +439,44 @@ pub(crate) fn follow(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_looks_at_each_group_about_once_a_minute_and_not_at_all_together() {
+        let start = Instant::now();
+        let mut rounds = Rounds::default();
+        let groups: Vec<[u8; 16]> = (0..8).map(|n| [n; 16]).collect();
+        let mut seen = HashMap::<[u8; 16], Vec<u64>>::new();
+        for s in 0..3600 {
+            let now = start + Duration::from_secs(s);
+            rounds.follow(&groups, now);
+            while let Some(g) = rounds.take(now) {
+                seen.entry(g).or_default().push(s);
+            }
+        }
+        for looks in seen.values() {
+            assert!((40..=120).contains(&looks.len()), "{} looks", looks.len());
+            for pair in looks.windows(2) {
+                let [a, b] = pair else { unreachable!() };
+                assert!((30..=91).contains(&(b - a)), "{} s", b - a);
+            }
+        }
+        assert_eq!(seen.len(), groups.len());
+        let mut firsts: Vec<_> = seen.values().filter_map(|looks| looks.first()).collect();
+        firsts.sort_unstable();
+        firsts.dedup();
+        assert!(firsts.len() > 1, "each group has its own moment");
+        // A group left is not looked at again.
+        rounds.follow(&[], start);
+        assert_eq!(rounds.take(start + Duration::from_secs(9999)), None);
+    }
+
+    #[test]
+    fn a_phone_looks_a_few_times_a_day() {
+        for _ in 0..200 {
+            let hours = next_look().as_secs() / 3600;
+            assert!((4..8).contains(&hours), "{hours} h");
+        }
+    }
 
     #[test]
     fn the_shipped_key_is_for_the_shipped_server_only() {

@@ -886,7 +886,10 @@ pub(crate) fn schedule(shared: &Arc<Shared>) {
         return;
     };
     let session = Arc::downgrade(&session);
+    let shared2 = Arc::clone(shared);
     shared.handle.spawn(async move {
+        shared2.asked().await;
+        drop(shared2);
         tokio::time::sleep(REFRESH_FIRST).await;
         loop {
             let Some(s) = session.upgrade() else {
