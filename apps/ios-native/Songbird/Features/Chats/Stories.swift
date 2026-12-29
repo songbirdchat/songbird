@@ -672,6 +672,7 @@ struct StoryViewer: View {
     }
 
     private var answering: Bool { replying.engagement != .none }
+    @State private var counted = Set<Data>()
     private var typing: Bool { replying.engagement == .choosing || replying.engagement == .writing }
     /// Something is over the story, or about to be: it waits.
     private var suspended: Bool {
@@ -792,7 +793,11 @@ struct StoryViewer: View {
                     if media.isEmpty { ProgressView().tint(.white) }
                     else {
                         StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, playback: { clip = $0 },
-                                     running: running, ended: { move(1) })
+                                     running: running, ended: {
+                                         // Over before the moment a view usually counts, and played all the same.
+                                         if !mine { opened(frame) }
+                                         move(1)
+                                     })
                             .id(frame.id)
                     }
                 }
@@ -876,7 +881,6 @@ struct StoryViewer: View {
 
     /// Follows one post while it is shown: closes when it is gone, and says once that it was opened.
     private func watch(_ frame: StoryFrame, mine: Bool) async {
-        var reported = false
         var tick = 0
         while !Task.isCancelled {
             guard frame.expiresMs > Times.nowMs, mine || AppModel.shared.chats.contains(where: {
@@ -892,14 +896,16 @@ struct StoryViewer: View {
             }
             tick += 1
             guard !Task.isCancelled, phase == .active, !suspended else { continue }
-            if !mine && !reported && (frame.mime.isEmpty || readyID == frame.id),
-               let core = AppModel.shared.core {
-                reported = true
-                Task {
-                    try? await core.viewStory(author: frame.author, id: frame.id)
-                    NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
-                }
-            }
+            if !mine && (frame.mime.isEmpty || readyID == frame.id) { opened(frame) }
+        }
+    }
+
+    /// Says once that a post was opened.
+    private func opened(_ frame: StoryFrame) {
+        guard let core = AppModel.shared.core, counted.insert(frame.id).inserted else { return }
+        Task {
+            try? await core.viewStory(author: frame.author, id: frame.id)
+            NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
         }
     }
 

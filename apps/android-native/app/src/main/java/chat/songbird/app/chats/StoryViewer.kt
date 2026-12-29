@@ -144,6 +144,17 @@ internal fun StoryViewer(
             failed = media == null
         }
     }
+    var counted by remember(post) { mutableStateOf(false) }
+    // The core records local viewing before attempting any permitted receipt.
+    fun opened() {
+        val core = AppModel.core
+        if (counted || core == null) return
+        counted = true
+        AppModel.scope.launch {
+            runCatching { core.viewStory(f.author, f.id) }
+            refresh()
+        }
+    }
     val foreground = active && AppModel.inFront && !Shield.locked && !Shield.checking
     val suspended = answering || options || activity || confirm || deleting || paused || holding || !foreground
     LaunchedEffect(post, foreground) {
@@ -190,12 +201,8 @@ internal fun StoryViewer(
                 withFrameNanos { }
                 delay(100)
                 if (Times.nowMs >= f.expiresMs || frames.getOrNull(index) !== f) return@LaunchedEffect
-                val core = AppModel.core ?: return@LaunchedEffect
                 if (AppModel.chats.none { it.allowed() && it.id.contentEquals(f.author) }) return@LaunchedEffect
-                // The core records local viewing before attempting any permitted receipt.
-                runCatching { core.viewStory(f.author, f.id) }
-                ensureActive()
-                refresh()
+                opened()
             }
             CompositionLocalProvider(LocalContentColor provides Color.White) {
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
@@ -263,7 +270,11 @@ internal fun StoryViewer(
                                 if (failed) Text("This story can’t be shown", color = Color.White.copy(alpha = 0.85f))
                                 else if (data == null) CircularProgressIndicator(color = Color.White)
                                 else key(post) {
-                                    StoryMedia(data, f.mime, room, suspended, progress = { progress.floatValue = it }, ended = { index++ }) { ready = true }
+                                    StoryMedia(data, f.mime, room, suspended, progress = { progress.floatValue = it }, ended = {
+                                        // Over before the moment a view usually counts, and played all the same.
+                                        if (!mine) opened()
+                                        index++
+                                    }) { ready = true }
                                 }
                             }
                             if (f.text.isNotEmpty()) Text(f.text, fontFamily = storyFonts[f.font.toInt()],

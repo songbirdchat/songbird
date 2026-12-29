@@ -430,6 +430,7 @@ impl Core {
                 m.store.remove_my_story(&me, &id, wire::now_ms())
             })
             .await??;
+        self.own_stories_changed();
         let _ = s
             .actor
             .run(move |m| Box::pin(async move { m.sync_own_story(id, true).await }))
@@ -566,7 +567,18 @@ impl Core {
                 p.object_id = object.to_vec();
             }
         }
-        Self::publish_story(&s, peers, post, bytes, mode, friends).await
+        let reached = Self::publish_story(&s, peers, post, bytes, mode, friends).await?;
+        self.own_stories_changed();
+        Ok(reached)
+    }
+
+    /// The screens that show stories read them again, as they do when one arrives.
+    fn own_stories_changed(&self) {
+        let changed = songbird_app_core::messenger::Received::StoriesChanged;
+        let _ = self
+            .shared()
+            .events
+            .send(crate::CoreEvent::Received(changed));
     }
 
     async fn publish_story(
