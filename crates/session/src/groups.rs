@@ -1,6 +1,8 @@
 //! Group and channel administration. Private groups enroll each device
 //! through a sealed Welcome and track the verified log in its own store.
 
+use std::time::Duration;
+
 use songbird_groups::roles::{FLAG_APPROVAL, Role};
 use songbird_types::AccountId;
 
@@ -183,25 +185,48 @@ impl Limit {
 /// the group as a process ended at that moment would: what was read is kept, the rest is read
 /// next time.
 pub(crate) async fn catch_up(actor: &Actor, g: [u8; 16], limit: &Limit) -> bool {
+    look(actor, g, limit).await == Look::News
+}
+
+/// What a look at one group came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    News,
+    Nothing,
+    /// The server didn't answer: there may be news.
+    Unread,
+}
+
+impl From<songbird_app_core::Result<bool>> for Look {
+    fn from(read: songbird_app_core::Result<bool>) -> Self {
+        match read {
+            Ok(true) => Self::News,
+            Err(songbird_app_core::Error::Network) => Self::Unread,
+            Ok(false) | Err(_) => Self::Nothing,
+        }
+    }
+}
+
+async fn look(actor: &Actor, g: [u8; 16], limit: &Limit) -> Look {
     let limit = limit.clone();
     actor
         .run(move |m| {
             Box::pin(async move {
                 if !m.has_private_group(g).unwrap_or(false) {
-                    return false;
+                    return Look::Nothing;
                 }
                 if limit.reads_only {
-                    return m.look_at_private_group(g).await.unwrap_or(false);
+                    return m.look_at_private_group(g).await.into();
                 }
                 tokio::select! {
                     biased;
-                    () = limit.reached() => false,
-                    news = m.refresh_private_group(g) => news.unwrap_or(false),
+                    () = limit.reached() => Look::Nothing,
+                    news = m.refresh_private_group(g) => news.into(),
                 }
             })
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(Look::Nothing)
 }
 
 /// The most passes over the groups after one connect.
@@ -209,11 +234,47 @@ const PASSES: usize = 32;
 
 /// Recover locally verified invitations and follow the private logs.
 pub(crate) async fn sync(actor: &Actor, limit: &Limit) -> bool {
-    sync_in_order(actor, &[], limit).await
+    let ids = private_groups(actor, &[], limit).await;
+    read_all(actor, ids, limit).await.0
 }
 
-/// As [`sync`], the groups in `first` before the others: there may be no time for all.
-pub(crate) async fn sync_in_order(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> bool {
+/// How long after a look the groups that couldn't be read are looked at again.
+const AGAIN: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// After a push: as [`sync`], the groups in `first` before the others, because there may be no
+/// time for all. A push comes once, so a group the server didn't answer for is looked at again
+/// until it does, unless `enough` says that there is something to show already.
+pub(crate) async fn sync_woken(
+    actor: &Actor,
+    first: &[[u8; 16]],
+    limit: &Limit,
+    enough: impl Fn() -> bool,
+) -> bool {
+    let ids = private_groups(actor, first, limit).await;
+    let (mut news, mut unread) = read_all(actor, ids, limit).await;
+    for wait in AGAIN {
+        if unread.is_empty() || enough() {
+            break;
+        }
+        log::info!("{} private groups couldn't be read yet", unread.len());
+        tokio::select! {
+            () = limit.clone().reached() => break,
+            () = tokio::time::sleep(wait) => {}
+        }
+        let (more, left) = read_all(actor, unread, limit).await;
+        news |= more;
+        unread = left;
+    }
+    news
+}
+
+/// This device's private groups, those in `first` before the others.
+async fn private_groups(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> Vec<[u8; 16]> {
     let l = limit.clone();
     let mut ids = actor
         .run(move |m| {
@@ -233,19 +294,27 @@ pub(crate) async fn sync_in_order(actor: &Actor, first: &[[u8; 16]], limit: &Lim
         .and_then(Result::ok)
         .unwrap_or_default();
     ids.sort_by_key(|g| first.iter().position(|f| f == g).unwrap_or(usize::MAX));
+    ids
+}
+
+/// Reads `ids` until there is nothing new; answers whether there was something, and the groups
+/// that couldn't be read.
+async fn read_all(actor: &Actor, mut ids: Vec<[u8; 16]>, limit: &Limit) -> (bool, Vec<[u8; 16]>) {
     // A pass reads at most 64 entries of each group. Go over those that had something new again,
     // so that a long absence is caught up now and not 64 entries at a time by the foreground poll.
-    let (mut ids, mut changed) = (ids, false);
+    let (mut changed, mut unread) = (false, Vec::new());
     for _ in 0..PASSES {
         let mut more = Vec::new();
         for g in ids {
             // Yield the writer between groups. Failure in one group cannot
             // prevent another group from recovering after a reconnect.
             if limit.is_reached() {
-                return changed || !more.is_empty();
+                return (changed || !more.is_empty(), unread);
             }
-            if catch_up(actor, g, limit).await {
-                more.push(g);
+            match look(actor, g, limit).await {
+                Look::News => more.push(g),
+                Look::Unread => unread.push(g),
+                Look::Nothing => {}
             }
         }
         if more.is_empty() {
@@ -254,7 +323,7 @@ pub(crate) async fn sync_in_order(actor: &Actor, first: &[[u8; 16]], limit: &Lim
         changed = true;
         ids = more;
     }
-    changed
+    (changed, unread)
 }
 
 /// A change log line in words.

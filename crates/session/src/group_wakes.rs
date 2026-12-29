@@ -121,7 +121,7 @@ pub(crate) fn quiet(records: &Records, views: &Views) -> HashSet<[u8; 16]> {
 /// Reads every private group (after a connect, or a push while connected), then has the
 /// registrations looked at.
 pub(crate) async fn read(actor: &Actor, views: &Views) {
-    let news = groups::sync(actor, &groups::Limit::none()).await;
+    let news = groups::sync_woken(actor, &[], &groups::Limit::none(), || false).await;
     if news {
         views.touch();
     }

@@ -696,9 +696,31 @@ impl Servers {
         }
     }
 
+    /// Stops the api alone: the phones stay connected to delivery.
+    pub fn stop_api(&mut self) {
+        let at = self
+            .children
+            .iter()
+            .position(|(name, _)| *name == "api.toml");
+        let (_, mut api) = self.children.remove(at.expect("the api runs"));
+        api.kill().unwrap();
+        api.wait().unwrap();
+    }
+
+    pub async fn start_api(&mut self) {
+        self.launch_missing().await;
+    }
+
     async fn launch_locked(&mut self) {
         assert!(self.children.is_empty());
+        self.launch_missing().await;
+    }
+
+    async fn launch_missing(&mut self) {
         for service in &mut self.launch {
+            if self.children.iter().any(|(name, _)| *name == service.name) {
+                continue;
+            }
             // Put each child under the fixture's Drop guard before awaiting.
             self.children
                 .push((service.name, service.command.spawn().unwrap()));

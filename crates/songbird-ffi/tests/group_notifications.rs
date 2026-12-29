@@ -144,6 +144,7 @@ impl Trip {
     }
 }
 
+#[track_caller]
 fn says(shown: &[String], text: &str) {
     assert!(matches!(shown, [one] if one.contains(text)), "{shown:?}");
 }
@@ -168,6 +169,26 @@ async fn a_closed_phone_is_woken_and_says_who_wrote() {
     let burst = t.push.count(t.b.1) - b;
     assert!((1..=4).contains(&burst), "{burst} pushes for one burst");
     says(&t.shows(&t.ben).await, "photo 11");
+    assert_eq!(t.shows(&t.ben).await, Vec::<String>::new(), "shown once");
+    t.stop().await;
+}
+
+/// A push comes once. The api failing for a moment as the phone wakes must not cost the notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_fails_for_a_moment_costs_no_notice() {
+    let Some(mut t) = trip().await else { return };
+    let before = t.push.count(t.b.1);
+    t.post("dinner at eight").await;
+    t.push.wakes(t.b.1, before, 20).await;
+    t.stack.stop_api();
+    let endpoint = t.stack.endpoint.clone();
+    let (shown, ()) = tokio::join!(t.ben.pass(&endpoint), async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        t.stack.start_api().await;
+    });
+    let shown: Vec<_> = shown.unwrap().notices;
+    let shown: Vec<_> = shown.into_iter().map(|n| n.notice.body).collect();
+    says(&shown, "dinner");
     assert_eq!(t.shows(&t.ben).await, Vec::<String>::new(), "shown once");
     t.stop().await;
 }

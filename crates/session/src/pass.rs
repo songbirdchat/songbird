@@ -193,7 +193,7 @@ impl Core {
         let groups = Limit::new(deadline.min(Instant::now() + GROUPS), &cut);
         let (quiet, news) = tokio::join!(
             until_quiet(&delivery, deadline, &cut),
-            self.read_groups(&session, &groups),
+            self.read_groups(&session, &collected, &groups),
         );
         let (reached, frames) = quiet?;
         // Keys and invitations come right before the change they are for.
@@ -262,7 +262,7 @@ impl Core {
 
     /// Reads the private groups once the network is there, those that may notify first and the
     /// latest chats before the others. Answers whether there was anything new.
-    async fn read_groups(&self, session: &Session, limit: &Limit) -> bool {
+    async fn read_groups(&self, session: &Session, collected: &Collected, limit: &Limit) -> bool {
         let link = session.delivery.link();
         while link.get() != Link::Connected {
             if limit.is_reached() || matches!(link.get(), Link::Off | Link::Refused(_)) {
@@ -275,7 +275,7 @@ impl Core {
         let quiet = group_wakes::quiet(&session.records, views);
         let mut order: Vec<[u8; 16]> = views.chats.get().iter().map(|c| c.id).collect();
         order.sort_by_key(|chat| quiet.contains(chat));
-        crate::groups::sync_in_order(&session.actor, &order, limit).await
+        crate::groups::sync_woken(&session.actor, &order, limit, || collected.any()).await
     }
 
     /// Registers this device again with the groups that dropped its address: this is what keeps
