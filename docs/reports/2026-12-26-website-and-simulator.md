@@ -120,12 +120,12 @@ The simulator shows these and the website says so. They are decisions for the ma
   ([how](../proposals/unfinished-member-change.md)).
 
 What was left of the first point was decided and built the same day
-([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
+([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with four more
 scenarios and one more planted mistake.
 
 Checked again on 2026-12-29 with all of it: 40 of 40 scenarios, the same bytes natively and as
 WebAssembly, 11 of 11 planted mistakes caught, and 100,000 random runs without a failure. Against the
-real services 856 tests passed and none failed. [The published run](../../apps/site/evidence/2026-12-29.json)
+real services 857 tests passed and none failed. [The published run](../../apps/site/evidence/2026-12-29.json)
 has the details.
 
 ## Gates
