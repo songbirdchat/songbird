@@ -471,12 +471,11 @@ mod tests {
     /// again until that is over.
     #[test]
     fn a_story_arriving_does_not_read_the_model_while_it_is_updated() {
-        let dir = std::env::temp_dir().join(format!("songbird-model-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let core = Core::start(
             Arc::new(Key),
             Config {
-                data_dir: dir.clone(),
+                data_dir: dir.path().to_path_buf(),
                 endpoint: Endpoint::public("songbird.chat"),
                 media: None,
                 headless: true,
@@ -496,6 +495,5 @@ mod tests {
             });
         });
         core.stop();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
