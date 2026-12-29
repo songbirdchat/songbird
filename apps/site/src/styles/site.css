@@ -101,6 +101,7 @@ a:hover { text-decoration-thickness: 2px; }
 /* A moment of a run, shown beside words. */
 .show { border-radius: 24px; background: var(--back, #F6C48C); padding: 28px; min-height: 460px; display: grid; align-content: center; justify-items: center; gap: 20px; position: relative; overflow: hidden; }
 .read .show { margin: 24px 0; }
+.show[aria-busy="true"] > * { visibility: hidden; }
 .read .show .said { margin: 0; }
 
 .screens { display: flex; gap: 24px; align-items: flex-end; justify-content: center; flex-wrap: wrap; }

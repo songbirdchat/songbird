@@ -96,6 +96,8 @@ Found while the gaps below were closed, on 2026-12-29:
 | Story viewer, all apps | A clip shorter than the moment that counts as a view was never counted |
 | `apps/desktop` | Liking or answering a story could close the app |
 | `apps/site` | Two new scenarios had no way in from the simulator, and turning the screen while a run was paused left the picture framed for the old shape. `npm run check` now finds a scenario that nothing plays |
+| `apps/site`, demos | A demo got its height only as its run was ready, so on a slow phone the page jumped by up to 430 px. It has its height from the start |
+| `tools/calls-harness` | The check of encrypted video stopped at its start on a Mac: a link flag was missing |
 | `mailbox`, `push`, `e2e` tests | Tests that shared one queue finished each other's work, and a memory limit ignored how a hash table grows |
 
 PROTOCOL.md §2.3 now says which connection wins, §3.1 when a device's session is kept, and §9.3 how a

@@ -485,6 +485,20 @@ def paused_it_holds_still_and_a_seek_draws_the_same_picture(b):
 
 
 @test
+def a_demo_has_its_height_before_it_is_ready(b):
+    tall = "() => [...document.querySelectorAll('[data-show]')].map((x) => Math.round(x.getBoundingClientRect().height))"
+    for w, h in WIDTHS:
+        for path in ("/", "/how-it-works/"):
+            with Page(b, path, w, h) as x:
+                x.p.wait_for_timeout(150)
+                before = x.js(tall)
+                for i in range(len(before)):
+                    x.js(f"document.querySelectorAll('[data-show]')[{i}].scrollIntoView({{ behavior: 'instant' }})")
+                    x.until(f"!document.querySelectorAll('[data-show]')[{i}].hasAttribute('aria-busy')")
+                assert x.js(tall) == before, f"{path} at {w}"
+
+
+@test
 def turned_while_paused_it_frames_the_same_as_when_opened_so(b):
     seen = "document.querySelector('.stage-svg').getAttribute('viewBox')"
     with Page(b, "/sim/#a-tap-on-the-shoulder", 1280, 800) as x, Page(b, "/sim/#a-tap-on-the-shoulder", 390, 844) as y:
