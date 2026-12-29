@@ -39,7 +39,7 @@ struct StoryPreference: View {
                         Text("Likes only").tag(UInt8(1))
                         Text("No likes or replies").tag(UInt8(0))
                     }.pickerStyle(.menu).labelsHidden().disabled(busy)
-                    Text(policy >= 2 ? "Anyone you share with can like. Quick replies expire with the post. Chat replies use your chat timer." : "Applies to new posts from this device.")
+                    Text(policy >= 2 ? "Anyone you share with can like. Replies come to your chat." : "Applies to new posts from this device.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button("Story alerts and hidden stories") { managing = true }.padding(.top, 6)
@@ -221,6 +221,8 @@ struct StoryOwnerBadge: View {
     let id: Data
     let photo: UIImage?
     let posts: [StoryFrame]
+    /// Likes that came since the owner last looked.
+    var likes: UInt32 = 0
     let create: () -> Void
     let watch: () -> Void
     @Environment(\.sb) private var sb
@@ -232,7 +234,20 @@ struct StoryOwnerBadge: View {
                 StoryAvatar(name: name, id: id, photo: photo, progress: own)
             }
             .accessibilityLabel(posts.isEmpty ? "Add story" : "Your story")
-            .accessibilityValue(posts.isEmpty ? "" : own.description)
+            .accessibilityValue(posts.isEmpty ? "" : own.description + (likes == 0 ? "" : ", \(likes) new \(likes == 1 ? "like" : "likes")"))
+            .overlay(alignment: .topTrailing) {
+                if likes > 0 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "heart.fill")
+                        if likes > 1 { Text("\(likes)").monospacedDigit() }
+                    }
+                    .font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 6).frame(height: 22).background(.pink, in: Capsule())
+                    .overlay(Capsule().stroke(sb.bg, lineWidth: 2))
+                    .accessibilityHidden(true)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
             Button(action: create) {
                 Image(systemName: "plus").font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white).frame(width: 24, height: 24)
@@ -250,6 +265,7 @@ struct StoryRail: View {
     @State private var model = AppModel.shared
     @State private var enabled: Bool?
     @State private var frames = [StoryFrame]()
+    @State private var likes: UInt32 = 0
     let create: () -> Void
     @State private var refreshID = UUID()
     let watch: (StoryPlaylist) -> Void
@@ -264,7 +280,7 @@ struct StoryRail: View {
                         let own = model.me.flatMap { byAuthor[$0] } ?? []
                         if let me = model.me {
                             StoryOwnerBadge(name: model.profile.name, id: me, photo: model.myPhoto,
-                                            posts: own, create: create) {
+                                            posts: own, likes: likes, create: create) {
                                 open("Your story", posts: own)
                             }
                         }
@@ -296,12 +312,16 @@ struct StoryRail: View {
                 enabled = value
                 guard value else { frames = []; return }
                 if let fresh = try? await model.core?.stories(), !Task.isCancelled { frames = fresh }
+                if let new = try? await model.core?.newStoryLikes(), !Task.isCancelled { likes = new }
                 if !Shield.shared.showing, !Shield.shared.checking, let authors = try? await model.core?.takeStoryAlerts(),
                    !Task.isCancelled, phase == .active, !Shield.shared.showing, !Shield.shared.checking,
                    let author = authors.first {
                     toast(authors.count == 1 ? "\(model.name(of: author)) posted a story" : "\(authors.count) people posted stories")
                 }
-                try? await Task.sleep(for: .seconds(10))
+                // Changes arrive on their own. This drops a post once its day is over.
+                let now = Times.nowMs
+                let next = frames.map(\.expiresMs).filter { $0 > now }.min().map { Double($0 - now) / 1000 }
+                try? await Task.sleep(for: .seconds(min(next ?? 60, 60) + 0.1))
             }
         }
     }
@@ -327,23 +347,45 @@ struct StoryRail: View {
 /// and a short clip may finish between two viewer timer ticks.
 struct StoryPlayer: View {
     let player: AVPlayer
+    var controls = true
     let opened: () -> Void
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        VideoPlayer(player: player)
+        Group {
+            if controls { VideoPlayer(player: player) } else { StoryScreen(player: player) }
+        }
             .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
                 if status == .playing && phase == .active { opened() }
             }
     }
 }
 
+/// Only the picture: in a story, touches go to the story.
+private struct StoryScreen: UIViewRepresentable {
+    final class Screen: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+    }
+    let player: AVPlayer
+    func makeUIView(context: Context) -> Screen {
+        let view = Screen()
+        view.isUserInteractionEnabled = false
+        (view.layer as? AVPlayerLayer)?.player = player
+        return view
+    }
+    func updateUIView(_ view: Screen, context: Context) {}
+}
+
+/// `running`: a story plays it, from start to `ended`. Without, it has its own controls.
 struct StoryDisplay: View {
     let mime: String
     let bytes: Data
     var opened: () -> Void = {}
     var playback: (AVPlayer) -> Void = { _ in }
-    var suspended = false
+    var running: Bool?
+    var ended: () -> Void = {}
+    /// The clip's shape, once known: only the picture gets the rounded corners.
+    @State private var shape: CGFloat?
     @State private var still: UIImage?
     @State private var player: AVPlayer?
     @State private var path: URL?
@@ -352,13 +394,22 @@ struct StoryDisplay: View {
     var body: some View {
         ZStack {
             if let image = still {
-                Image(uiImage: image).resizable().scaledToFit().onAppear { opened() }
+                Image(uiImage: image).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .onAppear { opened() }
             } else if let player {
                 VStack {
-                    if mime.hasPrefix("audio/") { Image(systemName: "waveform").font(.system(size: 64)) }
-                    StoryPlayer(player: player) {
-                        if !suspended { opened() }
-                    }.frame(maxHeight: mime.hasPrefix("audio/") ? 140 : .infinity)
+                    let sound = mime.hasPrefix("audio/")
+                    if sound {
+                        Image(systemName: "waveform").font(.system(size: 64))
+                            .symbolEffect(.variableColor.iterative, isActive: running == true)
+                    }
+                    StoryPlayer(player: player, controls: running == nil) {
+                        if running != false { opened() }
+                    }
+                    .aspectRatio(running == nil || sound ? nil : shape, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: running == nil ? 0 : 16, style: .continuous))
+                    .frame(maxHeight: sound ? (running == nil ? 140 : 1) : .infinity)
                 }
             } else if failed { Text("Media unavailable") }
             else { ProgressView().tint(.white) }
@@ -380,6 +431,7 @@ struct StoryDisplay: View {
                     let clip = AVPlayer(playerItem: item)
                     player = clip
                     playback(clip)
+                    if running == true { clip.play() }
                     for await status in item.publisher(for: \.status).values {
                         if Task.isCancelled { return }
                         if status == .readyToPlay { break }
@@ -389,7 +441,14 @@ struct StoryDisplay: View {
             }
         }
         .onChange(of: phase) { _, value in if value != .active { player?.pause() } }
-        .onChange(of: suspended) { _, value in if value { player?.pause() } }
+        .onChange(of: running) { _, go in if go == true { player?.play() } else { player?.pause() } }
+        .onReceive(player.map { $0.publisher(for: \.currentItem?.presentationSize).receive(on: RunLoop.main).eraseToAnyPublisher() }
+                    ?? Empty().eraseToAnyPublisher()) { size in
+            if let size, size.width > 0, size.height > 0 { shape = size.width / size.height }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
+            if running != nil, let item = note.object as? AVPlayerItem, item === player?.currentItem { ended() }
+        }
         .onDisappear { clear() }
     }
 
@@ -397,6 +456,7 @@ struct StoryDisplay: View {
         player?.pause()
         player = nil
         still = nil
+        shape = nil
         if let path { try? FileManager.default.removeItem(at: path) }
         path = nil
     }
@@ -474,137 +534,106 @@ private struct StoryTracks: View {
     }
 }
 
-enum StoryAttachment: String, CaseIterable {
-    case stickers = "Stickers", photos = "Photos", camera = "Camera", files = "Files"
-    case location = "Location", contact = "Contact", poll = "Poll", event = "Event"
-
-    var style: (String,Color) {
-        switch self {
-        case .stickers: ("face.smiling", .orange)
-        case .photos: ("photo.on.rectangle.angled", .cyan)
-        case .camera: ("camera.fill", .init(red: 1, green: 0.54, blue: 0.68))
-        case .files: ("doc.fill", .init(red: 0.68, green: 0.70, blue: 1))
-        case .location: ("location.fill", .mint)
-        case .contact: ("person.crop.circle.fill", .init(red: 0.52, green: 0.77, blue: 1))
-        case .poll: ("chart.bar.fill", .yellow)
-        case .event: ("calendar", .init(red: 0.83, green: 0.62, blue: 1))
-        }
+/// What the reply field in a story says to the story around it.
+@MainActor @Observable final class StoryReplying {
+    enum Engagement {
+        case none
+        /// The field is open and empty: a quick emoji is one tap away.
+        case choosing
+        case writing
+        /// Something is attached, recorded or picked, or words are left in the field.
+        case elsewhere
+    }
+    let placeholder: String
+    var engagement = Engagement.none
+    let sent: () -> Void
+    init(to name: String, sent: @escaping () -> Void) {
+        placeholder = "Reply to \(name)"
+        self.sent = sent
     }
 }
 
-struct StoryAttachmentGrid: View {
-    let pick: (StoryAttachment) -> Void
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 18) {
-                actions
-            }.padding(.vertical, 22)
-            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 10) { actions } }
-        }.frame(maxWidth: 390).padding(.bottom, 14)
-    }
-
-    private var actions: some View {
-        ForEach(StoryAttachment.allCases, id: \.self) { action in
-            let (symbol, tint) = action.style
-            Button { pick(action) } label: {
-                VStack(spacing: 7) {
-                    Image(systemName: symbol).font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(tint.opacity(0.98))
-                        .frame(width: 50, height: 50)
-                        .background(tint.opacity(0.20), in: Circle())
-                        .overlay(Circle().stroke(tint.opacity(0.4), lineWidth: 1))
-                    Text(action.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
-                }.frame(minWidth: 62).foregroundStyle(.white)
-            }.buttonStyle(.plain)
-        }
-    }
-}
-
-private struct StoryMessageComposer: View {
-    let address: Data
+/// The one place to answer a story. Everything goes to the chat, with "Replied to your story".
+struct StoryReplyBar: View {
+    let author: Data
+    let replying: StoryReplying
+    private let address: Data
     @State private var state: ConversationState
-    init(author: Data, id: Data) {
-        address = .storyDestination(author: author, frame: id)
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    init(author: Data, story: Data, replying: StoryReplying) {
+        self.author = author
+        self.replying = replying
+        address = .storyDestination(author: author, frame: story)
         _state = State(initialValue: ConversationState(chatId: author))
     }
-    var body: some View {
-        Composer(state: state, chat: nil, chatId: address, storyReply: true)
-            .environment(\.sb, SBTheme.make(dark: true, highContrast: UIAccessibility.isDarkerSystemColorsEnabled))
-    }
-}
-
-struct StoryReplyPanel: View {
-    let author: Data
-    let story: Data
-    @State var inChat = false
-    let title: String
-    @Binding var draft: String
-    let sending: Bool
-    let cancel: () -> Void
-    let send: (String) -> Void
-    private var tooLong: Bool { draft.utf8.count > 1024 }
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [.black.opacity(0.68), .black.opacity(0.48), .black.opacity(0.82)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea().onTapGesture(perform: cancel)
-            VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    PresenceAvatar(name: title, id: author, size: 36,
-                        photo: AppModel.shared.chats.first { $0.id == author }?.avatarPhoto, online: false, group: false)
-                    Text("Reply to \(title)").font(.headline).lineLimit(1)
-                    Spacer()
-                    Button(action: cancel) {
-                        Image(systemName: "xmark").font(.headline).frame(width: 40, height: 40)
-                            .background(.white.opacity(0.14), in: Circle())
-                    }.accessibilityLabel("Cancel reply")
+        VStack(spacing: 0) {
+            if replying.engagement == .choosing {
+                ViewThatFits(in: .horizontal) {
+                    emojis.frame(maxWidth: 420)
+                    ScrollView(.horizontal, showsIndicators: false) { emojis }
                 }
-                Picker("Reply destination", selection: $inChat) {
-                    Text("Quick reply").tag(false)
-                    Text("Send in chat").tag(true)
-                }.pickerStyle(.segmented).frame(maxWidth: 340).padding(.top, 6)
-                if inChat {
-                    StoryMessageComposer(author: author, id: story).padding(.horizontal, -12)
-                } else {
-                    Spacer(minLength: 0)
-                    ViewThatFits(in: .vertical) {
-                        VStack(spacing: 12) {
-                            Text("Tap an emoji to send").font(.subheadline.weight(.medium))
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
-                                emojis
-                            }.frame(maxWidth: 340)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) { HStack { emojis } }
-                    }
-                    Spacer(minLength: 0)
-                    Text(tooLong ? "Shorten your reply to send it." : "Only the author sees this. Expires with the story.")
-                        .font(.footnote).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center)
-                    HStack {
-                        TextField("Reply privately…", text: $draft, axis: .vertical)
-                            .lineLimit(1...3).padding(.horizontal, 18).padding(.vertical, 13)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
-                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.28)))
-                        Button { send(draft) } label: {
-                            if sending { ProgressView().tint(.white).frame(width: 46, height: 46) }
-                            else {
-                                Image(systemName: "arrow.up").font(.title3.bold()).frame(width: 46, height: 46)
-                                    .background(.tint, in: Circle())
-                            }
-                        }.accessibilityLabel("Send reply")
-                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tooLong)
-                    }
-                }
-            }.padding(.horizontal, 18).padding(.bottom, 14).disabled(sending)
-        }.foregroundStyle(.white).environment(\.colorScheme, .dark).privacySensitive()
+                .padding(.horizontal, 12).padding(.bottom, 10)
+                .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
+            }
+            Composer(state: state, chat: nil, chatId: address, story: replying)
+                .environment(\.sb, SBTheme.make(dark: true, highContrast: UIAccessibility.isDarkerSystemColorsEnabled))
+        }
+        .animation(reduce ? nil : .easeOut(duration: 0.2), value: replying.engagement)
     }
 
     private var emojis: some View {
-        ForEach(["😍","😂","😮","😢","🙏","👏","🎉","💯"], id: \.self) { emoji in
-            Button { send(emoji) } label: {
-                Text(emoji).font(.system(size: 36)).frame(width: 58, height: 58)
-                    .background(.white.opacity(0.10), in: Circle())
-            }.accessibilityLabel("Reply \(emoji)")
+        HStack(spacing: 0) {
+            ForEach(["😍", "😂", "😮", "😢", "🙏", "👏", "🎉", "💯"], id: \.self) { emoji in
+                Button { send(emoji) } label: {
+                    Text(emoji).font(.system(size: 30)).frame(minWidth: 42, minHeight: 48).frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressDim())
+                .accessibilityLabel("Reply \(emoji)")
+            }
+        }
+    }
+
+    private func send(_ emoji: String) {
+        Haptic.light()
+        UIApplication.shared.endEditing()
+        let address = address
+        Task {
+            if await AppModel.shared.run({ _ = try await $0.sendText(chat: address, text: emoji, replyAuthor: nil, replyId: nil) }) {
+                replying.sent()
+            }
+        }
+    }
+}
+
+extension UIApplication {
+    func endEditing() {
+        sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+/// The likes given in this viewer. The heart answers the tap at once. What is sent follows the
+/// last tap, one request after the other, and a failure puts the heart back.
+@MainActor @Observable final class StoryLikes {
+    private var shown = [Data: Bool]()
+    private var busy = Set<Data>()
+
+    func liked(_ frame: StoryFrame) -> Bool { shown[frame.id] ?? frame.liked }
+
+    func toggle(_ frame: StoryFrame, send: @escaping (Bool) async -> Bool) {
+        let id = frame.id
+        var known = liked(frame)
+        shown[id] = !known
+        guard busy.insert(id).inserted else { return }
+        Task {
+            while let wanted = shown[id], wanted != known {
+                guard await send(wanted) else { shown[id] = known; break }
+                known = wanted
+            }
+            busy.remove(id)
         }
     }
 }
@@ -613,13 +642,11 @@ struct StoryViewer: View {
     let title: String
     let frames: [StoryFrame]
     let add: () -> Void
-    @State private var viewers = false
+    @State private var activity = false
+    @State private var people = [StoryPerson]()
     @State private var confirmDelete = false
     @State private var deleting = false
     @State private var readyID: Data?
-    private var suspended: Bool {
-        composing || options || viewers || confirmDelete || deleting || Shield.shared.checking || Shield.shared.showing
-    }
     @GestureState private var holding = false
     @State private var pressStart: Date?
     @Environment(\.dismiss) private var dismiss
@@ -627,12 +654,10 @@ struct StoryViewer: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var index: Int
     @State private var clip: AVPlayer?
-    @State private var composing = false
     @State private var options = false
     @State private var alerts = false
-    @State private var likes = [Data: Bool]()
-    @State private var sending = false
-    @State private var draft = ""
+    @State private var likes = StoryLikes()
+    @State private var replying: StoryReplying
     @State private var paused = false
     @State private var media = Data()
     @State private var failed = false
@@ -643,132 +668,70 @@ struct StoryViewer: View {
         self.add = add
         let mine = frames.first?.author == AppModel.shared.me
         _index = State(initialValue: StoryProgress(frames, mine: mine).start)
+        _replying = State(initialValue: StoryReplying(to: title) { toast("Sent to your chat") })
     }
+
+    private var answering: Bool { replying.engagement != .none }
+    private var typing: Bool { replying.engagement == .choosing || replying.engagement == .writing }
+    /// Something is over the story, or about to be: it waits.
+    private var suspended: Bool {
+        answering || options || activity || confirmDelete || deleting || Shield.shared.checking || Shield.shared.showing
+    }
+    private var running: Bool { !holding && !paused && !suspended && phase == .active }
 
     var body: some View {
         if frames.indices.contains(index) {
             let frame = frames[index]
             let mine = frame.author == AppModel.shared.me
-            VStack {
-                StoryTracks(count: frames.count, index: index,
-                            running: !holding && !paused && !sending && !suspended && !reduce && !UIAccessibility.isVoiceOverRunning &&
-                                phase == .active && (frame.mime.isEmpty || (frame.mime == "image/jpeg" && readyID == frame.id)),
-                            player: clip) { move(1) }.id(frame.id)
-                HStack {
-                    let chat = AppModel.shared.chats.first { $0.id == frame.author }
-                    PresenceAvatar(name: mine ? AppModel.shared.profile.name : title, id: frame.author, size: 38,
-                                   photo: mine ? AppModel.shared.myPhoto : chat?.avatarPhoto, online: false, group: false)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.headline).lineLimit(1)
-                        Text("Private  ·  \(index + 1) of \(frames.count)").font(.caption).opacity(0.8)
-                    }
-                    Spacer()
-                    if frame.mime.isEmpty || frame.mime == "image/jpeg" {
-                        Button { paused.toggle() } label: {
-                            Image(systemName: paused ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
-                        }.accessibilityLabel(paused ? "Resume" : "Pause")
-                    }
-                    if !mine {
-                        Button { options = true } label: {
-                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Story options")
-                    }
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").frame(width: 44, height: 44).background(.white.opacity(0.12), in: Circle())
-                    }.accessibilityLabel("Done")
-                }.frame(minHeight: 44)
-                GeometryReader { area in
-                    let still = frame.mime.isEmpty || frame.mime == "image/jpeg"
-                    VStack {
-                        if failed { Text("Story unavailable") }
-                        else if !frame.mime.isEmpty {
-                            if media.isEmpty { ProgressView() }
-                            else { StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, playback: { clip = $0 }, suspended: suspended).id(frame.id) }
-                        }
-                        if !frame.text.isEmpty {
-                            Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 22, weight: .bold, design: styles[Int(frame.font)]))
-                                .minimumScaleFactor(0.32).multilineTextAlignment(.center).shadow(radius: 3)
-                        }
-                    }
-                    .frame(width: area.size.width, height: area.size.height)
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(DragGesture(minimumDistance: 0)
-                        .updating($holding) { _, state, _ in state = true }
-                        .onEnded { v in
-                            let delta = v.translation
-                            if delta.height > 90 && delta.height > abs(delta.width) { dismiss() }
-                            else if abs(delta.width) > 48 { move(delta.width < 0 ? 1 : -1) }
-                            else if still && abs(delta.width) < 12 && abs(delta.height) < 12 &&
-                                        v.time.timeIntervalSince(pressStart ?? .distantPast) < 0.3 {
-                                move(v.startLocation.x < area.size.width * 0.33 ? -1 : 1)
-                            }
-                            pressStart = nil
-                        }
-                        .onChanged { v in if pressStart == nil { pressStart = v.time } })
-                    .onChange(of: holding) { _, down in if !down { pressStart = nil } }
+            let still = frame.mime.isEmpty || frame.mime == "image/jpeg"
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 12) {
+                    StoryTracks(count: frames.count, index: index,
+                                running: running && !reduce && !UIAccessibility.isVoiceOverRunning && still
+                                    && (frame.mime.isEmpty || readyID == frame.id),
+                                player: clip) { move(1) }.id(frame.id)
+                    header(frame, mine: mine)
+                    content(frame, still: still)
+                    // The bar below, which the keyboard lifts without moving the story.
+                    Color.clear.frame(height: 56)
                 }
-                if mine {
-                    HStack {
-                        Button { viewers = true } label: { action("Activity", "heart.text.square") }
-                        Spacer()
-                        Button { add(); dismiss() } label: { action("Add more", "plus") }
-                        Spacer()
-                        if deleting { ProgressView().tint(.white) }
-                        else {
-                            Button { confirmDelete = true } label: { action("Delete", "trash") }
-                        }
-                    }.buttonStyle(.plain)
-                } else {
-                    reactions(frame)
+                .padding(.horizontal, 16).padding(.top, 8)
+                .ignoresSafeArea(.keyboard)
+                .accessibilityHidden(typing)
+                if typing {
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                        .onTapGesture { UIApplication.shared.endEditing() }
+                        .accessibilityLabel("Stop replying").accessibilityAddTraits(.isButton)
+                        .transition(.opacity)
                 }
-                HStack {
-                    Button("Previous") { move(-1) }.disabled(index == 0)
-                    Spacer()
-                    Text("Expires in \(Date(timeIntervalSince1970: Double(frame.expiresMs)/1000), style: .relative)")
-                        .font(.caption).monospacedDigit().opacity(0.8)
-                    Spacer()
-                    Button(index + 1 == frames.count ? "Close" : "Next") { move(1) }
-                }.frame(minHeight: 44).font(.subheadline.weight(.semibold))
-            }.disabled(deleting).padding().foregroundStyle(.white).privacySensitive()
+                if mine { owner(frame) } else { answers(frame).id(frame.id) }
+            }
+            .animation(reduce ? nil : .easeOut(duration: 0.2), value: typing)
+            .disabled(deleting).foregroundStyle(.white).privacySensitive()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(canvas(Int(frame.palette)).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
             .animation(reduce ? nil : .easeOut(duration: 0.16), value: frame.palette)
-            .sheet(isPresented: $viewers) {
-                StoryViewers(id: frame.id).presentationDetents([.medium, .large])
+            .sheet(isPresented: $activity) {
+                StoryActivity(people: people).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
             }
             .confirmationDialog(title, isPresented: $options) {
                 Button(alerts ? "Turn off story alerts" : "Notify me in the app") { delivery(frame.author, alerts ? 0 : 1) }
                 Button("Hide stories", role: .destructive) { delivery(frame.author, 2) }
             }
-            .accessibilityHidden(composing)
-            .overlay {
-                if composing && frame.allowReplies {
-                    StoryReplyPanel(author: frame.author, story: frame.id, title: title, draft: $draft, sending: sending,
-                        cancel: { composing = false }, send: { send(frame, $0) })
-                        .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
-                }
-            }
-            .animation(reduce ? nil : .easeOut(duration: 0.18), value: composing)
             .alert("Delete this post?", isPresented: $confirmDelete) {
                 Button("Cancel", role: .cancel) {}
-                Button("Delete post", role: .destructive) {
-                    deleting = true
-                    Task {
-                        defer { deleting = false }
-                        guard let core = AppModel.shared.core else { return }
-                        do {
-                            let missed = try await core.deleteStory(id: frame.id)
-                            NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
-                            dismiss()
-                            if missed > 0 { toast("Deleted here. Couldn’t reach \(missed) people.") }
-                        } catch { toast("Couldn’t delete this story.") }
-                    }
-                }
+                Button("Delete post", role: .destructive) { delete(frame) }
             } message: {
                 Text("This removes only this post. Older apps and saved copies may still show it.")
             }
             .task(id: frame.id) {
-                if !mine, let contacts = try? await AppModel.shared.core?.storyContacts(mode: 1), !Task.isCancelled {
+                if mine {
+                    people = []
+                    while !Task.isCancelled {
+                        if let now = try? await AppModel.shared.core?.storyActivity(id: frame.id), !Task.isCancelled { people = now }
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    }
+                } else if let contacts = try? await AppModel.shared.core?.storyContacts(mode: 1), !Task.isCancelled {
                     alerts = contacts.contains(frame.author)
                 }
             }
@@ -780,34 +743,178 @@ struct StoryViewer: View {
                     failed = media.isEmpty
                 }
             }
-            .task(id: frame.id) {
-                var reported = false
-                var tick = 0
-                while !Task.isCancelled {
-                    guard frame.expiresMs > Times.nowMs, mine || AppModel.shared.chats.contains(where: {
-                        $0.id == frame.author && $0.storyEligible
-                    }) else { dismiss(); return }
-                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                    guard phase == .active, !deleting else { continue }
-                    if tick % 20 == 0, let live = try? await AppModel.shared.core?.stories(),
-                       !live.contains(where: { $0.author == frame.author && $0.id == frame.id }) {
-                        guard !Task.isCancelled else { return }
-                        NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
-                        dismiss(); return
-                    }
-                    tick += 1
-                    guard !Task.isCancelled, phase == .active, !suspended else { continue }
-                    if !mine && !reported && (frame.mime.isEmpty || readyID == frame.id),
-                       let core = AppModel.shared.core {
-                        reported = true
-                        Task {
-                            try? await core.viewStory(author: frame.author, id: frame.id)
-                            NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
-                        }
-                    }
+            .task(id: frame.id) { await watch(frame, mine: mine) }
+        } else { Color.black.onAppear { dismiss() } }
+    }
+
+    private func header(_ frame: StoryFrame, mine: Bool) -> some View {
+        HStack(spacing: 10) {
+            let chat = AppModel.shared.chats.first { $0.id == frame.author }
+            PresenceAvatar(name: mine ? AppModel.shared.profile.name : title, id: frame.author, size: 36,
+                           photo: mine ? AppModel.shared.myPhoto : chat?.avatarPhoto, online: false, group: false)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                TimelineView(.everyMinute) { _ in
+                    Text(StoryViewer.left(frame.expiresMs, at: Times.nowMs)).font(.caption).opacity(0.75)
                 }
             }
-        } else { Color.black.onAppear { dismiss() } }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue("Post \(index + 1) of \(frames.count)")
+            Spacer(minLength: 0)
+            Group {
+                Button { paused.toggle() } label: {
+                    Image(systemName: paused ? "play.fill" : "pause.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(paused ? "Resume" : "Pause")
+                if !mine {
+                    Button { options = true } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("Story options")
+                }
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Close")
+            }.font(.body.weight(.semibold))
+        }.frame(minHeight: 44).padding(.trailing, -10)
+    }
+
+    /// "5h left", "12m left".
+    static func left(_ expiresMs: UInt64, at now: UInt64) -> String {
+        let minutes = max(1, (expiresMs > now ? expiresMs - now : 0) / 60_000)
+        return minutes >= 60 ? "\(minutes / 60)h left" : "\(minutes)m left"
+    }
+
+    private func content(_ frame: StoryFrame, still: Bool) -> some View {
+        GeometryReader { area in
+            VStack(spacing: 14) {
+                if failed {
+                    Label("This story can’t be shown", systemImage: "exclamationmark.circle").font(.callout).opacity(0.85)
+                } else if !frame.mime.isEmpty {
+                    if media.isEmpty { ProgressView().tint(.white) }
+                    else {
+                        StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, playback: { clip = $0 },
+                                     running: running, ended: { move(1) })
+                            .id(frame.id)
+                    }
+                }
+                if !frame.text.isEmpty {
+                    Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 20, weight: frame.mime.isEmpty ? .bold : .semibold, design: styles[Int(frame.font)]))
+                        .minimumScaleFactor(0.32).multilineTextAlignment(.center).shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                }
+            }
+            .frame(width: area.size.width, height: area.size.height)
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 0)
+                .updating($holding) { _, state, _ in state = true }
+                .onEnded { v in
+                    let delta = v.translation
+                    if delta.height > 90 && delta.height > abs(delta.width) { dismiss() }
+                    else if abs(delta.width) > 48 { move(delta.width < 0 ? 1 : -1) }
+                    else if abs(delta.width) < 12 && abs(delta.height) < 12 &&
+                                v.time.timeIntervalSince(pressStart ?? .distantPast) < 0.3 {
+                        move(v.startLocation.x < area.size.width * 0.33 ? -1 : 1)
+                    }
+                    pressStart = nil
+                }
+                .onChanged { v in if pressStart == nil { pressStart = v.time } })
+            .onChange(of: holding) { _, down in if !down { pressStart = nil } }
+            .accessibilityElement(children: .combine)
+            .accessibilityAction(named: "Next post") { move(1) }
+            .accessibilityAction(named: "Previous post") { move(-1) }
+        }
+    }
+
+    /// One field and a heart. While something is written the heart makes room.
+    private func answers(_ frame: StoryFrame) -> some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            if frame.allowReplies {
+                StoryReplyBar(author: frame.author, story: frame.id, replying: replying)
+            }
+            if frame.allowLikes && !answering {
+                let liked = likes.liked(frame)
+                Button {
+                    Haptic.light()
+                    likes.toggle(frame) { wanted in
+                        let ok = await AppModel.shared.run { try await $0.likeStory(author: frame.author, id: frame.id, liked: wanted) }
+                        if ok { NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil) }
+                        return ok
+                    }
+                } label: {
+                    Image(systemName: liked ? "heart.fill" : "heart").font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(liked ? Color.pink : Color.white)
+                        .symbolEffect(.bounce, options: .nonRepeating, value: !reduce && liked)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(PressDim())
+                .accessibilityLabel(liked ? "Unlike story" : "Like story")
+                .padding(.trailing, 12).padding(.bottom, 8)
+                .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+            }
+        }
+        .frame(maxWidth: 560)
+        .animation(reduce ? nil : .easeOut(duration: 0.2), value: answering)
+    }
+
+    private func owner(_ frame: StoryFrame) -> some View {
+        HStack(spacing: 4) {
+            Button { activity = true } label: { StorySummary(people: people) }
+                .buttonStyle(PressDim())
+            Spacer(minLength: 0)
+            Button { add(); dismiss() } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Add to your story")
+            if deleting { ProgressView().tint(.white).frame(width: 44, height: 44) }
+            else {
+                Button { confirmDelete = true } label: {
+                    Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Delete this post")
+            }
+        }
+        .font(.system(size: 20, weight: .semibold)).buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+
+    /// Follows one post while it is shown: closes when it is gone, and says once that it was opened.
+    private func watch(_ frame: StoryFrame, mine: Bool) async {
+        var reported = false
+        var tick = 0
+        while !Task.isCancelled {
+            guard frame.expiresMs > Times.nowMs, mine || AppModel.shared.chats.contains(where: {
+                $0.id == frame.author && $0.storyEligible
+            }) else { dismiss(); return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard phase == .active, !deleting else { continue }
+            if tick % 20 == 0, let live = try? await AppModel.shared.core?.stories(),
+               !live.contains(where: { $0.author == frame.author && $0.id == frame.id }) {
+                guard !Task.isCancelled else { return }
+                NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                dismiss(); return
+            }
+            tick += 1
+            guard !Task.isCancelled, phase == .active, !suspended else { continue }
+            if !mine && !reported && (frame.mime.isEmpty || readyID == frame.id),
+               let core = AppModel.shared.core {
+                reported = true
+                Task {
+                    try? await core.viewStory(author: frame.author, id: frame.id)
+                    NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                }
+            }
+        }
+    }
+
+    private func delete(_ frame: StoryFrame) {
+        deleting = true
+        Task {
+            defer { deleting = false }
+            guard let core = AppModel.shared.core else { return }
+            do {
+                let missed = try await core.deleteStory(id: frame.id)
+                NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
+                dismiss()
+                if missed > 0 { toast("Deleted here. Couldn’t reach \(missed) people.") }
+            } catch { toast("Couldn’t delete this story.") }
+        }
     }
 
     private func delivery(_ author: Data, _ mode: UInt8) {
@@ -820,129 +927,92 @@ struct StoryViewer: View {
         }
     }
 
-    private func send(_ frame: StoryFrame, _ text: String?) {
-        guard !sending else { return }
-        sending = true
-        let target = !(likes[frame.id] ?? frame.liked)
-        let author = frame.author, id = frame.id
-        Task {
-            defer { sending = false }
-            let ok = await AppModel.shared.run { core in
-                if let text { try await core.replyStory(author: author, id: id, text: text) }
-                else { try await core.likeStory(author: author, id: id, liked: target) }
-            }
-            if ok {
-                NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
-                if let text {
-                    if frames[index].id == id {
-                        composing = false
-                        if draft == text { draft = "" }
-                    }
-                    toast("Reply sent")
-                } else { likes[id] = target }
-            }
-        }
-    }
-
-    @ViewBuilder private func reactions(_ frame: StoryFrame) -> some View {
-        let liked = likes[frame.id] ?? frame.liked
-        HStack(spacing: 10) {
-            if frame.allowReplies {
-                Button { composing = true } label: {
-                    HStack {
-                        Text("Reply privately…").lineLimit(1)
-                        Spacer()
-                        Image(systemName: "face.smiling").font(.title3)
-                    }.padding(.horizontal, 16).frame(height: 46)
-                        .background(.white.opacity(0.10), in: Capsule())
-                        .overlay(Capsule().stroke(.white.opacity(0.45)))
-                        .contentShape(Capsule())
-                }.accessibilityLabel("Reply privately")
-                .accessibilityHint("Send a quick reaction, sticker or message in chat")
-            }
-            if frame.allowLikes {
-                Button { send(frame, nil) } label: {
-                    Image(systemName: liked ? "heart.fill" : "heart").font(.title2)
-                        .foregroundStyle(liked ? Color.pink : Color.white).frame(width: 46, height: 46)
-                        .background(.white.opacity(0.12), in: Circle())
-                        .symbolEffect(.bounce, options: .nonRepeating, value: !reduce && liked)
-                }.accessibilityLabel(liked ? "Unlike story" : "Like story")
-            }
-        }.buttonStyle(.plain).disabled(sending)
-    }
-
-    private func action(_ title: String, _ symbol: String) -> some View {
-        VStack(spacing: 5) {
-            Image(systemName: symbol).font(.title3).frame(width: 46, height: 46)
-                .background(.white.opacity(0.12), in: Circle()).overlay(Circle().stroke(.white.opacity(0.18)))
-            Text(title).font(.caption.weight(.medium))
-        }.frame(minWidth: 74).accessibilityElement(children: .ignore).accessibilityLabel(title)
-    }
-
     private func move(_ step: Int) {
         guard index + step >= 0 else { return }
         guard frames.indices.contains(index + step) else { dismiss(); return }
-        readyID = nil; media = Data(); failed = false; clip = nil; draft = ""; paused = false; index += step
+        readyID = nil; media = Data(); failed = false; clip = nil; paused = false
+        replying.engagement = .none
+        index += step
     }
 }
 
-private struct StoryViewers: View {
-    let id: Data
-    @State private var ids: [Data]?
-    @State private var responses = [StoryReaction]()
-    @State private var failed = false
+/// "Seen by 4" and the likes, under one's own post.
+struct StorySummary: View {
+    let people: [StoryPerson]
+
+    var body: some View {
+        let seen = people.filter(\.seen).count, liked = people.filter(\.liked).count
+        let faces = people.prefix(3).compactMap { p in AppModel.shared.chats.first { $0.id == p.peer } }
+        HStack(spacing: 8) {
+            if !faces.isEmpty {
+                HStack(spacing: -10) {
+                    ForEach(faces, id: \.id) { c in
+                        Avatar(name: c.displayTitle, id: c.id, size: 28, photo: c.avatarPhoto)
+                            .overlay(Circle().stroke(.black.opacity(0.45), lineWidth: 2))
+                    }
+                }
+            }
+            Text(StorySummary.words(seen: seen, people: people.count)).font(.subheadline.weight(.semibold))
+            if liked > 0 {
+                HStack(spacing: 3) {
+                    Image(systemName: "heart.fill").foregroundStyle(.pink)
+                    Text("\(liked)").monospacedDigit()
+                }.font(.subheadline.weight(.semibold))
+            }
+        }
+        .padding(.leading, faces.isEmpty ? 14 : 8).padding(.trailing, 14).frame(height: 44)
+        .background(.white.opacity(0.14), in: Capsule()).contentShape(Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(StorySummary.words(seen: seen, people: people.count) + (liked == 0 ? "" : ", \(liked) \(liked == 1 ? "like" : "likes")"))
+        .accessibilityHint("Shows who")
+    }
+
+    static func words(seen: Int, people: Int) -> String {
+        seen > 0 ? "Seen by \(seen)" : people > 0 ? "Activity" : "No views yet"
+    }
+}
+
+/// Who liked, answered or saw one's own post: one row each.
+struct StoryActivity: View {
+    let people: [StoryPerson]
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let model = AppModel.shared
-        let people = (ids ?? []).compactMap { id in model.chats.first { $0.id == id && $0.storyEligible } }
+        let rows = people.compactMap { p in model.chats.first { $0.id == p.peer && $0.storyEligible }.map { (p, $0) } }
         NavigationStack {
-            List {
-                if responses.isEmpty {
-                    Text("No replies or likes yet.").foregroundStyle(.secondary)
+            Group {
+                if rows.isEmpty {
+                    ContentUnavailableView("Nothing yet", systemImage: "heart",
+                                           description: Text("Likes and views show here. Replies come to your chats."))
                 } else {
-                    Section("Private replies and likes") {
-                        ForEach(responses.indices, id: \.self) { index in
-                            let response = responses[index]
-                            if let c = model.chats.first(where: { $0.id == response.peer && $0.storyEligible }) {
-                                VStack(alignment: .leading) {
-                                    Text(c.displayTitle).font(.subheadline.bold())
-                                    Text(response.text.isEmpty ? "❤️ Liked your story" : response.text)
-                                }
+                    List {
+                        Section {
+                            ForEach(rows, id: \.1.id) { person, chat in
+                                HStack(spacing: 12) {
+                                    PresenceAvatar(name: chat.displayTitle, id: chat.id, size: 40, photo: chat.avatarPhoto, online: false, group: false)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(chat.displayTitle).lineLimit(1)
+                                        ForEach(person.answers.indices, id: \.self) {
+                                            Text(person.answers[$0]).font(.subheadline).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if person.liked {
+                                        Image(systemName: "heart.fill").foregroundStyle(.pink).accessibilityLabel("Liked it")
+                                    }
+                                }.accessibilityElement(children: .combine)
                             }
+                        } footer: {
+                            Text(model.settings?.readReceipts == true
+                                 ? "Views show only for people who share read receipts."
+                                 : "Turn on Read receipts in Privacy to also see who viewed it.")
                         }
                     }
                 }
-                Section {
-                    Text("Viewers").font(.headline)
-                    if model.settings?.readReceipts != true {
-                        Text("Turn on Read receipts in Privacy to see viewers.")
-                    } else if failed {
-                        Text("Can’t load viewers right now.")
-                    } else if ids == nil {
-                        ProgressView()
-                    } else if people.isEmpty {
-                        ContentUnavailableView("No views yet", systemImage: "eye",
-                                               description: Text("Check back while your story is live."))
-                    } else {
-                        ForEach(people, id: \.id) { c in
-                            HStack {
-                                PresenceAvatar(name: c.displayTitle, id: c.id, size: 40, photo: c.avatarPhoto, online: false, group: false)
-                                Text(c.displayTitle)
-                            }
-                        }
-                    }
-                } footer: { Text("Only people who share read receipts on supported versions appear here.") }
             }
-            .navigationTitle("Story activity").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-        }.task(id: id) {
-            while !Task.isCancelled {
-                responses = (try? await model.core?.storyResponses(id: id)) ?? []
-                ids = try? await model.core?.storyViewers(id: id)
-                failed = ids == nil
-                try? await Task.sleep(for: .seconds(2))
-            }
+            .navigationTitle("Activity").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }
@@ -1249,7 +1319,7 @@ struct StoryStudio: View {
                 }.font(.subheadline.bold()).buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         }.padding().foregroundStyle(.white).tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(canvas(palette).ignoresSafeArea()).background(Color.black.ignoresSafeArea()).preferredColorScheme(.dark)
+        .background(canvas(palette).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
         .disabled(busy).overlay { if busy { ProgressView().padding().background(.ultraThinMaterial,in: Circle()) } }
         .sheet(isPresented: $stickerSheet) {
             StoryPackSheet { image in

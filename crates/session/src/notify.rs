@@ -258,20 +258,15 @@ pub(crate) async fn for_received(
     let me = actor.with(|m| m.local().account).await.ok()?;
     let (chat, sender, event) = match r {
         Received::Message(row) if row.author != me => {
-            if crate::conversation::message_in(&row.content).is_some_and(|m| !m.story_id.is_empty())
-            {
-                return None;
-            }
             if caught_up(focus.get(), row.sent_ms, wire::now_ms()) {
                 return None;
             }
-            let body = crate::conversation::body_of(row, false);
             (
                 row.chat,
                 row.author,
                 Event::Message {
                     sender: String::new(),
-                    preview: crate::conversation::preview(&body),
+                    preview: crate::conversation::notice(row),
                 },
             )
         }

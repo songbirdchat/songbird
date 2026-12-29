@@ -170,11 +170,11 @@ struct ChatsTab: View {
         .navigationTitle("Chats")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats and messages")
         // A List may recycle its rows while a cover or the keyboard is up.
-        .fullScreenCover(isPresented: $creatingStory) { StoryStudio() }
+        .fullScreenCover(isPresented: $creatingStory) { StoryStudio().darkStage() }
         .fullScreenCover(item: $playlist, onDismiss: {
             if addingStory { addingStory = false; creatingStory = true }
         }) { item in
-            StoryViewer(title: item.title, frames: item.frames) { addingStory = true }
+            StoryViewer(title: item.title, frames: item.frames) { addingStory = true }.darkStage()
         }
         .onReceive(NotificationCenter.default.publisher(for: StoryPreference.changed)) { _ in
             addingStory = false

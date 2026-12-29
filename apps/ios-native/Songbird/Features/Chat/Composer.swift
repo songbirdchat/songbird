@@ -22,8 +22,8 @@ struct Composer: View {
     let state: ConversationState
     let chat: ChatEntry?
     let chatId: Data
-    var storyReply = false
-    @State private var storyAction: StoryAttachment?
+    /// Set in the story viewer: what is sent answers a story, and lands in the chat.
+    var story: StoryReplying?
     @State private var text = ""
     @State private var attaching = false
     @State private var pendingReview: AttachmentReview?
@@ -69,24 +69,6 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if storyReply && !recorder.recording && !focused {
-                Spacer(minLength: 0)
-                StoryAttachmentGrid { action in
-                    focused = false
-                    if action == .stickers {
-                        choosingSticker = true
-                    } else {
-                        storyAction = action
-                        attaching = true
-                    }
-                }
-            }
-            if storyReply {
-                Spacer(minLength: 0)
-                Label("Sent in chat with your usual message timer.", systemImage: "lock.fill")
-                    .font(.footnote).foregroundStyle(.white.opacity(0.86))
-                    .multilineTextAlignment(.center).padding(.bottom, 12)
-            }
             if let edit = state.editing {
                 contextCard(title: "Edit message", label: "Editing", text: edit.copyText, icon: .edit, hue: sb.primary, cancel: "Cancel edit") {
                     state.editing = nil
@@ -134,7 +116,7 @@ struct Composer: View {
                 // One floating capsule: attach, the field, stickers, then the microphone
                 // that becomes Send. The messages scroll on under it.
                 HStack(alignment: .bottom, spacing: 0) {
-                    Button { storyAction = nil; attaching = true } label: {
+                    Button { attaching = true } label: {
                         Glyph(.plus, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Attach")
@@ -146,7 +128,7 @@ struct Composer: View {
                         caret: $caret,
                         cursor: $cursor,
                         focused: $focused,
-                        placeholder: storyReply ? "Message in chat" : "Message",
+                        placeholder: story?.placeholder ?? "Message",
                         departing: departing,
                         returnSends: model.settings?.enterSends == true,
                         ink: UIColor(sb.fg),
@@ -217,7 +199,7 @@ struct Composer: View {
             pendingSubmission = nil
             draftSave?.cancel()
             stopTyping()
-            if storyReply {
+            if story != nil {
                 if recorder.recording { _ = recorder.stop(send: false) }
                 return
             }
@@ -237,6 +219,7 @@ struct Composer: View {
                 }
             }
         }
+        .onChange(of: engagement, initial: true) { _, now in story?.engagement = now }
         .task(id: mentionable.map(\.account)) { await loadHandles() }
         .onChange(of: settled) { _, done in
             guard !done.isEmpty else { return }
@@ -298,11 +281,19 @@ struct Composer: View {
                 review = pendingReview
             }
         }) {
-            AttachSheet(chatId: chatId, initial: storyAction, showReview: { draft in
+            AttachSheet(chatId: chatId, showReview: { draft in
                 pendingReview = draft
                 attaching = false
             }) { attaching = false }
         }
+    }
+
+    /// How far a reply to a story has come: the story waits meanwhile.
+    private var engagement: StoryReplying.Engagement {
+        if attaching || choosingSticker || makingSticker || recorder.recording
+            || pendingReview != nil || review != nil || pastedPhotos != nil { return .elsewhere }
+        if focused { return text.isEmpty ? .choosing : .writing }
+        return text.isEmpty ? .none : .elsewhere
     }
 
     /// Where pasted images go: nowhere while a message is being edited, as Attach is off then.
@@ -382,7 +373,7 @@ struct Composer: View {
     private func changed(_ new: String) {
         // A draft put in the field is neither typing nor new words to save.
         // Typing: said once, stopped after five quiet seconds or when cleared.
-        if !storyReply && draftField.touched && (model.settings?.typingIndicators ?? true) {
+        if story == nil && draftField.touched && (model.settings?.typingIndicators ?? true) {
             if !new.isEmpty && !typingSent {
                 typingSent = true
                 Task { try? await model.core?.typing(chat: chatId, started: true) }
@@ -396,7 +387,7 @@ struct Composer: View {
         }
         // The draft, kept a moment after typing stops.
         draftSave?.cancel()
-        if !storyReply, draftField.touched, state.editing == nil, let core = model.core, let account = model.me {
+        if story == nil, draftField.touched, state.editing == nil, let core = model.core, let account = model.me {
             let id = chatId
             let draft = KeyboardPictures.words(new, pictures)
             draftSave = Task {
@@ -517,7 +508,7 @@ struct Composer: View {
                 text = original
                 state.replyTo = reply
             } else {
-                if !storyReply { try? await core.setDraft(chat: chatId, draft: "") }
+                if story == nil { try? await core.setDraft(chat: chatId, draft: "") }
             }
         }
     }
@@ -577,7 +568,11 @@ struct Composer: View {
     /// Messages the core has sent: "Sent" is said now for any already past sending, and later
     /// for the rest, once each.
     private func watch(_ ids: [Data]) {
-        if storyReply { toast("Reply added to chat"); return }
+        if let story {
+            focused = false
+            story.sent()
+            return
+        }
         let live = model.conversation.chat == chatId ? model.conversation.messages : []
         var pending: Set<Data> = []
         var sent = false
@@ -1159,8 +1154,6 @@ struct AttachmentReview: Identifiable {
 /// a poll, an event.
 struct AttachSheet: View {
     let chatId: Data
-    var initial: StoryAttachment? = nil
-    @State private var launched = false
     let showReview: (AttachmentReview) -> Void
     let done: () -> Void
     @State private var photos: [PhotosPickerItem] = []
@@ -1227,20 +1220,6 @@ struct AttachSheet: View {
                 case .location: LocationPicker(chatId: chatId, done: done)
                 case .sticker: StickerPicker(chatId: chatId, done: done)
                 }
-            }
-        }
-        .onAppear {
-            guard !launched, let initial else { return }
-            launched = true
-            switch initial {
-            case .photos: pickingPhotos = true
-            case .camera: camera = true
-            case .files: files = true
-            case .location: page = .location
-            case .contact: page = .contact
-            case .poll: page = .poll
-            case .event: page = .event
-            case .stickers: page = .sticker
             }
         }
         // The medium sheet clips the map and hides the actions underneath.

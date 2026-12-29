@@ -158,7 +158,7 @@ fun SBSheet(
 
 /** Lets a full-screen layer of its own (a dialog window) draw toasts above itself. */
 @Composable
-fun ToastScope(content: @Composable BoxScope.() -> Unit) {
+fun ToastScope(lift: Dp = 32.dp, content: @Composable BoxScope.() -> Unit) {
     val layer = LocalLayer.current + 1
     DisposableEffect(Unit) {
         Toasts.depth = maxOf(Toasts.depth, layer)
@@ -170,7 +170,7 @@ fun ToastScope(content: @Composable BoxScope.() -> Unit) {
         HideWindowWhileCovered()
         Box(Modifier.fillMaxSize().hiddenWhileCovered(LocalCovered.current)) {
             content()
-            ToastLayer(lift = 32.dp)
+            ToastLayer(lift)
         }
     }
 }

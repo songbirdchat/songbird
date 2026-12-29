@@ -733,6 +733,8 @@ pub enum CoreEvent {
     ChatChanged { chat: Vec<u8> },
     /// A fetched profile is ready to read.
     ProfileRefreshed { account: Vec<u8> },
+    /// A story came or went, or someone saw or liked one of this account's.
+    StoriesChanged,
     /// Something else changed: read the chats again.
     Changed,
     /// This device's keys are on the server: others can write to it.
@@ -885,6 +887,7 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                     account: account.to_vec(),
                 },
                 Received::RequestAnswered { account, .. } => chat(account),
+                Received::StoriesChanged => Self::StoriesChanged,
                 _ => Self::Changed,
             },
         }
@@ -1608,6 +1611,14 @@ mod tests {
         assert_eq!(addr("https://evil.example/proxy#p.example"), None);
         assert_eq!(addr("p.example"), None);
         assert_eq!(addr("songbird://proxy#"), None);
+    }
+
+    #[test]
+    fn a_story_change_is_announced_as_one() {
+        let event = CoreEvent::from(songbird_session::CoreEvent::Received(
+            Received::StoriesChanged,
+        ));
+        assert!(matches!(event, CoreEvent::StoriesChanged));
     }
 
     struct Answer(KeyAnswer);

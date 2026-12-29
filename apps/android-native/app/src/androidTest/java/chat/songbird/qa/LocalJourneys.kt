@@ -342,6 +342,19 @@ class LocalJourneys : Instrumentation() {
         return lookup()
     }
     private fun shown(label: String) = waitFor("screen-" + label.replace(" ", "-")) { find(label) != null }
+    /** Does what a screen reader offers on the open page, such as "Previous post". */
+    private fun act(label: String) {
+        waitFor("act-" + label.replace(" ", "-")) {
+            uiAutomation.clearCache()
+            fun search(node: Node): Boolean {
+                val action = node.actionList.firstOrNull { it.label == label }
+                if (action != null) return node.performAction(action.id)
+                return (0 until node.childCount).any { i -> node.getChild(i)?.let(::search) == true }
+            }
+            uiAutomation.rootInActiveWindow?.let(::search) == true
+        }
+    }
+
     private fun click(label: String) {
         // A palette change rebuilds the semantics tree. A previously clickable
         // cached node can still match the old text but reject the action.
@@ -834,8 +847,8 @@ class LocalJourneys : Instrumentation() {
 
     private fun openStudio() {
         root()
-        waitFor("story-entry") { find("Add more") != null || find("Add story") != null }
-        if (find("Add more") != null) click("Add more") else click("Add story")
+        waitFor("story-entry") { find("Add story") != null }
+        click("Add story")
         shown("New story")
     }
 
@@ -1208,9 +1221,10 @@ class LocalJourneys : Instrumentation() {
             click("Your story")
             shown("Afterglow")
             click("Pause")
-            shown("Expires")
+            shown("h left")
+            shown("No views yet")
             shot("viewer")
-            click("Done")
+            click("Close")
         }
         pause(2000)
     }
@@ -1227,7 +1241,7 @@ class LocalJourneys : Instrumentation() {
             click("Your story")
             shown("First light")
             click("Pause")
-            click("Done")
+            click("Close")
             pause(1000)
         }
     }
@@ -1242,7 +1256,7 @@ class LocalJourneys : Instrumentation() {
             shown("First light")
             click("Pause")
             pause(1800)
-            click("Done")
+            click("Close")
         }
     }
 
@@ -1329,9 +1343,9 @@ class LocalJourneys : Instrumentation() {
             shown("Afternoon")
             click("Pause")
             seen(author, true, true, false)
-            click("Previous")
+            act("Previous post")
             shown("First light")
-            click("Done")
+            click("Close")
             badge("3 stories, 1 unseen")
         }
     }
@@ -1347,12 +1361,12 @@ class LocalJourneys : Instrumentation() {
             shown("Nightfall")
             click("Pause")
             seen(author, true, true, true)
-            click("Done")
+            click("Close")
             badge("3 stories, 0 unseen")
             shot("ring-complete")
             click("Story from")
             shown("First light")
-            click("Done")
+            click("Close")
         }
     }
 
@@ -1366,10 +1380,10 @@ class LocalJourneys : Instrumentation() {
             shot("ring-own")
             click("Your story")
             shown("First light")
-            click("Done")
+            click("Close")
             val reader = contact()
-            check(core.storyViewers(frames.first().id).single().contentEquals(reader))
-            for (frame in frames.drop(1)) check(core.storyViewers(frame.id).isEmpty())
+            check(core.storyActivity(frames.first().id).single().let { it.seen && it.peer.contentEquals(reader) })
+            for (frame in frames.drop(1)) check(core.storyActivity(frame.id).isEmpty())
         }
     }
 
@@ -1513,7 +1527,7 @@ class LocalJourneys : Instrumentation() {
             val author = checkNotNull(AppModel.me)
             val frame = storyList(author).last()
             check(frame.text.startsWith("Quiet"))
-            check(core.storyViewers(frame.id).isEmpty())
+            check(core.storyActivity(frame.id).isEmpty())
             check(core.deleteStory(frame.id) == 0u)
             check(storyList(author).size == 4)
             val file = File(targetContext.cacheDir, "qa-story-audio")
@@ -1578,13 +1592,13 @@ class LocalJourneys : Instrumentation() {
             shown("Pause")
             click("Pause")
             seen(author, true, true, true, true, true, true, false)
-            click("Next")
+            act("Next post")
             shown("Play audio")
             pause(1500)
             check(!storyList(author).last().seen)
             click("Play audio")
             seen(author, true, true, true, true, true, true, true)
-            click("Done")
+            click("Close")
             badge("7 stories, 0 unseen")
         }
     }
@@ -1623,7 +1637,7 @@ class LocalJourneys : Instrumentation() {
                 shown("Indigo")
                 click("Pause")
                 seen(author, true, true, true, true, false)
-                click("Next")
+                act("Next post")
             }
             shown("Play audio")
             pause(1700)
@@ -1632,7 +1646,7 @@ class LocalJourneys : Instrumentation() {
             pause(1300)
             shot("ring-playing")
             seen(author, true, true, true, true, true)
-            click("Done")
+            click("Close")
             badge("5 stories, 0 unseen")
         }
     }

@@ -192,35 +192,10 @@ impl AppModel {
     fn heard(&mut self, event: &CoreEvent, cx: &mut App) {
         use songbird_session::Received;
         match event {
-            CoreEvent::Received(Received::StoriesChanged) if !crate::lock::is_locked(cx) => {
+            // The lock reads this model, so the alerts wait until this update is over.
+            CoreEvent::Received(Received::StoriesChanged) => {
                 let me = self.me();
-                send(
-                    cx,
-                    |core| async move { core.take_story_alerts().await },
-                    move |result, cx| {
-                        let Ok(authors) = result else { return };
-                        if authors.is_empty() || crate::lock::is_locked(cx) {
-                            return;
-                        }
-                        let app = model(cx);
-                        let app = app.read(cx);
-                        if app.me() != me {
-                            return;
-                        }
-                        let names: Vec<_> = authors
-                            .iter()
-                            .filter_map(|id| app.chat(*id))
-                            .filter(|c| !c.locked && !c.blocked && !c.request)
-                            .map(|c| c.title.clone())
-                            .collect();
-                        let message = match names.as_slice() {
-                            [] => return,
-                            [name] => format!("{name} posted a story"),
-                            _ => format!("{} people posted stories", names.len()),
-                        };
-                        crate::design::toast::show(message, cx);
-                    },
-                );
+                cx.defer(move |cx| story_alerts(me, cx));
             }
             CoreEvent::Received(Received::ProfileChanged { account, .. }) => {
                 self.drop_photo(*account, cx);
@@ -306,6 +281,41 @@ impl AppModel {
             release_image(image, cx);
         }
     }
+}
+
+/// Says who posted, for the people whose story alerts are on. While the app is locked the
+/// alerts stay with the core.
+fn story_alerts(me: Option<[u8; 16]>, cx: &mut App) {
+    if crate::lock::is_locked(cx) {
+        return;
+    }
+    send(
+        cx,
+        |core| async move { core.take_story_alerts().await },
+        move |result, cx| {
+            let Ok(authors) = result else { return };
+            if authors.is_empty() || crate::lock::is_locked(cx) {
+                return;
+            }
+            let app = model(cx);
+            let app = app.read(cx);
+            if app.me() != me {
+                return;
+            }
+            let names: Vec<_> = authors
+                .iter()
+                .filter_map(|id| app.chat(*id))
+                .filter(|c| !c.locked && !c.blocked && !c.request)
+                .map(|c| c.title.clone())
+                .collect();
+            let message = match names.as_slice() {
+                [] => return,
+                [name] => format!("{name} posted a story"),
+                _ => format!("{} people posted stories", names.len()),
+            };
+            crate::design::toast::show(message, cx);
+        },
+    );
 }
 
 /// Lets go of a picture GPUI decoded for drawing: its frames leave the asset cache and its
@@ -438,4 +448,51 @@ pub fn attempt<T, Fut>(
             crate::design::toast::show(failed, cx);
         }
     });
+}
+
+#[cfg(all(test, feature = "dev-shots"))]
+mod tests {
+    use super::*;
+    use crate::core::media::AudioInput;
+    use songbird_session::{Config, Endpoint, Platform, PlatformError, Received, VaultKey};
+
+    struct Key;
+
+    impl Platform for Key {
+        fn vault_key(&self) -> Result<VaultKey, PlatformError> {
+            Ok(VaultKey::new([7; 32]))
+        }
+    }
+
+    /// An event is heard while the model is being updated, so nothing may read the model
+    /// again until that is over.
+    #[test]
+    fn a_story_arriving_does_not_read_the_model_while_it_is_updated() {
+        let dir = std::env::temp_dir().join(format!("songbird-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::start(
+            Arc::new(Key),
+            Config {
+                data_dir: dir.clone(),
+                endpoint: Endpoint::public("songbird.chat"),
+                media: None,
+                headless: true,
+            },
+        )
+        .unwrap();
+        let core = Arc::new(core);
+        let media = Arc::new(LiveKitMedia::new(AudioInput::Microphone));
+        let cx = gpui_kit::TestAppContext::single();
+        cx.update(|cx: &mut App| {
+            install(Arc::clone(&core), media, cx);
+            crate::lock::install(cx);
+        });
+        cx.update(|cx| {
+            model(cx).update(cx, |m, cx| {
+                m.heard(&CoreEvent::Received(Received::StoriesChanged), cx);
+            });
+        });
+        core.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

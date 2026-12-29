@@ -153,7 +153,7 @@ private const val MAX_LINES = 6
  * records hands-free. It rides the keyboard's edge.
  */
 @Composable
-fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modifier: Modifier = Modifier, storyReply: Boolean = false) {
+fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modifier: Modifier = Modifier, story: StoryReplying? = null) {
     val t = sb
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -180,6 +180,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     var awaiting by remember { mutableStateOf<Set<String>>(emptySet()) }
     val recorder = remember { VoiceRecorder(context) }
     val typing = remember(field) { TypingState() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
     val text = field.text.toString()
     val editing = state.editing
@@ -196,6 +197,16 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
     LaunchedEffect(text.isNotEmpty()) { if (text.isNotEmpty()) departing = null }
     val reply = state.replyTo
     val sendable = text.isNotBlank() || editing != null
+    if (story != null) {
+        // How far the answer has come: the story waits meanwhile.
+        val now = when {
+            attaching || choosingEmoji || pasted != null || recorder.recording -> StoryReplying.Engagement.Elsewhere
+            focused -> if (text.isEmpty()) StoryReplying.Engagement.Choosing else StoryReplying.Engagement.Writing
+            text.isEmpty() -> StoryReplying.Engagement.None
+            else -> StoryReplying.Engagement.Elsewhere
+        }
+        LaunchedEffect(now) { story.engagement = now }
+    }
 
     fun say(words: String) = Announcer.say(words)
 
@@ -208,7 +219,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
 
     /** Messages the core has sent: "Sent" is said now for any already past sending, and later for the rest, once each. */
     fun watch(ids: List<ByteArray>) {
-        if (storyReply) { toast("Reply added to chat"); return }
+        if (story != null) { focusManager.clearFocus(); story.sent(); return }
         val live = if (AppModel.conversation.chat?.contentEquals(chatId) == true) AppModel.conversation.messages else emptyList()
         val pending = HashSet<String>()
         var sent = false
@@ -272,7 +283,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                 state.replyTo = null
                 emoticonsFound = emptyList()
                 chosenEmoticons.clear()
-                if (!storyReply) runCatching { core.setDraft(chatId, "") }
+                if (story == null) runCatching { core.setDraft(chatId, "") }
             } finally {
                 typing.submitting = false
             }
@@ -341,7 +352,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             typing.revision++
             drafted.changed(new)
             // A draft put in the field is neither typing nor new words to save.
-            if (!storyReply && drafted.touched && (AppModel.settings?.typingIndicators ?: true)) {
+            if (story == null && drafted.touched && (AppModel.settings?.typingIndicators ?: true)) {
                 if (new.isNotEmpty() && !typing.sent) {
                     typing.sent = true
                     launch { runCatching { AppModel.core?.typing(chatId, true) } }
@@ -354,7 +365,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             }
             // The draft, kept a moment after typing stops.
             typing.draft?.cancel()
-            if (!storyReply && drafted.touched && state.editing == null) {
+            if (story == null && drafted.touched && state.editing == null) {
                 typing.draft = AppModel.scope.launch {
                     delay(1_500)
                     if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, new) }
@@ -381,7 +392,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
             if (recorder.recording) recorder.stop(send = false, quiet = true)
             drafted.changed(field.text.toString())
             val draft = if (state.editing == null) field.text.toString() else ""
-            if (!storyReply && drafted.touched) AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
+            if (story == null && drafted.touched) AppModel.scope.launch { if (sameAccount()) runCatching { AppModel.core?.setDraft(chatId, draft) } }
         }
     }
 
@@ -462,7 +473,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
         return true
     }
 
-    Column(modifier.fillMaxWidth().then(if (storyReply) Modifier else Modifier.keyboardLift())) {
+    Column(modifier.fillMaxWidth().then(if (story != null) Modifier else Modifier.keyboardLift())) {
         AnimatedVisibility(
             visible = editing != null || reply != null,
             enter = fadeIn(settle()) + slideInVertically(settle()) { it / 8 },
@@ -559,6 +570,7 @@ fun Composer(state: ConversationState, chat: ChatEntry?, chatId: ByteArray, modi
                     CapsuleButton(Icon.Plus, "Attach", enabled = editing == null) { attaching = true }
                     MessageField(
                         state = field,
+                        placeholder = story?.placeholder ?: "Message",
                         departing = departing,
                         returnSends = AppModel.settings?.enterSends == true,
                         focus = focus,
@@ -687,6 +699,7 @@ private fun SendOrMic(sendable: Boolean, editing: Boolean, reduce: Boolean, onSe
 @Composable
 private fun MessageField(
     state: TextFieldState,
+    placeholder: String,
     departing: String?,
     returnSends: Boolean,
     focus: FocusRequester,
@@ -725,7 +738,7 @@ private fun MessageField(
                     separator()
                 }
             }
-            .semantics { contentDescription = "Message" }
+            .semantics { contentDescription = placeholder }
             .padding(vertical = pad),
         textStyle = sbStyle(SBText.Body).copy(color = t.fg),
         cursorBrush = SolidColor(t.primary),
@@ -738,7 +751,7 @@ private fun MessageField(
         onKeyboardAction = if (returnSends) KeyboardActionHandler { onSend() } else null,
         decorator = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
-                if (state.text.isEmpty()) Text(departing ?: "Message", style = sbStyle(SBText.Body), color = if (departing == null) t.mutedFg else t.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+                if (state.text.isEmpty()) Text(departing ?: placeholder, style = sbStyle(SBText.Body), color = if (departing == null) t.mutedFg else t.fg, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
                 inner()
             }
         },
@@ -1096,3 +1109,17 @@ internal fun storyDestination(author: ByteArray, frame: ByteArray) = storyPrefix
 internal fun ByteArray.composerRecipient(): ByteArray =
     if (size == storyPrefix.size + 32 && storyPrefix.indices.all { this[it] == storyPrefix[it] })
         copyOfRange(storyPrefix.size, storyPrefix.size + 16) else this
+
+/** What the reply field in a story says to the story around it. */
+class StoryReplying(name: String, val sent: () -> Unit) {
+    enum class Engagement {
+        None,
+        /** The field is open and empty: a quick emoji is one tap away. */
+        Choosing,
+        Writing,
+        /** Something is attached, recorded or picked, or words are left in the field. */
+        Elsewhere,
+    }
+    val placeholder = "Reply to $name"
+    var engagement by mutableStateOf(Engagement.None)
+}

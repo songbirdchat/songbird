@@ -250,7 +250,7 @@ class LinkedJourneys : Instrumentation() {
         check(core.closeFriends().isEmpty())
         val frame = core.stories().single { it.author.contentEquals(me) }
         check(frame.text == "Afterglow" && frame.palette == 2u && frame.font == 1u)
-        check(core.storyViewers(frame.id).isEmpty())
+        check(core.storyActivity(frame.id).isEmpty())
         step = "gif"
         check(core.gifShelf(me, true, null, byteArrayOf()).single().id == "linkedSample")
         check(core.gifShelf(me, false, null, byteArrayOf()).isEmpty())

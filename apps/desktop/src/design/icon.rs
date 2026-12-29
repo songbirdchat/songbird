@@ -47,6 +47,7 @@ pub enum Icon {
     Hand,
     HardDrive,
     Heart,
+    HeartFilled,
     HelpCircle,
     Image,
     Inbox,
@@ -131,7 +132,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every glyph.
-    pub const ALL: [Icon; 121] = [
+    pub const ALL: [Icon; 122] = [
         Icon::Alert,
         Icon::Archive,
         Icon::ArrowLeft,
@@ -173,6 +174,7 @@ impl Icon {
         Icon::Hand,
         Icon::HardDrive,
         Icon::Heart,
+        Icon::HeartFilled,
         Icon::HelpCircle,
         Icon::Image,
         Icon::Inbox,
@@ -300,6 +302,7 @@ impl Icon {
             Icon::Hand => "icons/hand.svg",
             Icon::HardDrive => "icons/hard-drive.svg",
             Icon::Heart => "icons/heart.svg",
+            Icon::HeartFilled => "icons/heart-filled.svg",
             Icon::HelpCircle => "icons/help-circle.svg",
             Icon::Image => "icons/image.svg",
             Icon::Inbox => "icons/inbox.svg",
@@ -428,6 +431,7 @@ impl Icon {
             Icon::Hand => include_bytes!("../../assets/icons/hand.svg"),
             Icon::HardDrive => include_bytes!("../../assets/icons/hard-drive.svg"),
             Icon::Heart => include_bytes!("../../assets/icons/heart.svg"),
+            Icon::HeartFilled => include_bytes!("../../assets/icons/heart-filled.svg"),
             Icon::HelpCircle => include_bytes!("../../assets/icons/help-circle.svg"),
             Icon::Image => include_bytes!("../../assets/icons/image.svg"),
             Icon::Inbox => include_bytes!("../../assets/icons/inbox.svg"),

@@ -663,6 +663,11 @@ async fn the_services_work_end_to_end_with_no_ui() {
     })
     .await
     .unwrap();
+    assert_eq!(ana.core.new_story_likes().await.unwrap(), 1);
+    let activity = ana.core.story_activity(own.id).await.unwrap();
+    assert_eq!(activity.len(), 1, "one row for each person");
+    assert!(activity[0].liked && !activity[0].seen && activity[0].answers == ["👏"]);
+    assert_eq!(ana.core.new_story_likes().await.unwrap(), 0, "looked at");
     assert!(
         cy.core
             .respond_story(a.id, frame.id, None, "hello".into())

@@ -41,16 +41,12 @@ final class StoryRingTests: LocalCase {
         let theme = SBTheme.make(dark: true, highContrast: false)
         let author = Data(repeating: 1, count: 16)
         let id = Data(repeating: 2, count: 16)
-        let chat = StoryReplyPanel(author: author, story: id, inChat: true, title: "Mira", draft: .constant(""), sending: false,
-                                   cancel: {}, send: { _ in })
-            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .environment(\.sb, theme)
-        try await snapshot("chat-replies", chat)
-        let sample = StoryReplyPanel(author: author, story: id, title: "Mira", draft: .constant("Great shot!"), sending: false,
-                                     cancel: {}, send: { _ in })
-            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .environment(\.sb, theme)
-        try await snapshot("private-replies", sample)
+        let back = LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing)
+        let replying = StoryReplying(to: "Mira", sent: {})
+        try await snapshot("story-reply", StoryReplyBar(author: author, story: id, replying: replying)
+            .frame(maxHeight: .infinity, alignment: .bottom).background(back)
+            .environment(\.colorScheme, .dark).environment(\.sb, theme))
+        XCTAssertEqual(replying.engagement, .none, "a story goes on until its field is used")
         let examples = VStack(spacing: 8) {
             ForEach(0..<4) { index in
                 let entry = MessageEntry(
@@ -66,6 +62,60 @@ final class StoryRingTests: LocalCase {
             }
         }.environment(\.sb, theme).frame(maxHeight: .infinity).background(theme.bg.ignoresSafeArea())
         try await snapshot("short-bubbles", examples)
+    }
+
+    @MainActor func testLikeShowsAtOnceAndFollowsTheLastTap() async throws {
+        let frame = frames([false])[0]
+        let likes = StoryLikes()
+        var sent = [Bool]()
+        for _ in 0..<3 {
+            likes.toggle(frame) { wanted in
+                sent.append(wanted)
+                try? await Task.sleep(for: .milliseconds(50))
+                return true
+            }
+        }
+        XCTAssertTrue(likes.liked(frame), "the heart doesn't wait for the server")
+        try await eventually { sent.last == true }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(sent, [true], "taps that cancel out send nothing more")
+        likes.toggle(frame) { _ in false }
+        XCTAssertFalse(likes.liked(frame))
+        try await eventually { likes.liked(frame) }
+    }
+
+    func testTimeLeftAndSummary() {
+        XCTAssertEqual(StoryViewer.left(5 * 3_600_000, at: 0), "5h left")
+        XCTAssertEqual(StoryViewer.left(59 * 60_000, at: 0), "59m left")
+        XCTAssertEqual(StoryViewer.left(1, at: 5), "1m left")
+        XCTAssertEqual(StorySummary.words(seen: 2, people: 3), "Seen by 2")
+        XCTAssertEqual(StorySummary.words(seen: 0, people: 1), "Activity")
+        XCTAssertEqual(StorySummary.words(seen: 0, people: 0), "No views yet")
+    }
+
+    /// A clip in a story starts by itself, waits while something is over it, and says when it ends.
+    func testClipPlaysByItself() async throws {
+        _ = try await ready()
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle(for: StoryRingTests.self).url(forResource: "live-20s", withExtension: "mp4")))
+        var opened = false, ended = false
+        var clip: AVPlayer?
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        func show(_ running: Bool) -> some View {
+            StoryDisplay(mime: "video/mp4", bytes: bytes, opened: { opened = true }, playback: { clip = $0 },
+                         running: running, ended: { ended = true }).environment(\.scenePhase, .active)
+        }
+        let host = UIHostingController(rootView: show(true))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        try await eventually { opened && (clip?.currentTime().seconds ?? 0) > 0 }
+        host.rootView = show(false)
+        try await eventually { clip?.timeControlStatus == .paused }
+        host.rootView = show(true)
+        await clip?.seek(to: CMTime(seconds: 19.5, preferredTimescale: 600))
+        try await eventually { ended }
     }
 
     func testOwnerBadge() throws {

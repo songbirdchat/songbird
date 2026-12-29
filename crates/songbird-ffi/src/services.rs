@@ -1099,16 +1099,18 @@ impl From<core::MyProfile> for Profile {
     }
 }
 
-/// An explicit reaction or reply, separate from read receipts.
+/// Someone who opened, liked or answered a post of this account.
 #[data]
 #[derive(Clone, PartialEq, Eq)]
-pub struct StoryReaction {
+pub struct StoryPerson {
     pub peer: Vec<u8>,
-    pub text: String,
+    pub liked: bool,
+    pub seen: bool,
+    pub answers: Vec<String>,
 }
-impl std::fmt::Debug for StoryReaction {
+impl std::fmt::Debug for StoryPerson {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("StoryReaction(..)")
+        f.write_str("StoryPerson(..)")
     }
 }
 
@@ -2537,31 +2539,27 @@ impl SongbirdCore {
         })
         .await
     }
-    /// Send a private reply.
-    pub async fn reply_story(
-        &self,
-        author: Vec<u8>,
-        id: Vec<u8>,
-        text: String,
-    ) -> Result<(), CoreFailure> {
-        let author = id16(&author, "the author")?;
+    /// Who liked, answered or opened one of this account's live posts. Its likes count as
+    /// looked at from now on.
+    pub async fn story_activity(&self, id: Vec<u8>) -> Result<Vec<StoryPerson>, CoreFailure> {
         let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move { core.respond_story(author, id, None, text).await })
-            .await
-    }
-    /// Responses visible to the author until expiry.
-    pub async fn story_responses(&self, id: Vec<u8>) -> Result<Vec<StoryReaction>, CoreFailure> {
-        let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move { core.story_responses(id).await })
+        self.on_core(move |core| async move { core.story_activity(id).await })
             .await
             .map(|v| {
                 v.into_iter()
-                    .map(|(peer, text)| StoryReaction {
-                        peer: peer.to_vec(),
-                        text,
+                    .map(|p| StoryPerson {
+                        peer: p.peer.to_vec(),
+                        liked: p.liked,
+                        seen: p.seen,
+                        answers: p.answers,
                     })
                     .collect()
             })
+    }
+    /// How many likes on this account's live posts it hasn't looked at yet.
+    pub async fn new_story_likes(&self) -> Result<u32, CoreFailure> {
+        self.on_core(|core| async move { core.new_story_likes().await })
+            .await
     }
     /// Live frames.
     pub async fn stories(&self) -> Result<Vec<StoryFrame>, CoreFailure> {
@@ -2591,13 +2589,6 @@ impl SongbirdCore {
         let id = id16(&id, "the story")?;
         self.on_core(move |core| async move { core.view_story(author, id).await })
             .await
-    }
-    /// Visible viewers for one of this device's own stories.
-    pub async fn story_viewers(&self, id: Vec<u8>) -> Result<Vec<Vec<u8>>, CoreFailure> {
-        let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move { core.story_viewers(id).await })
-            .await
-            .map(|v| v.into_iter().map(|p| p.to_vec()).collect())
     }
     /// Remove one own story and return the number of failed retractions.
     pub async fn delete_story(&self, id: Vec<u8>) -> Result<u32, CoreFailure> {

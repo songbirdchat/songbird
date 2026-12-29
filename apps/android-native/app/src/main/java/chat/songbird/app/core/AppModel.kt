@@ -111,6 +111,8 @@ object AppModel {
     var storeGeneration by mutableIntStateOf(0); private set
     // Edits outside the current 80 rows do not change the live conversation.
     var historyRevision by mutableIntStateOf(0); private set
+    /** Grows with every story, view or like that comes or goes. */
+    var storyRevision by mutableIntStateOf(0); private set
     // A group commit can change roles without adding a chat message.
     var chatDetailsRevision by mutableIntStateOf(0); private set
     var conversation by mutableStateOf(ConversationView(null, emptyList(), emptyList())); private set
@@ -413,6 +415,7 @@ object AppModel {
                 LiveLocation.changed()
             }
             is CoreEvent.Status -> if (conversation.chat != null && conversation.messages.none { it.id.contentEquals(event.id) }) historyRevision++
+            CoreEvent.StoriesChanged -> storyRevision++
             CoreEvent.Changed -> {
                 historyRevision++
                 LiveLocation.changed()

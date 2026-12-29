@@ -429,6 +429,8 @@ final class AppModel {
             if conversation.chat != nil, !conversation.messages.contains(where: { $0.id == id }) {
                 historyRevision &+= 1
             }
+        case .storiesChanged:
+            NotificationCenter.default.post(name: StoryPlaylist.changed, object: nil)
         case .changed:
             historyRevision &+= 1
         case .published:

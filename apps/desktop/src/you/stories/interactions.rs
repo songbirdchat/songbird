@@ -1,10 +1,35 @@
-//! Private responses are scoped to one live frame. Drafts never follow navigation.
-use super::{Item, Stories, available};
+//! Answers are about one live post. Drafts never follow navigation.
+use super::{Item, PostKey, Stories, available};
 use crate::core::model::run;
 use crate::design::{
-    Icon, Look, avatar::avatar, button, c, caption, field, icon, icon_btn, title, toast,
+    Icon, IconButton, Look, avatar::avatar, button, c, caption, field, icon, icon_btn, overlay,
+    text, title, toast,
 };
 use gpui_kit::{Context, Div, Role, div, prelude::*, px};
+use songbird_session::{SendTarget, stories::StoryPerson};
+
+/// The longest reply, in bytes: a message's own limit.
+const MAX_REPLY: usize = 32_768;
+
+/// "Seen by 4 · 2 likes", under one's own post.
+fn summary(people: &[StoryPerson]) -> String {
+    let seen = people.iter().filter(|p| p.seen).count();
+    let liked = people.iter().filter(|p| p.liked).count();
+    let mut words = if seen > 0 {
+        format!("Seen by {seen}")
+    } else if people.is_empty() {
+        "No views yet. Replies come to your chats.".to_owned()
+    } else {
+        "Activity".to_owned()
+    };
+    if liked > 0 {
+        words.push_str(&format!(
+            " · {liked} {}",
+            if liked == 1 { "like" } else { "likes" }
+        ));
+    }
+    words
+}
 
 impl Stories {
     pub(super) fn my_avatar(&self, l: Look, cx: &mut Context<Self>) -> Div {
@@ -16,9 +41,9 @@ impl Stories {
             .iter()
             .find(|f| f.author == me && f.end > crate::design::time::now_ms())
             .map(|f| (f.id, f.mime.clone()));
-        let mut face = div()
+        let own_live = own.is_some();
+        let ring = div()
             .id("story-avatar")
-            .relative()
             .p(px(3.))
             .rounded_full()
             .border_2()
@@ -32,10 +57,11 @@ impl Stories {
             .focusable()
             .tab_stop(true)
             .role(Role::Button)
-            .aria_label(if own.is_some() {
-                "Your story"
-            } else {
-                "Add story"
+            .aria_label(match (own.is_some(), self.new_likes) {
+                (false, _) => "Add story".to_owned(),
+                (true, 0) => "Your story".to_owned(),
+                (true, 1) => "Your story, 1 new like".to_owned(),
+                (true, n) => format!("Your story, {n} new likes"),
             })
             .on_click(cx.listener(move |v, _, window, cx| {
                 if v.busy {
@@ -48,7 +74,8 @@ impl Stories {
                     v.words.update(cx, |field, cx| field.focus(window, cx));
                 }
             }));
-        face = face.child(
+        // Beside the ring, not in it: a border is drawn over what it holds.
+        let mut face = div().relative().child(ring).child(
             div()
                 .id("story-add")
                 .absolute()
@@ -72,6 +99,32 @@ impl Stories {
                     v.words.update(cx, |field, cx| field.focus(window, cx));
                 })),
         );
+        if own_live && self.new_likes > 0 {
+            face = face.child(
+                div()
+                    .absolute()
+                    .top(px(-6.))
+                    .right(px(-8.))
+                    .h(px(20.))
+                    .px(px(5.))
+                    .rounded_full()
+                    .bg(c(l.p.destructive))
+                    .border_2()
+                    .border_color(c(l.p.card))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(icon(Icon::HeartFilled, 10., l.p.destructive_foreground))
+                    .when(self.new_likes > 1, |el| {
+                        el.child(text(
+                            self.new_likes.to_string(),
+                            10.,
+                            12.,
+                            l.p.destructive_foreground,
+                        ))
+                    }),
+            );
+        }
         div()
             .flex_none()
             .flex()
@@ -82,7 +135,7 @@ impl Stories {
             .child(caption("Your story", l))
     }
 
-    pub(super) fn load_responses(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_activity(&mut self, cx: &mut Context<Self>) {
         let Some((author, id)) = self.viewing else {
             return;
         };
@@ -91,28 +144,31 @@ impl Stories {
         }
         run(
             cx,
-            move |core| async move { core.story_responses(id).await },
+            move |core| async move {
+                let people = core.story_activity(id).await?;
+                Ok::<_, songbird_session::CoreError>((people, core.new_story_likes().await?))
+            },
             move |v, result, cx| {
-                if v.viewing == Some((author, id)) {
-                    v.responses = result.unwrap_or_default();
+                if let Ok((people, new_likes)) = result {
+                    v.new_likes = new_likes;
+                    if v.viewing == Some((author, id)) {
+                        v.people = people;
+                    }
                     cx.notify();
                 }
             },
         );
     }
 
-    fn reply_limit(&self) -> usize {
-        if self.reply_in_chat { 32_768 } else { 1024 }
-    }
-
+    /// Everything goes to the chat, with "Replied to your story".
     pub(super) fn submit_reply(&mut self, cx: &mut Context<Self>) {
         let text = self.reply.read(cx).value().trim().to_owned();
-        if !text.is_empty() && text.len() <= self.reply_limit() {
-            self.respond(None, text, true, cx);
+        if !text.is_empty() && text.len() <= MAX_REPLY {
+            self.answer(text, true, cx);
         }
     }
 
-    fn respond(&mut self, like: Option<bool>, text: String, typed: bool, cx: &mut Context<Self>) {
+    fn answer(&mut self, text: String, typed: bool, cx: &mut Context<Self>) {
         let Some((author, id)) = self.viewing else {
             return;
         };
@@ -122,52 +178,66 @@ impl Stories {
         self.busy = true;
         cx.notify();
         let original = text.clone();
-        let in_chat = self.reply_in_chat && typed;
         run(
             cx,
             move |core| async move {
-                if in_chat {
-                    core.send_text(
-                        songbird_session::SendTarget::Story { author, id },
-                        text,
-                        None,
-                    )
+                core.send_text(SendTarget::Story { author, id }, text, None)
                     .await
-                    .map(|_| ())
-                } else {
-                    core.respond_story(author, id, like, text).await
-                }
             },
             move |v, result, cx| {
                 v.busy = false;
-                if result.is_err() {
-                    toast::show(
-                        "Couldn’t send. Check that the story is still available.",
-                        cx,
-                    );
-                } else if let Some(liked) = like {
-                    if let Some(f) = v
-                        .frames
-                        .iter_mut()
-                        .find(|f| f.id == id && f.author == author)
-                    {
-                        f.liked = liked;
-                    }
-                } else {
+                if result.is_ok() {
                     if typed
                         && v.viewing == Some((author, id))
                         && v.reply.read(cx).value().trim() == original
                     {
                         v.clear_reply = true;
                     }
+                    toast::show("Sent to your chat", cx);
+                } else {
                     toast::show(
-                        if in_chat {
-                            "Reply added to chat"
-                        } else {
-                            "Reply sent"
-                        },
+                        "Couldn’t send. Check that the story is still available.",
                         cx,
                     );
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn set_liked(&mut self, key: PostKey, liked: bool) {
+        if let Some(f) = self.frames.iter_mut().find(|f| (f.author, f.id) == key) {
+            f.liked = liked;
+        }
+    }
+
+    /// The heart answers the click at once. One request at a time follows the last click.
+    fn like(&mut self, key: PostKey, liked: bool, cx: &mut Context<Self>) {
+        self.set_liked(key, liked);
+        if self.likes.insert(key, liked).is_none() {
+            self.send_like(key, liked, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_like(&mut self, key: PostKey, liked: bool, cx: &mut Context<Self>) {
+        run(
+            cx,
+            move |core| async move {
+                core.respond_story(key.0, key.1, Some(liked), String::new())
+                    .await
+            },
+            move |v, result, cx| {
+                match (result, v.likes.get(&key).copied()) {
+                    (Ok(()), Some(wanted)) if wanted != liked => v.send_like(key, wanted, cx),
+                    (Ok(()), _) => {
+                        v.likes.remove(&key);
+                    }
+                    (Err(_), _) => {
+                        v.likes.remove(&key);
+                        v.set_liked(key, !liked);
+                        toast::show("Couldn’t send your like", cx);
+                    }
                 }
                 cx.notify();
             },
@@ -202,7 +272,7 @@ impl Stories {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut panel = div()
+        let panel = div()
             .flex()
             .flex_col()
             .items_center()
@@ -210,187 +280,166 @@ impl Stories {
             .w_full()
             .max_w(px(454.));
         if mine {
-            let app = self.model.read(cx);
-            let mut list = div()
-                .id("story-responses")
-                .w_full()
-                .max_h(px(112.))
-                .overflow_y_scroll();
-            for (peer, text) in &self.responses {
-                if let Some(chat) = app.chat(*peer).filter(|c| available(c, app.me())) {
-                    let body = if text.is_empty() {
-                        "❤️ Liked your story"
-                    } else {
-                        text
-                    };
-                    list = list.child(
-                        div()
-                            .py_1()
-                            .child(caption(chat.title.clone(), l))
-                            .child(body.to_owned()),
-                    );
-                }
-            }
-            return panel
-                .child(caption(
-                    "Private replies and likes · Visible until expiry",
-                    l,
-                ))
-                .child(list);
+            return panel.child(self.activity(l, cx));
         }
-        let author = f.author;
+        let key = (f.author, f.id);
         let liked = f.liked;
-        let alerts = self.alerts.contains(&author);
-        let mut row = div().w_full().flex().items_center().gap_2();
+        let mut row = div().w_full().flex().items_center().gap_1();
+        let mut quick = None;
         if f.replies {
-            let target = songbird_session::SendTarget::Story { author, id: f.id };
+            let target = SendTarget::Story {
+                author: f.author,
+                id: f.id,
+            };
             if let Some(recorder) = crate::rich::recorder(target, window, cx) {
-                return panel
-                    .child(caption("Voice reply · Sent in chat", l))
-                    .child(recorder);
+                return panel.child(recorder);
             }
-            let mut tabs = div().flex().gap_1();
-            for (key, label, in_chat) in [
-                ("story-quick", "Quick reply", false),
-                ("story-chat", "Send in chat", true),
-            ] {
-                let tab = button(key, label)
-                    .small()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.reply_in_chat = in_chat;
-                        cx.notify();
-                    }));
-                tabs = tabs.child(if in_chat == self.reply_in_chat {
-                    tab.primary()
-                } else {
-                    tab.ghost()
-                });
+            let mut emojis = div().flex().justify_center();
+            for (i, emoji) in ["😍", "😂", "😮", "😢", "🙏", "👏", "🎉", "💯"]
+                .into_iter()
+                .enumerate()
+            {
+                emojis = emojis.child(
+                    button(("story-emoji", i), emoji)
+                        .ghost()
+                        .spoken(format!("Reply {emoji}"))
+                        .disabled(self.busy)
+                        .on_click(
+                            cx.listener(move |v, _, _, cx| v.answer(emoji.to_owned(), false, cx)),
+                        ),
+                );
             }
-            panel = panel.child(tabs);
-            if self.reply_in_chat {
-                let tools = div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        button("story-attach", "Attach")
-                            .small()
-                            .ghost()
-                            .icon(Icon::Plus)
-                            .disabled(self.busy)
-                            .on_click(move |e, w, cx| {
-                                crate::rich::attach_menu(target, e.position(), w, cx)
-                            }),
-                    )
-                    .child(
-                        button("story-stickers", "Stickers & GIFs")
-                            .small()
-                            .ghost()
-                            .icon(Icon::Sticker)
-                            .disabled(self.busy)
-                            .on_click(move |e, w, cx| {
-                                crate::rich::picker(target, e.position(), w, cx)
-                            }),
-                    )
-                    .child(
-                        button("story-record", "Voice")
-                            .small()
-                            .ghost()
-                            .icon(Icon::Mic)
-                            .disabled(self.busy)
-                            .on_click(move |_, w, cx| crate::rich::record(target, w, cx)),
-                    );
-                panel = panel
-                    .child(tools)
-                    .child(caption("Sent in chat with your usual message timer.", l));
-            } else {
-                let mut emojis = div().flex().flex_wrap().justify_center().gap_1();
-                for (i, emoji) in ["😍", "😂", "😮", "😢", "🙏", "👏", "🎉", "💯"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    emojis = emojis.child(
-                        button(("story-emoji", i), emoji)
-                            .ghost()
-                            .spoken(format!("Reply {emoji}"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.respond(None, emoji.to_owned(), false, cx)
-                            })),
-                    );
-                }
-                panel = panel.child(emojis).child(caption(
-                    "Only the author sees this. Expires with the story.",
-                    l,
-                ));
-            }
+            quick = Some(emojis);
             let draft = self.reply.read(cx).value();
             row = row
+                .child(
+                    icon_btn("story-attach", Icon::Plus, "Attach")
+                        .disabled(self.busy)
+                        .on_click(move |e, w, cx| {
+                            crate::rich::attach_menu(target, e.position(), w, cx)
+                        }),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(field(&self.reply, "Reply privately", l)),
+                        .child(field(&self.reply, "Reply in chat", l)),
                 )
                 .child(
+                    icon_btn("story-stickers", Icon::Sticker, "Stickers and GIFs")
+                        .disabled(self.busy)
+                        .on_click(move |e, w, cx| crate::rich::picker(target, e.position(), w, cx)),
+                )
+                .child(if draft.trim().is_empty() {
+                    icon_btn("story-record", Icon::Mic, "Record a voice reply")
+                        .disabled(self.busy)
+                        .on_click(move |_, w, cx| crate::rich::record(target, w, cx))
+                } else {
                     icon_btn("send-story-reply", Icon::Send, "Send reply")
-                        .disabled(
-                            self.busy
-                                || draft.trim().is_empty()
-                                || draft.len() > self.reply_limit(),
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| v.submit_reply(cx))),
-                );
+                        .ink(l.p.primary)
+                        .disabled(self.busy || draft.len() > MAX_REPLY)
+                        .on_click(cx.listener(|v, _, _, cx| v.submit_reply(cx)))
+                });
         }
         if f.likes {
-            let heart = button("story-heart", if liked { "Liked" } else { "Like" })
-                .small()
-                .icon(Icon::Heart)
-                .spoken(if liked { "Unlike story" } else { "Like story" })
-                .disabled(self.busy)
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.respond(Some(!liked), String::new(), false, cx)
-                }));
+            let heart = icon_btn(
+                "story-heart",
+                if liked {
+                    Icon::HeartFilled
+                } else {
+                    Icon::Heart
+                },
+                if liked { "Unlike story" } else { "Like story" },
+            )
+            .on_click(cx.listener(move |v, _, _, cx| v.like(key, !liked, cx)));
             row = row.child(if liked {
-                heart.primary()
+                heart.ink(l.p.destructive)
             } else {
-                heart.outline()
+                heart
             });
         }
-        panel.child(row).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    button(
-                        "notify-author",
+        panel.children(quick).child(row)
+    }
+
+    /// Alerts and hiding, for the author being watched.
+    pub(super) fn author_menu(&self, author: [u8; 16], cx: &mut Context<Self>) -> IconButton {
+        let alerts = self.alerts.contains(&author);
+        let weak = cx.entity().downgrade();
+        icon_btn("story-more", Icon::More, "Story options")
+            .disabled(self.busy)
+            .on_click(move |event, window, cx| {
+                let entry = |label: &'static str, mode: u8| {
+                    let weak = weak.clone();
+                    overlay::item(label, move |_, cx| {
+                        let _gone = weak.update(cx, |v, cx| v.delivery(author, mode, cx));
+                    })
+                };
+                let items = vec![
+                    entry(
                         if alerts {
-                            "Turn off alerts"
+                            "Turn off story alerts"
                         } else {
                             "Notify me in the app"
                         },
+                        u8::from(!alerts),
                     )
-                    .small()
-                    .ghost()
-                    .icon(Icon::Bell)
-                    .disabled(self.busy)
-                    .on_click(
-                        cx.listener(move |v, _, _, cx| v.delivery(author, u8::from(!alerts), cx)),
-                    ),
-                )
-                .child(
-                    button("hide-author", "Hide stories")
-                        .small()
-                        .ghost()
-                        .icon(Icon::EyeOff)
-                        .disabled(self.busy)
-                        .on_click(cx.listener(move |v, _, _, cx| v.delivery(author, 2, cx))),
-                ),
-        )
+                    .icon(Icon::Bell),
+                    entry("Hide stories", 2).icon(Icon::EyeOff),
+                ];
+                overlay::menu_at_click(event, items, window, cx);
+            })
+    }
+
+    /// Who liked, answered or saw one's own post: one row each.
+    fn activity(&self, l: Look, cx: &mut Context<Self>) -> Div {
+        let app = self.model.read(cx);
+        let rows: Vec<_> = self
+            .people
+            .iter()
+            .filter_map(|p| {
+                let chat = app.chat(p.peer).filter(|c| available(c, app.me()))?;
+                Some((p.clone(), chat.title.clone()))
+            })
+            .collect();
+        let mut list = div()
+            .id("story-activity")
+            .w_full()
+            .max_h(px(132.))
+            .overflow_y_scroll();
+        for (person, name) in &rows {
+            let mut words = div()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(name.clone()));
+            for answer in &person.answers {
+                words = words.child(caption(answer.clone(), l));
+            }
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(avatar(person.peer, name, 28., l, cx))
+                    .child(words)
+                    .when(person.liked, |el| {
+                        el.child(
+                            div()
+                                .id(gpui_kit::SharedString::from(format!("liked-{name}")))
+                                .role(Role::Image)
+                                .aria_label("Liked it")
+                                .child(icon(Icon::HeartFilled, 16., l.p.destructive)),
+                        )
+                    }),
+            );
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(caption(summary(&self.people), l))
+            .when(!rows.is_empty(), |el| el.child(list))
     }
 
     pub(super) fn preferences(&self, l: Look, cx: &mut Context<Self>) -> Div {
@@ -474,10 +523,32 @@ impl Stories {
             cx.notify();
         }));
         div().flex().flex_col().gap_3().child(title("Replies on new stories",l)).child(options)
-            .child(caption("Anyone in the audience can like unless likes are off. Quick replies expire with the post. Chat replies use your chat timer.",l))
+            .child(caption("Anyone in the audience can like unless likes are off. Replies come to your chat.",l))
             .child(title("Story alerts and visibility",l))
             .child(caption("Alerts are off by default. Choose Notify me for in-app alerts. Hiding stories turns alerts off.",l))
             .child(contacts)
             .child(close)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_under_a_post_says_who_saw_and_liked_it() {
+        let person = |liked, seen| StoryPerson {
+            peer: [1; 16],
+            liked,
+            seen,
+            answers: vec![],
+        };
+        assert!(summary(&[]).starts_with("No views yet"));
+        assert_eq!(summary(&[person(false, true)]), "Seen by 1");
+        assert_eq!(summary(&[person(true, false)]), "Activity · 1 like");
+        assert_eq!(
+            summary(&[person(true, true), person(true, true)]),
+            "Seen by 2 · 2 likes"
+        );
     }
 }

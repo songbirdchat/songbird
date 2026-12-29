@@ -619,7 +619,7 @@ extension AccountJourneys {
         XCTAssertTrue(audience == [north])
         let frames = try await core.stories()
         let mine = try XCTUnwrap(frames.first { $0.author == model.me })
-        let viewers = try await core.storyViewers(id: mine.id)
+        let viewers = try await core.storyActivity(id: mine.id)
         XCTAssertTrue(viewers.isEmpty)
         _ = try await core.deleteStory(id: mine.id)
         let after = try await core.stories()

@@ -302,6 +302,17 @@ fun MessageBubble(
                 modifier = Modifier.padding(start = 48.dp, bottom = 2.dp),
             )
         }
+        if (m.replyAuthor != null && m.replyId == null && m.replyText.isNotEmpty() && !m.removed) {
+            // About a story, which isn't in the chat: a line above the bubble, not a quote in it.
+            Row(
+                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 2.dp).semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Glyph(Icon.Reply, 12.dp, t.mutedFg)
+                Text(m.replyText, color = t.mutedFg, style = sbStyle(SBText.Caption))
+            }
+        }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (people) {
                 if (item.last) Avatar(AppModel.name(m.author), m.author, 28.dp, AppModel.photoOf(m.author))
@@ -335,14 +346,7 @@ fun MessageBubble(
                     }
                     val replyId = m.replyId
                     val replyAuthor = m.replyAuthor
-                    if (replyAuthor != null && replyId == null && m.replyText.isNotEmpty() && !m.removed) {
-                        Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            val ink = if (bare) t.mutedFg else text.copy(alpha = 0.8f)
-                            Glyph(Icon.Reply, 14.dp, ink)
-                            Text(m.replyText, color = ink, style = sbStyle(SBText.Caption))
-                        }
-                    } else if (replyId != null && replyAuthor != null) {
+                    if (replyId != null && replyAuthor != null) {
                         val who = AppModel.name(replyAuthor)
                         QuoteCard(
                             who, replyAuthor, m.replyText.ifEmpty { "Message not found" }, if (bare) t.fg else text, if (bare) t.card else fill, m.mine,

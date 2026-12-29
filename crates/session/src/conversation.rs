@@ -618,6 +618,17 @@ fn pack_card(text: &str) -> Option<String> {
     songbird_app_core::packs::parse_link(link).map(|_| link.to_owned())
 }
 
+/// What a notice about an arriving message says: its preview, and that it answers a story
+/// where it does.
+pub(crate) fn notice(row: &MessageRow) -> String {
+    let words = preview(&body_of(row, false));
+    if message_in(&row.content).is_some_and(|m| !m.story_id.is_empty()) {
+        format!("Replied to your story: {words}")
+    } else {
+        words
+    }
+}
+
 /// A one-line preview for the chat list and notifications.
 #[must_use]
 pub fn preview(body: &MessageBody) -> String {
@@ -2108,6 +2119,23 @@ mod tests {
             })),
         }
         .encode_to_vec()
+    }
+
+    #[test]
+    fn a_notice_says_when_a_message_answers_a_story() {
+        let said = |story_id: Vec<u8>| {
+            let m = schema::Message {
+                text: Some(schema::Text {
+                    body: "So good".into(),
+                    spans: Vec::new(),
+                }),
+                story_id,
+                ..Default::default()
+            };
+            notice(&row(content(m), "So good"))
+        };
+        assert_eq!(said(Vec::new()), "So good");
+        assert_eq!(said(vec![7; 16]), "Replied to your story: So good");
     }
 
     #[test]
