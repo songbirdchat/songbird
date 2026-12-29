@@ -1,8 +1,21 @@
 # A phone dies in the middle of changing a group's members
 
-Status: **waiting for a choice**. Nothing below is built.
+Status: **design 1 was chosen and built** on 2026-12-29. The rules are in
+[PROTOCOL](../PROTOCOL.md) §6 and the code is in
+[handout.rs](../../crates/app-core/src/mls/private/admin/handout.rs). The other designs stay here as the
+record of the choice.
 
-## Why the group stops
+What building it settled:
+
+- **A device whose mailbox refuses its packet** doesn't block the change. It gets the packet later and
+  reads on then.
+- **A message that takes the change's place in the log.** A removal is signed again for the next place
+  and its packets stay good: a packet names the change as it was first signed. An invitation names the
+  exact place, so an addition is made again and only the new people get another packet.
+- **An invitation to a change that was never made.** The app keeps it and shows the group only once the
+  group's log says that the change was made.
+
+## Why the group stopped
 
 A member change happens in two steps: the change wins its place in the group's log, then the phone
 that made it sends every other device a sealed packet over the one-to-one sessions.

@@ -1194,12 +1194,14 @@ full Close friends list stays local.
 Tag 23 (StoryResponse) is a silent, franked direct message to the author. Use a fresh
 outer message ID, the 16-byte story ID (1), and exactly one of an optional boolean
 like (2, true to set or false to remove) or nonblank text (3, at most 1024 UTF-8 bytes).
-Emoji replies use the text path. Verify the stamp and authenticated sender, require
+Today's apps send only likes this way: an emoji or a typed answer goes to the chat, as
+below. Verify the stamp and authenticated sender, require
 an accepted, unblocked contact, Stories enabled, a live own post and the recorded grant
 for that action. Reject send times over 60 seconds ahead. For likes apply only a newer
 send time. Retain up to 32 replies per contact per frame, deduplicated by message ID
 within that history. Remove responses with the frame. No chat row, view report or
-notification follows from a response.
+notification follows from a response. An open author's app is told that its stories
+changed and shows the new like or view at once, in one list of who saw and liked a post.
 
 Author devices receive responses independently. A device missing the post or grant
 at arrival can miss the response. A viewer's sent-like state, new-post preferences,
@@ -1213,7 +1215,8 @@ without a message quote or forwarding count. The field names a post by the recip
 It contains no story contents or audience data. The sending device checks the visible
 post and reply permission before queueing. Each receiving device verifies franking,
 an accepted unblocked sender, a live own post and its recorded reply grant before
-storing the message. Suppress wake-up alerts and local notices for these replies.
+storing the message. These replies are sent as silent envelopes, so they wake no closed
+phone. An app that runs shows a local notice that says the message answers a story.
 Clear the field when forwarding.
 
 Attachments, stickers, voice notes, polls, events and location shares use normal
@@ -1731,8 +1734,10 @@ build generation and fresh groups. There is no downgrade negotiation.
   On a restored chat without a removal marker, only an authenticated later
   Add from another device on that account may reuse the local group history.
   Never reclassify a one-to-one conversation.
-- A sealed supplement starts with `PG1U`, group ID (16) and SHA-256 of
-  the winning record (32). For Add the rest is the signed directory.
+- A sealed supplement starts with `PG1U`, group ID (16) and SHA-256 (32) of
+  the change's record as it was first signed. If a message took the place it was
+  signed for, the record that wins is the same change signed again for the next
+  one, and still matches. For Add the rest is the signed directory.
   Existing members check that all original bindings remain and rebind their
   unchanged permission keys. For a Members change the rest is a new grant
   for just this device. Verify the record, MLS committer, session sender,
@@ -1745,10 +1750,27 @@ build generation and fresh groups. There is no downgrade negotiation.
   self-removal proposal. A current admin checks the sender's device, account
   and proposing leaf against the removed leaf before committing. The
   departing device stops sending while it waits for verified removal.
-- Journal the candidate state and sealed packets before writing a membership
-  change. Release the packets only on the exact signed echo. Discard a losing
-  candidate. Retry pending deliveries with identical ciphertext. See
-  [native membership handling](../crates/app-core/src/mls/private/admin.rs).
+- A membership change is handed out first and written second, so that the
+  device making it may die at any moment. Journal the candidate state and every
+  sealed packet, send the packets, and write the change once each device's
+  packet is taken. Dying before the write leaves the group as it was. Dying
+  after it, everyone already holds their keys. Retry with identical ciphertext.
+  - A device that can't take its packet holds nobody up. It gets it later,
+    after 5 seconds and then twice as long each time, up to an hour. While no
+    device at all can, the service may be down: wait for it up to 10 minutes.
+  - A message may take the place first. A change that makes new keys is then
+    signed again for the next place and its packets stay good. An invitation
+    names the exact place, so an Add is made again with new keys and only the
+    people being added get a new packet.
+  - If another membership change wins, drop this one. Its packets match no
+    record and open nothing.
+  - An invitation proves nothing by itself. Show the group only once its log
+    says that the change was made. Look for about 20 seconds after the packet
+    came, then at every connect and wake-up.
+  - One change at a time for each device. Another waits for its end.
+
+  See [handing out](../crates/app-core/src/mls/private/admin/handout.rs) and
+  [invitations](../crates/app-core/src/mls/private/deferred.rs).
 - A recipient can take an explicit recipient action to resolve missing device
   lists. Opening Requests performs only local inspection. For an incumbent
   use only a supplement matching the signed next Add. Verify the sender,
@@ -2432,7 +2454,8 @@ address with it, on the anonymous connection of §6, for one group at one revisi
   that knows no key for its server registers nothing.
 - **When.** After each change the device has verified, at a random moment within 30 seconds, or 8 in
   a notification pass. An app that is being put away reads its groups once more and registers at
-  once. A repeat of the same bytes changes nothing. A muted, archived or left group registers
+  once, before it sends what it still has to say to them: receipts can wait for the next wake-up,
+  and without an address there is none. A repeat of the same bytes changes nothing. A muted, archived or left group registers
   nothing. An address registered before the mute stays until the next change and shows nothing.
 - **A new entry** with the notice byte queues one job for each address, spread over 2 seconds. A
   burst is one wake-up at once and one at its end. The debounce of §9.2 is per opened address, so a

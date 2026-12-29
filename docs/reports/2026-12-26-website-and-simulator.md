@@ -96,13 +96,15 @@ The simulator shows these and the website says so. They are decisions for the ma
   ([how](../proposals/private-group-notifications.md)). Not yet seen on a real phone.
 - ~~A device away for more than 30 days misses deleted group entries and isn't told.~~ Fixed on
   2026-12-27: the chat says so and offers the way back.
-- A group waits for the phone that changed its members if that phone dies before it hands out keys.
+- ~~A group waits for the phone that changed its members if that phone dies before it hands out keys.~~
+  Fixed on 2026-12-29: the keys go out first and the change is made last
+  ([how](../proposals/unfinished-member-change.md)).
 
 Checked again on 2026-12-29 with the fixes: 34 of 34 scenarios, the same bytes natively and as
 WebAssembly, 9 of 9 planted mistakes caught, and 400,000 random runs without a failure. The rule for
 closed phones was put to the test 17,989 times in them. The published run on the site is still the one
-of 2026-12-26. Design choices for the third point are in
-[a proposal](../proposals/unfinished-member-change.md) that waits for a decision.
+of 2026-12-26. What is left of the
+first point waits for a decision in [its proposal](../proposals/private-group-notifications.md).
 
 ## Gates
 

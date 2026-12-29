@@ -120,6 +120,8 @@ ${summary(last)}
 <li>When two people wrote to a group at the same moment, the second message waited at least two seconds for its turn. It now goes next at once.</li>
 <li>On a linked device, one’s own group message could say “delivered” before anyone else had it.</li>
 <li>One direct message that couldn’t be sent held up all others, to everybody.</li>
+<li>When the phone of whoever changed a group’s members died in the middle of it, the group waited until that phone was back. Everyone now gets the new keys first, and the change is made last.</li>
+<li>A phone whose app was closed just as it caught up with a group could stay silent for that group until it was opened again.</li>
 <li>An older connection that was late could push out a newer one of the same device.</li>
 </ul>
 <p>These are fixed in the source of the last run above, each with a test that failed before.</p>
@@ -127,7 +129,6 @@ ${summary(last)}
 <ul>
 <li>Wake-ups for group messages are new. They are tested against the real services, but not yet on real phones.</li>
 <li>A device that was away for more than 30 days misses part of a group. The app says so, and someone in the group has to add it again.</li>
-<li>If the phone of whoever changes a group’s members dies in the middle of it, the group waits until that phone is back.</li>
 </ul>
 <h2 id="limits">What no test shows</h2>
 <p>That something works always. A hundred thousand runs that pass are a hundred thousand runs. They say nothing about faults nobody thought of, about a million people at once, or about the phone in your hand.</p>

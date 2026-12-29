@@ -110,8 +110,6 @@ These are how the product works now. The website says so where a visitor would r
 - A device that was away for more than 30 days misses a group's entries that have been deleted. When
   that is certain, the chat says that messages are missing, and nothing newer is read or sent until
   someone adds the device again. When it can't be known, the chat says that they may be missing.
-- A change of a group's members waits for the phone that made it. If the phone dies between the
-  change and handing out the new keys, the others can't read new messages until it is back.
 
 ## Clips and events
 

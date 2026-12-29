@@ -9,6 +9,8 @@ Building it showed two gaps the design had missed. Neither needed more on the wi
   It now reads its groups and registers before it closes.
 - The keys of a change can reach a phone after it has read the change. It then had nothing that made
   it look again. Now the arrival of the keys does.
+- An app that was closed while it caught up sent its receipts before it left its address, and could run
+  out of time in between. The address now goes first.
 
 A release build stops until `config/testflight/push-public.hex` holds the push service's public key.
 
@@ -77,3 +79,28 @@ No new dependency.
 - A muted group's calls don't ring a closed phone, because a muted group registers nothing.
 - Reactions don't wake a closed phone.
 - A server of one's own has no push key in the app, so its groups don't wake closed phones.
+
+## Proposed next, waiting for a yes
+
+Three of the limits above remain: reactions and a muted group's calls, computers, and a lost last
+wake-up. None of them can be closed without someone seeing something new, so **nothing here is built**.
+Each can be approved by itself.
+
+| | What it would do | What would newly be seen, and by whom | Cost to the person | Advice |
+| --- | --- | --- | --- | --- |
+| A | A reaction wakes phones | The api can't be told whose message it is without learning which address is the author's. So every reaction would wake **every** member's phone. The api, Apple and Google would see many more wake-ups, and through them when a group is lively | Battery on every phone, for something only one person wants to know | **No.** It shows at the next wake-up, as now |
+| B | A muted group's call rings a closed phone | A muted group leaves an address like any other, and the phone decides by itself to stay quiet. The api sees one more address per muted phone and the network address of that closed phone when it reads. In exchange it can no longer tell that someone muted the group | More wake-ups for muted groups. On an iPhone each repeats the last notice without a sound, as muted one-to-one chats do, until Apple grants the filtering entitlement | **Yes** |
+| C | A computer shows group notices while its app runs in the background | The app reads each group about once a minute, at random moments. The api sees these anonymous reads, and so that a computer at that network address is on and follows that group | Notices up to a minute late. A call may be over before it is seen. Nothing when the app is quit | **Yes** |
+| D | A phone whose last wake-up was lost recovers by itself | The phone looks at its groups a few times a day, when iOS or Android lets it. The api sees a closed phone's network address read a group without a wake-up before it | Little battery. iOS decides when, and may not run it for an app that is rarely used | **Yes** |
+| E | A reply to a story wakes a closed phone, like any message | The envelope is no longer marked silent. The api and the push service see one more ordinary wake-up. A story reply then looks like every other message, which hides more than it shows | One notice per reply | **Yes** |
+| F | The text field of `StoryResponse` goes away | Nothing. This is a change of the wire format: today's apps send no text there | None | **Yes**, before launch |
+
+Not proposed, because each shows more than it is worth:
+
+- **Pushes for computers.** They would add Apple's and Microsoft's services as parties that see when a
+  computer is woken.
+- **A lasting address per member** that survives a change of members. The server could follow one member
+  through every change and see who was removed.
+- **Sending the last wake-up again.** The server would have to keep addresses it is meant to forget.
+- **A separate address for calls only.** The server would learn which entries are calls and which
+  devices mute the group.
