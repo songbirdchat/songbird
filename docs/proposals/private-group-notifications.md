@@ -83,8 +83,9 @@ No new dependency.
 ## Proposed next, waiting for a yes
 
 Three of the limits above remain: reactions and a muted group's calls, computers, and a lost last
-wake-up. None of them can be closed without someone seeing something new, so **nothing here is built**.
-Each can be approved by itself.
+wake-up. Two more concern other mail: story replies, and what arrives as an app closes. None of them
+can be closed without someone seeing something new, so **nothing here is built**. Each can be approved
+by itself.
 
 | | What it would do | What would newly be seen, and by whom | Cost to the person | Advice |
 | --- | --- | --- | --- | --- |
@@ -94,6 +95,7 @@ Each can be approved by itself.
 | D | A phone whose last wake-up was lost recovers by itself | The phone looks at its groups a few times a day, when iOS or Android lets it. The api sees a closed phone's network address read a group without a wake-up before it | Little battery. iOS decides when, and may not run it for an app that is rarely used | **Yes** |
 | E | A reply to a story wakes a closed phone, like any message | The envelope is no longer marked silent. The api and the push service see one more ordinary wake-up. A story reply then looks like every other message, which hides more than it shows | One notice per reply | **Yes** |
 | F | The text field of `StoryResponse` goes away | Nothing. This is a change of the wire format: today's apps send no text there | None | **Yes**, before launch |
+| G | Mail handed to an app just as it closes still gives a notice | When a connection ends with mail it didn't confirm, and the device isn't back within a few seconds, delivery queues the ordinary wake-up. Delivery knows about that mail today. Apple, Google or the push service see one more ordinary wake-up, a few seconds after an app closed | None. Usually it is the notice the person expects | **Yes** |
 
 Not proposed, because each shows more than it is worth:
 
