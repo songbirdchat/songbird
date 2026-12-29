@@ -982,7 +982,7 @@ struct StorySummary: View {
     }
 }
 
-/// Who liked, answered or saw one's own post: one row each.
+/// Who liked or saw one's own post: one row each.
 struct StoryActivity: View {
     let people: [StoryPerson]
     @Environment(\.dismiss) private var dismiss
@@ -1001,12 +1001,7 @@ struct StoryActivity: View {
                             ForEach(rows, id: \.1.id) { person, chat in
                                 HStack(spacing: 12) {
                                     PresenceAvatar(name: chat.displayTitle, id: chat.id, size: 40, photo: chat.avatarPhoto, online: false, group: false)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(chat.displayTitle).lineLimit(1)
-                                        ForEach(person.answers.indices, id: \.self) {
-                                            Text(person.answers[$0]).font(.subheadline).foregroundStyle(.secondary)
-                                        }
-                                    }
+                                    Text(chat.displayTitle).lineLimit(1)
                                     Spacer(minLength: 8)
                                     if person.liked {
                                         Image(systemName: "heart.fill").foregroundStyle(.pink).accessibilityLabel("Liked it")

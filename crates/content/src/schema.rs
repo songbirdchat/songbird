@@ -1199,6 +1199,4 @@ pub struct StoryResponse {
     pub id: Vec<u8>,
     #[prost(bool, optional, tag = "2")]
     pub like: Option<bool>,
-    #[prost(string, tag = "3")]
-    pub text: String,
 }

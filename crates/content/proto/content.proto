@@ -67,8 +67,7 @@ message Story {
 
 message StoryResponse {
   bytes id = 1; // 16-byte story ID
-  optional bool like = 2; // set or remove a like, text must be empty
-  string text = 3; // otherwise a private reply, 1..1024 UTF-8 bytes
+  optional bool like = 2; // set or remove a like, always present
 }
 
 // Presence and last seen, sent sealed to allowed contacts (PROTOCOL §10.5).

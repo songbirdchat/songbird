@@ -792,15 +792,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS story_grants(
                 id BLOB NOT NULL, peer BLOB NOT NULL, likes INTEGER NOT NULL, replies INTEGER NOT NULL,
                 liked INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(id,peer));
-            CREATE TABLE IF NOT EXISTS story_replies(
-                id BLOB NOT NULL, peer BLOB NOT NULL, mid BLOB NOT NULL, body TEXT NOT NULL, PRIMARY KEY(id,peer,mid));
-            CREATE TRIGGER IF NOT EXISTS story_reply_limit AFTER INSERT ON story_replies BEGIN
-                DELETE FROM story_replies WHERE rowid IN (SELECT rowid FROM story_replies
-                    WHERE id=NEW.id AND peer=NEW.peer ORDER BY rowid DESC LIMIT -1 OFFSET 32);
-            END;
             CREATE TRIGGER IF NOT EXISTS story_grant_cleanup AFTER DELETE ON story_audience BEGIN
                 DELETE FROM story_grants WHERE id=OLD.id AND peer=OLD.peer;
-                DELETE FROM story_replies WHERE id=OLD.id AND peer=OLD.peer;
             END;
             CREATE TABLE IF NOT EXISTS story_delivery(author BLOB PRIMARY KEY, mode INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS story_local(author BLOB NOT NULL, id BLOB NOT NULL, liked INTEGER NOT NULL DEFAULT 0,

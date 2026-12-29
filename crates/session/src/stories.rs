@@ -14,15 +14,13 @@ const LOOKED: &str = "app.story_looked";
 
 type Looked = Vec<([u8; 16], Vec<[u8; 16]>)>;
 
-/// Someone who opened, liked or answered a post of this account.
+/// Someone who opened or liked a post of this account.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoryPerson {
     pub peer: [u8; 16],
     pub liked: bool,
     /// They share read receipts, so it is known that they opened it.
     pub seen: bool,
-    /// Short answers that expire with the post. Replies in chat are in the chat.
-    pub answers: Vec<String>,
 }
 
 impl std::fmt::Debug for StoryPerson {
@@ -31,37 +29,18 @@ impl std::fmt::Debug for StoryPerson {
     }
 }
 
-/// One row per person: who liked it first, then who answered, then who only opened it.
-fn people(responses: Vec<([u8; 16], String)>, viewers: &[[u8; 16]]) -> Vec<StoryPerson> {
-    let mut list: Vec<StoryPerson> = Vec::new();
-    let mut add = |peer: [u8; 16], change: &dyn Fn(&mut StoryPerson)| {
-        let at = list.iter().position(|p| p.peer == peer).unwrap_or_else(|| {
-            list.push(StoryPerson {
-                peer,
-                liked: false,
-                seen: false,
-                answers: Vec::new(),
-            });
-            list.len() - 1
-        });
-        if let Some(person) = list.get_mut(at) {
-            change(person);
-        }
-    };
-    for (peer, text) in responses {
-        add(peer, &|p| {
-            if text.is_empty() {
-                p.liked = true;
-            } else {
-                p.answers.push(text.clone());
-            }
-        });
-    }
-    for peer in viewers {
-        add(*peer, &|p| p.seen = true);
-    }
-    list.sort_by_key(|p| (!p.liked, p.answers.is_empty()));
-    list
+/// One row per person: who liked it first, then who only opened it.
+fn people(likes: &[[u8; 16]], viewers: &[[u8; 16]]) -> Vec<StoryPerson> {
+    let only_seen = viewers.iter().filter(|peer| !likes.contains(peer));
+    likes
+        .iter()
+        .chain(only_seen)
+        .map(|peer| StoryPerson {
+            peer: *peer,
+            liked: likes.contains(peer),
+            seen: viewers.contains(peer),
+        })
+        .collect()
 }
 
 // Only a fresh installation defaults to the chosen audience. Refuse an unreadable policy.
@@ -146,12 +125,10 @@ pub(crate) fn live(m: &Messenger) -> HashSet<([u8; 16], [u8; 16])> {
     posts.into_iter().map(|f| (f.author, f.id)).collect()
 }
 
-fn responses(m: &Messenger, id: &[u8; 16]) -> Result<Vec<([u8; 16], String)>, CoreError> {
+fn likes(m: &Messenger, id: &[u8; 16]) -> Result<Vec<[u8; 16]>, CoreError> {
     let hidden = locked(m)?;
-    let mut list = m.store.story_responses(id, wire::now_ms())?;
-    let mut allowed: HashSet<_> = list.iter().map(|(p, _)| *p).collect();
-    allowed.retain(|p| available(m, p, &hidden).unwrap_or(false));
-    list.retain(|(p, _)| allowed.contains(p));
+    let mut list = m.store.story_likes(id, wire::now_ms())?;
+    list.retain(|p| available(m, p, &hidden).unwrap_or(false));
     Ok(list)
 }
 
@@ -297,25 +274,15 @@ impl Core {
             .await?
     }
 
-    /// A like (true/false) or a short private response for this frame.
+    /// Likes this frame, or takes the like back.
     /// # Errors
-    /// Unavailable contact, closed response, delivery or storage failure.
-    pub async fn respond_story(
+    /// Unavailable contact, likes not allowed, delivery or storage failure.
+    pub async fn like_story(
         &self,
         author: [u8; 16],
         id: [u8; 16],
-        like: Option<bool>,
-        text: String,
+        liked: bool,
     ) -> Result<(), CoreError> {
-        if text.len() > 1024
-            || if like.is_some() {
-                !text.is_empty()
-            } else {
-                text.trim().is_empty()
-            }
-        {
-            return Err(CoreError::Invalid("check your reply (1024 bytes maximum)"));
-        }
         self.session()?
             .actor
             .run(move |m| {
@@ -323,27 +290,14 @@ impl Core {
                     if !available(m, &author, &locked(m)?)? {
                         return Err(CoreError::Invalid("contact unavailable"));
                     }
-                    m.respond_story(&author, &id, like, text).await?;
+                    m.like_story(&author, &id, liked).await?;
                     Ok(())
                 })
             })
             .await?
     }
 
-    /// Explicit responses on a live post. These do not imply a read receipt.
-    /// # Errors
-    /// Device storage failure.
-    pub async fn story_responses(
-        &self,
-        id: [u8; 16],
-    ) -> Result<Vec<([u8; 16], String)>, CoreError> {
-        self.session()?
-            .actor
-            .with(move |m| responses(m, &id))
-            .await?
-    }
-
-    /// Everyone who liked, answered or, with read receipts on, opened a live post of this
+    /// Everyone who liked or, with read receipts on, opened a live post of this
     /// account. Its likes count as looked at from now on.
     /// # Errors
     /// Device storage failure.
@@ -353,8 +307,8 @@ impl Core {
             .actor
             .with(move |m| {
                 let viewers = if receipts { viewers(m, &id)? } else { vec![] };
-                let list = people(responses(m, &id)?, &viewers);
-                let likes: Vec<_> = list.iter().filter(|p| p.liked).map(|p| p.peer).collect();
+                let likes = likes(m, &id)?;
+                let list = people(&likes, &viewers);
                 let live = m.store.my_stories(m.local().account, wire::now_ms())?;
                 let before: Looked = kv::get_or_default(&m.store, LOOKED);
                 let mut looked = before.clone();
@@ -381,11 +335,9 @@ impl Core {
                 let mut new = 0;
                 for post in m.store.my_stories(m.local().account, wire::now_ms())? {
                     let known = looked.iter().find(|(id, _)| *id == post.id);
-                    new += responses(m, &post.id)?
+                    new += likes(m, &post.id)?
                         .iter()
-                        .filter(|(peer, text)| {
-                            text.is_empty() && known.is_none_or(|(_, seen)| !seen.contains(peer))
-                        })
+                        .filter(|peer| known.is_none_or(|(_, seen)| !seen.contains(peer)))
                         .count();
                 }
                 Ok(u32::try_from(new).unwrap_or(u32::MAX))
@@ -740,28 +692,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn everyone_has_one_row_and_who_responded_comes_first() {
+    fn everyone_has_one_row_and_who_liked_it_comes_first() {
         let (one, two, three) = ([1; 16], [2; 16], [3; 16]);
-        let list = people(
-            vec![
-                (two, "hi".into()),
-                (three, String::new()),
-                (two, "👏".into()),
-            ],
-            &[one, three],
-        );
-        let short: Vec<_> = list
-            .iter()
-            .map(|p| (p.peer, p.liked, p.seen, p.answers.len()))
-            .collect();
+        let list = people(&[two, three], &[one, three]);
+        let short: Vec<_> = list.iter().map(|p| (p.peer, p.liked, p.seen)).collect();
         assert_eq!(
             short,
-            [
-                (three, true, true, 0),
-                (two, false, false, 2),
-                (one, false, true, 0)
-            ]
+            [(two, true, false), (three, true, true), (one, false, true)]
         );
-        assert!(!format!("{list:?}").contains("hi"));
     }
 }

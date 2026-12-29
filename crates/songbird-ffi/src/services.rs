@@ -1106,14 +1106,13 @@ impl From<core::MyProfile> for Profile {
     }
 }
 
-/// Someone who opened, liked or answered a post of this account.
+/// Someone who opened or liked a post of this account.
 #[data]
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoryPerson {
     pub peer: Vec<u8>,
     pub liked: bool,
     pub seen: bool,
-    pub answers: Vec<String>,
 }
 impl std::fmt::Debug for StoryPerson {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2575,13 +2574,10 @@ impl SongbirdCore {
     ) -> Result<(), CoreFailure> {
         let author = id16(&author, "the author")?;
         let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move {
-            core.respond_story(author, id, Some(liked), String::new())
-                .await
-        })
-        .await
+        self.on_core(move |core| async move { core.like_story(author, id, liked).await })
+            .await
     }
-    /// Who liked, answered or opened one of this account's live posts. Its likes count as
+    /// Who liked or opened one of this account's live posts. Its likes count as
     /// looked at from now on.
     pub async fn story_activity(&self, id: Vec<u8>) -> Result<Vec<StoryPerson>, CoreFailure> {
         let id = id16(&id, "the story")?;
@@ -2593,7 +2589,6 @@ impl SongbirdCore {
                         peer: p.peer.to_vec(),
                         liked: p.liked,
                         seen: p.seen,
-                        answers: p.answers,
                     })
                     .collect()
             })

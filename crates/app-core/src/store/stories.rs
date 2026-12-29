@@ -331,14 +331,16 @@ impl Store {
         ))
     }
 
-    pub(crate) fn receive_story_response(
+    pub(crate) fn receive_story_like(
         &self,
         peer: &[u8; 16],
         response: &StoryResponse,
-        mid: &[u8; 16],
         sent: u64,
         now: u64,
     ) -> Result<bool> {
+        let Some(like) = response.like else {
+            return Ok(false);
+        };
         if !self.stories_enabled()?
             || self.is_blocked(peer)?
             || !self.is_accepted(peer)?
@@ -346,41 +348,25 @@ impl Store {
         {
             return Ok(false);
         }
-        let id = arr16(&response.id)?;
         // The sender never chooses their permission or the expiry.
-        let changed = if let Some(like) = response.like {
-            db(self.db.execute("UPDATE story_grants SET liked=?3,changed=?4 WHERE id=?1 AND peer=?2
-                AND likes=1 AND changed<?4 AND EXISTS(SELECT 1 FROM my_stories WHERE id=?1 AND expires>?5)",
-                params![id,peer,like,sql_ms(sent),sql_ms(now)]))?
-        } else {
-            db(self.db.execute(
-                "INSERT OR IGNORE INTO story_replies(id,peer,mid,body)
-                SELECT g.id,g.peer,?3,?4 FROM story_grants g JOIN my_stories m ON g.id=m.id
-                WHERE g.id=?1 AND g.peer=?2 AND g.replies=1 AND m.expires>?5",
-                params![id, peer, mid, response.text, sql_ms(now)],
-            ))?
-        };
+        let changed = db(self.db.execute(
+            "UPDATE story_grants SET liked=?3,changed=?4 WHERE id=?1 AND peer=?2
+            AND likes=1 AND changed<?4 AND EXISTS(SELECT 1 FROM my_stories WHERE id=?1 AND expires>?5)",
+            params![arr16(&response.id)?, peer, like, sql_ms(sent), sql_ms(now)],
+        ))?;
         Ok(changed != 0)
     }
 
-    /// Explicit responses only. An empty string denotes a like.
+    /// Who likes a live post of this account.
     /// # Errors
     /// Device storage failure.
-    pub fn story_responses(&self, id: &[u8; 16], now: u64) -> Result<Vec<([u8; 16], String)>> {
+    pub fn story_likes(&self, id: &[u8; 16], now: u64) -> Result<Vec<[u8; 16]>> {
         let mut st = db(self.db.prepare(
-            "SELECT peer,body FROM (
-            SELECT id,peer,'' AS body,0 AS position FROM story_grants WHERE id=?1 AND liked=1
-            UNION ALL SELECT id,peer,body,rowid FROM story_replies WHERE id=?1
-        ) JOIN my_stories USING(id) WHERE expires>?2 ORDER BY position DESC",
+            "SELECT peer FROM story_grants JOIN my_stories USING(id)
+            WHERE id=?1 AND liked=1 AND expires>?2 ORDER BY changed DESC",
         ))?;
-        let rows = db(st.query_map(params![id, sql_ms(now)], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?))
-        }))?;
-        rows.map(|row| {
-            let (peer, text) = db(row)?;
-            Ok((arr16(&peer)?, text))
-        })
-        .collect()
+        let rows = db(st.query_map(params![id, sql_ms(now)], |r| r.get::<_, Vec<u8>>(0)))?;
+        rows.map(|row| arr16(&db(row)?)).collect()
     }
 
     pub(crate) fn set_story_like(
@@ -616,8 +602,15 @@ impl std::fmt::Debug for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn like(id: [u8; 16], like: bool) -> StoryResponse {
+        StoryResponse {
+            id: id.to_vec(),
+            like: Some(like),
+        }
+    }
+
     #[test]
-    fn responses_require_live_authorized_posts_and_do_not_create_views() -> Result<()> {
+    fn likes_require_live_authorized_posts_and_do_not_create_views() -> Result<()> {
         let mut s = Store::memory(&[9; 32])?;
         let (one, two, other, id) = ([1; 16], [2; 16], [3; 16], [4; 16]);
         for peer in [one, two, other] {
@@ -631,107 +624,45 @@ mod tests {
         };
         s.record_story_send(&id, &one, Some((&post, &[])), 100, true)?;
         s.record_story_send(&id, &two, None, 100, false)?;
-        let reply = StoryResponse {
-            id: id.to_vec(),
-            text: "hi".into(),
-            like: None,
-        };
-        let like = StoryResponse {
-            id: id.to_vec(),
-            text: String::new(),
-            like: Some(true),
-        };
         assert!(s.allows_story_message(&one, &id, 110)?);
         assert!(!s.allows_story_message(&two, &id, 110)?);
         assert!(!s.allows_story_message(&other, &id, 110)?);
         assert!(!s.allows_story_message(&one, &id, 86_400_100)?);
-        let receive = |peer, r, now| s.receive_story_response(&peer, r, &[5; 16], 105, now);
-        assert!(!receive(other, &like, 110)?);
-        assert!(!receive(two, &reply, 110)?);
-        assert!(!receive(one, &reply, 86_400_100)?);
-        assert!(receive(one, &reply, 110)?);
-        assert!(!receive(one, &reply, 110)?);
-        assert!(receive(two, &like, 110)?);
-        assert_eq!(s.story_responses(&id, 111)?.len(), 2);
+        let receive = |peer, sent, now| s.receive_story_like(&peer, &like(id, true), sent, now);
+        assert!(!receive(other, 105, 110)?);
+        assert!(!receive(one, 105, 86_400_100)?);
+        assert!(!receive(one, 60_111, 110)?, "sent too far ahead");
+        assert!(receive(one, 105, 110)?);
+        assert!(!receive(one, 105, 110)?, "the same like again");
+        assert!(receive(two, 106, 110)?);
+        assert_eq!(s.story_likes(&id, 111)?, [two, one]);
         assert_eq!(s.story_viewers(&id, 111)?, Vec::<[u8; 16]>::new());
-        assert_eq!(
-            s.story_responses(&id, 86_400_100)?,
-            Vec::<([u8; 16], String)>::new()
-        );
+        assert_eq!(s.story_likes(&id, 86_400_100)?, Vec::<[u8; 16]>::new());
         s.set_blocked(&one, true)?;
-        assert_eq!(s.story_responses(&id, 111)?.len(), 1);
+        assert_eq!(s.story_likes(&id, 111)?, [two]);
         s.remove_my_story(&[9; 16], &id, 112)?;
-        assert_eq!(
-            s.story_responses(&id, 113)?,
-            Vec::<([u8; 16], String)>::new()
-        );
+        assert_eq!(s.story_likes(&id, 113)?, Vec::<[u8; 16]>::new());
         Ok(())
     }
 
     #[test]
-    fn response_history_keeps_latest_replies_per_sender() -> Result<()> {
+    fn disabled_likes_and_unlikes_are_enforced_by_author() -> Result<()> {
         let mut s = Store::memory(&[9; 32])?;
-        let (peer, id) = ([1; 16], [4; 16]);
-        s.set_accepted(&peer)?;
-        let post = Story {
-            text: "sky".into(),
-            allow_replies: true,
-            ..Story::default()
-        };
-        s.record_story_send(&id, &peer, Some((&post, &[])), 100, true)?;
-        for i in 1..=33 {
-            let r = StoryResponse {
-                id: id.to_vec(),
-                like: None,
-                text: i.to_string(),
-            };
-            assert!(s.receive_story_response(&peer, &r, &[i; 16], 110, 110)?);
-        }
-        let responses = s.story_responses(&id, 112)?;
-        assert_eq!(responses.len(), 32);
-        assert_eq!(responses.first().map(|(_, text)| text.as_str()), Some("33"));
-        assert_eq!(responses.last().map(|(_, text)| text.as_str()), Some("2"));
-        Ok(())
-    }
-
-    #[test]
-    fn disabled_interactions_and_unlikes_are_enforced_by_author() -> Result<()> {
-        let mut s = Store::memory(&[9; 32])?;
-        let (peer, id) = ([1; 16], [4; 16]);
+        let (peer, id, next) = ([1; 16], [4; 16], [5; 16]);
         s.set_accepted(&peer)?;
         let mut post = Story {
             text: "sky".into(),
             ..Story::default()
         };
-        let mut reaction = StoryResponse {
-            id: id.to_vec(),
-            like: Some(true),
-            text: String::new(),
-        };
         s.record_story_send(&id, &peer, Some((&post, &[])), 100, true)?;
-        assert!(!s.receive_story_response(&peer, &reaction, &[2; 16], 110, 110)?);
-        reaction.like = None;
-        reaction.text = "hi".into();
-        assert!(!s.receive_story_response(&peer, &reaction, &[3; 16], 111, 111)?);
-        assert_eq!(
-            s.story_responses(&id, 112)?,
-            Vec::<([u8; 16], String)>::new()
-        );
+        assert!(!s.receive_story_like(&peer, &like(id, true), 110, 110)?);
+        assert_eq!(s.story_likes(&id, 112)?, Vec::<[u8; 16]>::new());
         post.allow_likes = true;
-        let next = [5; 16];
         s.record_story_send(&next, &peer, Some((&post, &[])), 112, false)?;
-        reaction.id = next.to_vec();
-        reaction.text.clear();
-        reaction.like = Some(true);
-        assert!(s.receive_story_response(&peer, &reaction, &[4; 16], 113, 113)?);
-        reaction.like = Some(false);
-        assert!(s.receive_story_response(&peer, &reaction, &[5; 16], 114, 114)?);
-        reaction.like = Some(true);
-        assert!(!s.receive_story_response(&peer, &reaction, &[4; 16], 113, 115)?);
-        assert_eq!(
-            s.story_responses(&next, 116)?,
-            Vec::<([u8; 16], String)>::new()
-        );
+        assert!(s.receive_story_like(&peer, &like(next, true), 113, 113)?);
+        assert!(s.receive_story_like(&peer, &like(next, false), 114, 114)?);
+        assert!(!s.receive_story_like(&peer, &like(next, true), 113, 115)?);
+        assert_eq!(s.story_likes(&next, 116)?, Vec::<[u8; 16]>::new());
         Ok(())
     }
 

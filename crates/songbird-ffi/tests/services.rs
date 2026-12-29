@@ -648,32 +648,19 @@ async fn the_services_work_end_to_end_with_no_ui() {
         ben.core.take_story_alerts().await.unwrap(),
         Vec::<[u8; 16]>::new()
     );
-    ben.core
-        .respond_story(a.id, frame.id, Some(true), String::new())
-        .await
-        .unwrap();
-    ben.core
-        .respond_story(a.id, frame.id, None, "👏".into())
-        .await
-        .unwrap();
+    ben.core.like_story(a.id, frame.id, true).await.unwrap();
     timeout(Duration::from_secs(15), async {
-        while ana.core.story_responses(own.id).await.unwrap().len() != 2 {
+        while ana.core.new_story_likes().await.unwrap() != 1 {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(ana.core.new_story_likes().await.unwrap(), 1);
     let activity = ana.core.story_activity(own.id).await.unwrap();
     assert_eq!(activity.len(), 1, "one row for each person");
-    assert!(activity[0].liked && !activity[0].seen && activity[0].answers == ["👏"]);
+    assert!(activity[0].liked && !activity[0].seen);
     assert_eq!(ana.core.new_story_likes().await.unwrap(), 0, "looked at");
-    assert!(
-        cy.core
-            .respond_story(a.id, frame.id, None, "hello".into())
-            .await
-            .is_err()
-    );
+    assert!(cy.core.like_story(a.id, frame.id, true).await.is_err());
     let target = songbird_session::SendTarget::Story {
         author: a.id,
         id: frame.id,
@@ -724,12 +711,7 @@ async fn the_services_work_end_to_end_with_no_ui() {
     ben.core.set_story_delivery(a.id, 2).await.unwrap();
     assert!(ben.core.send_sticker(target, None, 0).await.is_err());
     assert!(ben.core.stories().await.unwrap().is_empty());
-    assert!(
-        ben.core
-            .respond_story(a.id, frame.id, None, "hidden".into())
-            .await
-            .is_err()
-    );
+    assert!(ben.core.like_story(a.id, frame.id, false).await.is_err());
     ben.core.set_story_delivery(a.id, 0).await.unwrap();
     let local = ben.core.stories().await.unwrap();
     assert!(local.iter().any(|f| f.id == frame.id && f.liked));

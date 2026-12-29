@@ -223,10 +223,7 @@ impl Stories {
     fn send_like(&mut self, key: PostKey, liked: bool, cx: &mut Context<Self>) {
         run(
             cx,
-            move |core| async move {
-                core.respond_story(key.0, key.1, Some(liked), String::new())
-                    .await
-            },
+            move |core| async move { core.like_story(key.0, key.1, liked).await },
             move |v, result, cx| {
                 match (result, v.likes.get(&key).copied()) {
                     (Ok(()), Some(wanted)) if wanted != liked => v.send_like(key, wanted, cx),
@@ -390,7 +387,7 @@ impl Stories {
             })
     }
 
-    /// Who liked, answered or saw one's own post: one row each.
+    /// Who liked or saw one's own post: one row each.
     fn activity(&self, l: Look, cx: &mut Context<Self>) -> Div {
         let app = self.model.read(cx);
         let rows: Vec<_> = self
@@ -407,13 +404,6 @@ impl Stories {
             .max_h(px(132.))
             .overflow_y_scroll();
         for (person, name) in &rows {
-            let mut words = div()
-                .flex_1()
-                .min_w_0()
-                .child(div().truncate().child(name.clone()));
-            for answer in &person.answers {
-                words = words.child(caption(answer.clone(), l));
-            }
             list = list.child(
                 div()
                     .flex()
@@ -421,7 +411,7 @@ impl Stories {
                     .gap_2()
                     .py_1()
                     .child(avatar(person.peer, name, 28., l, cx))
-                    .child(words)
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .when(person.liked, |el| {
                         el.child(
                             div()
@@ -541,7 +531,6 @@ mod tests {
             peer: [1; 16],
             liked,
             seen,
-            answers: vec![],
         };
         assert!(summary(&[]).starts_with("No views yet"));
         assert_eq!(summary(&[person(false, true)]), "Seen by 1");

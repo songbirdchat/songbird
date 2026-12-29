@@ -428,7 +428,7 @@ private fun StorySummary(people: List<StoryPerson>, open: () -> Unit) {
     }
 }
 
-/** Who liked, answered or saw one's own post: one row each. */
+/** Who liked or saw one's own post: one row each. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StoryActivity(people: List<StoryPerson>, close: () -> Unit) {
@@ -443,10 +443,7 @@ private fun StoryActivity(people: List<StoryPerson>, close: () -> Unit) {
                         if (person.liked) stateDescription = "Liked it"
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PresenceAvatar(chat.displayTitle, chat.id, 40.dp, chat.avatarPhoto, false, false)
-                        Column(Modifier.weight(1f)) {
-                            Text(chat.displayTitle, maxLines = 1)
-                            person.answers.forEach { Text(it, color = sb.mutedFg, fontSize = 14.sp) }
-                        }
+                        Text(chat.displayTitle, Modifier.weight(1f), maxLines = 1)
                         if (person.liked) StoryHeart(true, 20.dp)
                     }
                 }

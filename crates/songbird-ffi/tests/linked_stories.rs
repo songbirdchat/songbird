@@ -117,17 +117,21 @@ async fn own_stories_follow_the_account_across_devices() {
         Vec::<u8>::new()
     );
     // A linked author enforces the post's delivery grants without copying Close friends.
-    ben.core
-        .respond_story(a.id, first.id, None, "👏".into())
-        .await
-        .unwrap();
+    ben.core.like_story(a.id, first.id, true).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        while tab.core.story_responses(first.id).await.unwrap() != vec![(b.id, "👏".into())] {
+        while tab
+            .core
+            .story_activity(first.id)
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| !p.liked)
+        {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     })
     .await
-    .expect("private response missing on linked author");
+    .expect("like missing on linked author");
     // The answer in the chat shows its story while that is up, on both sides.
     let story = SendTarget::Story {
         author: a.id,
@@ -199,7 +203,11 @@ async fn own_stories_follow_the_account_across_devices() {
     assert_eq!(seen(&ben).await.unwrap().picture, PHOTO);
     assert!(
         ben.core
-            .respond_story(a.id, id, None, "no grant".into())
+            .send_text(
+                SendTarget::Story { author: a.id, id },
+                "no grant".into(),
+                None
+            )
             .await
             .is_err()
     );

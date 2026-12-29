@@ -2597,9 +2597,6 @@ impl<N: Net> Messenger<N> {
             access,
             request: access.is_none(),
             commitment,
-            silent: matches!(&content.body, Some(Body::Data(DataMessage {
-                kind: Some(data_message::Kind::Message(msg)), ..
-            })) if !msg.story_id.is_empty()),
             ..SendHints::default()
         };
         let mut devices = self.devices_of(to, false).await?;
@@ -3094,40 +3091,27 @@ impl<N: Net> Messenger<N> {
         self.store.mark_story_seen(author, id)
     }
 
-    /// Respond privately to a live, visible frame with its author's explicit grant.
+    /// Like a live, visible frame, or take the like back, with its author's explicit grant.
     /// # Errors
-    /// Unavailable post, disallowed response, storage or delivery failure.
-    pub async fn respond_story(
-        &mut self,
-        author: &[u8; 16],
-        id: &[u8; 16],
-        like: Option<bool>,
-        text: String,
-    ) -> Result<()> {
-        if !self.store.stories(now_ms())?.iter().any(|f| {
-            f.id == *id
-                && f.author == *author
-                && if like.is_some() {
-                    f.post.allow_likes
-                } else {
-                    f.post.allow_replies
-                }
-        }) {
+    /// Unavailable post, likes not allowed, storage or delivery failure.
+    pub async fn like_story(&mut self, author: &[u8; 16], id: &[u8; 16], like: bool) -> Result<()> {
+        if !self
+            .store
+            .stories(now_ms())?
+            .iter()
+            .any(|f| f.id == *id && f.author == *author && f.post.allow_likes)
+        {
             return Err(Error::Malformed);
         }
         self.send_story_control(
             author,
             Body::StoryResponse(schema::StoryResponse {
                 id: id.to_vec(),
-                like,
-                text,
+                like: Some(like),
             }),
         )
         .await?;
-        if let Some(value) = like {
-            self.store.set_story_like(author, id, value)?;
-        }
-        Ok(())
+        self.store.set_story_like(author, id, like)
     }
 
     /// Retract a post for one member of its original audience.
@@ -4583,17 +4567,9 @@ impl<N: Net> Messenger<N> {
                 if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
                     return Ok(Received::Nothing);
                 }
-                let changed = self.store.receive_story_response(
-                    &account,
-                    r,
-                    content
-                        .message_id
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| Error::Malformed)?,
-                    content.sent_at_ms,
-                    now_ms(),
-                )?;
+                let changed =
+                    self.store
+                        .receive_story_like(&account, r, content.sent_at_ms, now_ms())?;
                 Ok(Received::story_update(changed))
             }
             Some(Body::StoryView(id)) if account != self.local.account => {
