@@ -31,6 +31,7 @@ mod key;
 mod ws;
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -288,11 +289,14 @@ enum Command {
     Close,
 }
 
-/// Handle to a running client. Dropping it stops the client.
+/// Handle to a running client. Dropping it stops the client, also in the middle of connecting:
+/// one that finished later would replace the newer connection of the same device, for good.
 #[derive(Debug)]
 pub struct Client {
     cmds: mpsc::Sender<Command>,
     state: watch::Receiver<State>,
+    /// Dropped with the handle.
+    held: oneshot::Sender<Infallible>,
 }
 
 impl Client {
@@ -307,6 +311,7 @@ impl Client {
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
         let (ev_tx, ev_rx) = mpsc::channel(cfg.event_capacity.max(1));
         let (state_tx, state_rx) = watch::channel(State::Connecting);
+        let (held, dropped) = oneshot::channel();
         let task = Task {
             started: std::time::Instant::now(),
             log_epoch: Instant::now(),
@@ -325,11 +330,12 @@ impl Client {
             buf: BytesMut::with_capacity(1024),
             channel_binding: songbird_proto::auth::NO_CHANNEL_BINDING,
         };
-        tokio::spawn(task.run());
+        tokio::spawn(task.run(dropped));
         (
             Self {
                 cmds: cmd_tx,
                 state: state_rx,
+                held,
             },
             ev_rx,
         )
@@ -477,11 +483,15 @@ impl Client {
 
     /// Closes the connection cleanly and stops the client.
     pub async fn close(self) {
+        drop(self.held);
         let _ = self.cmds.send(Command::Close).await;
         let mut state = self.state;
         let _ = state.wait_for(|s| *s == State::Failed).await;
     }
 }
+
+/// Resolves when the [`Client`] is gone.
+type Dropped = oneshot::Receiver<Infallible>;
 
 enum Outcome {
     /// The server closed with this code and reason.
@@ -536,13 +546,19 @@ struct Pending {
 }
 
 impl Task {
-    async fn run(mut self) {
+    /// Runs until the app stops the client, or `dropped` says that its handle is gone.
+    async fn run(mut self, mut dropped: Dropped) {
         loop {
             self.state.send_replace(State::Connecting);
-            let outcome = match self.connect().await {
-                Ok(Conn::Plain(ws)) => self.session(*ws).await,
-                Ok(Conn::Tls(ws)) => self.session(*ws).await,
-                Ok(Conn::Proxied(ws)) => self.session(*ws).await,
+            let connected = tokio::select! {
+                biased;
+                _ = &mut dropped => break,
+                connected = self.connect() => connected,
+            };
+            let outcome = match connected {
+                Ok(Conn::Plain(ws)) => self.session(*ws, &mut dropped).await,
+                Ok(Conn::Tls(ws)) => self.session(*ws, &mut dropped).await,
+                Ok(Conn::Proxied(ws)) => self.session(*ws, &mut dropped).await,
                 Err(()) => Outcome::Error,
             };
             for (_, p) in self.pending.drain() {
@@ -896,11 +912,16 @@ impl Task {
         Ok(())
     }
 
-    async fn session<S>(&mut self, mut ws: WebSocketStream<S>) -> Outcome
+    async fn session<S>(&mut self, mut ws: WebSocketStream<S>, dropped: &mut Dropped) -> Outcome
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        if let Err(o) = self.authenticate(&mut ws).await {
+        let authenticated = tokio::select! {
+            biased;
+            _ = dropped => return Outcome::Shutdown,
+            authenticated = self.authenticate(&mut ws) => authenticated,
+        };
+        if let Err(o) = authenticated {
             return o;
         }
         self.backoff.reset();
@@ -1066,4 +1087,42 @@ fn check_protocol(p: Option<&str>) -> Result<(), ()> {
 
 fn closed(r: Option<sockudo_ws::error::CloseReason>) -> Outcome {
     r.map_or(Outcome::Error, |r| Outcome::Closed(r.code, r.reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::TcpListener;
+
+    /// The server answers late. By then the app dropped this client, or closed it, and made
+    /// another: this one must never authenticate.
+    #[tokio::test]
+    async fn a_client_stopped_while_it_connects_goes_no_further() {
+        for closes in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let key = DeviceKey::from_seed(DeviceId::from_bytes([1; 16]), &[2; 32]).unwrap();
+            let cfg = ClientConfig::new(address, "localhost");
+            // The receiver of its events may well outlive it.
+            let (client, _events) = Client::start(cfg, key, ResumeState::default());
+            let (mut server, _) = listener.accept().await.unwrap();
+            let mut asked = [0; 4];
+            server.read_exact(&mut asked).await.unwrap();
+            assert_eq!(&asked, b"GET ");
+            let ends = async {
+                if closes {
+                    client.close().await;
+                } else {
+                    drop(client);
+                }
+                let mut rest = Vec::new();
+                server.read_to_end(&mut rest).await
+            };
+            tokio::time::timeout(Duration::from_secs(2), ends)
+                .await
+                .expect("it hangs up at once")
+                .unwrap();
+        }
+    }
 }
