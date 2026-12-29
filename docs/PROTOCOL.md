@@ -244,7 +244,8 @@ name is the only variable-length field and is length-prefixed. Test vector: §13
 A newer authenticated connection for the same device closes the older one with 4001 (invariant 4).
 Newer means opened later: when an older connection's Auth arrives after a newer one was
 authenticated, the older one is closed.
-A client closed with 4001 does not reconnect by itself.
+A client closed with 4001 does not reconnect by itself. So a client that is stopped while it still
+connects hangs up at once: finishing later would close the newer connection of its own device.
 
 ### 2.4 Close codes and reconnecting
 
@@ -2499,9 +2500,12 @@ address with it, on the anonymous connection of §6, for one group at one revisi
 - **A look without a wake-up.** A phone whose one last wake-up was lost has no address left. So its
   app asks iOS (`BGAppRefreshTask`) or Android (`JobScheduler`) for a moment, a random 4 to 8 hours
   after the last one, reads its groups with the same anonymous reads, shows what it missed and
-  registers again. It makes no connection to `delivery` and sends nothing else. The system decides
-  whether and when it runs. A change of members whose keys still lie in the mailbox can't be followed
-  this way: that waits until the app is woken or opened.
+  registers again. The system decides whether and when it runs. It connects to `delivery` in one case
+  only: the group's log has a change of members and this phone lacks its keys, which lie in the
+  mailbox. It then takes and confirms everything that waits there, closes the connection, and reads
+  on. It sends no receipts and nothing from its outbox. It does this at most three times for each
+  change, once per look. So `delivery` sees a phone connect that nothing woke, and learns from it that
+  the phone probably missed keys. An app that opens meanwhile first ends that connection (§2.3).
 - **Computers** register nothing and get no pushes. While the app runs in the background it reads each
   group at a random moment every 30 to 90 seconds; in front, the open group every 2 seconds.
 
