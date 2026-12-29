@@ -16,8 +16,8 @@ use songbird_proto::private_group::rpc;
 
 use crate::calls::Signal;
 use crate::engine::settings::{
-    ADDRESSES_LAST_MS, CONFIRM_OPENED_MS, CONFIRM_WOKEN_MS, NETWORK_RETRY_MS, POLL_MS, REGISTER_MS,
-    REGISTER_PASS_MS, SYNC_ROUNDS, WAKE_SPREAD_MS,
+    ADDRESSES_LAST_MS, CONFIRM_OPENED_MS, CONFIRM_WOKEN_MS, INVITE_FRESH_MS, INVITE_LOOK_MS,
+    NETWORK_RETRY_MS, POLL_MS, REGISTER_MS, REGISTER_PASS_MS, SYNC_ROUNDS, WAKE_SPREAD_MS,
 };
 use crate::engine::{
     App, Ask, Body, Chat, Engine, Packet, Reply, Target, Task, envelope, ms, packet_of,
@@ -137,14 +137,34 @@ pub(crate) struct Post {
     cause: u64,
 }
 
-/// A change of members on its way, durable until its entry is read back.
+/// A change of members on its way, durable until its entry is read back. Everyone else gets what
+/// they need for it first, and only then is it written (`admin/handout.rs`).
 #[derive(Debug, Clone)]
 pub(crate) struct Change {
     pub(crate) group: usize,
     op: Op,
     attempts: u64,
     packet: Option<usize>,
+    told: Option<Told>,
     cause: u64,
+}
+
+/// What was handed out for a change.
+#[derive(Debug, Clone)]
+struct Told {
+    /// The epoch the change makes, and the slot it was meant for.
+    epoch: u64,
+    slot: u64,
+    at: u64,
+    /// Outbox entries.
+    packets: BTreeSet<u64>,
+}
+
+/// An invitation to a group that may never get the change it is for.
+#[derive(Debug, Clone)]
+pub(crate) struct Invite {
+    packet: usize,
+    at: u64,
 }
 
 /// One pass over one group's log (`sync_native`).
@@ -169,6 +189,10 @@ enum Stage {
     Changing,
     /// Leaving its address, for this epoch.
     Registering(u64),
+    /// Whether the change an invitation is for was made: something came after it, or it is the
+    /// last.
+    After,
+    Last,
 }
 
 /// What the service knows an entry by.
@@ -297,14 +321,27 @@ impl Engine {
 
     /// Starts a change of members (`change_private`).
     pub(crate) fn change(&mut self, d: usize, group: usize, op: Op, cause: u64) {
-        self.devices[d].disk.change = Some(Change {
+        let change = Change {
             group,
             op,
             attempts: 0,
             packet: None,
+            told: None,
             cause,
-        });
-        self.sync_group(d, group, cause);
+        };
+        self.devices[d].disk.changes.push_back(change);
+        self.next_change(d, cause);
+    }
+
+    /// One change at a time: another waits until this one is made or dropped.
+    fn next_change(&mut self, d: usize, cause: u64) {
+        let disk = &mut self.devices[d].disk;
+        if disk.change.is_none() {
+            disk.change = disk.changes.pop_front();
+        }
+        if let Some(g) = disk.change.as_ref().map(|c| c.group) {
+            self.sync_group(d, g, cause);
+        }
     }
 
     /// The author's answer about a message that waits because the group grew.
@@ -356,7 +393,8 @@ impl Engine {
     /// Asks for a pass over a group's log, after what the device is doing now. One under way may
     /// have had its last answer before what this one is to find was written.
     pub(crate) fn look(&mut self, d: usize, g: usize, cause: u64) {
-        if self.devices[d].app != App::Running || self.mine(d, g).is_none() {
+        if self.devices[d].app != App::Running || (self.mine(d, g).is_none() && !self.invited(d, g))
+        {
             return;
         }
         let dev = &mut self.devices[d];
@@ -368,13 +406,14 @@ impl Engine {
 
     /// `groups::sync`: every group, after a connection.
     pub(crate) fn sync_all(&mut self, d: usize, cause: u64) {
-        let all: Vec<usize> = self.devices[d]
+        let all: BTreeSet<usize> = self.devices[d]
             .disk
             .groups
             .iter()
             .filter(|(_, m)| m.active)
             .map(|(g, _)| *g)
-            .collect();
+            .chain(self.devices[d].disk.invites.keys().copied())
+            .collect::<BTreeSet<_>>();
         for g in all {
             self.look(d, g, cause);
             self.register_later(d, g);
@@ -477,7 +516,7 @@ impl Engine {
         if self.devices[d].app != App::Running
             || self.devices[d].pass
             || !self.devices[d].connected
-            || self.mine(d, g).is_none()
+            || (self.mine(d, g).is_none() && !self.invited(d, g))
             || !self.devices[d].polls.insert(g)
         {
             return;
@@ -519,7 +558,8 @@ impl Engine {
         let Some((group, cause)) = self.devices[d].syncs.pop_front() else {
             return false;
         };
-        if self.mine(d, group).is_none() {
+        let invited = self.invited(d, group);
+        if self.mine(d, group).is_none() && !invited {
             return self.next_sync(d);
         }
         self.devices[d].sync = Some(Sync {
@@ -529,7 +569,11 @@ impl Engine {
             written: false,
             cause,
         });
-        self.read_slot(d);
+        if invited {
+            self.look_after(d, group, cause);
+        } else {
+            self.read_slot(d);
+        }
         true
     }
 
@@ -569,9 +613,12 @@ impl Engine {
     pub(crate) fn writing(&self, d: usize) -> Option<String> {
         let s = self.devices[d].sync.as_ref()?;
         let p = match s.stage {
-            Stage::Reading | Stage::Checking | Stage::Further(_) | Stage::Registering(_) => {
-                return None;
-            }
+            Stage::Reading
+            | Stage::Checking
+            | Stage::Further(_)
+            | Stage::Registering(_)
+            | Stage::After
+            | Stage::Last => return None,
             Stage::Posting => {
                 self.devices[d]
                     .disk
@@ -666,10 +713,29 @@ impl Engine {
                     self.at_the_end(d, &s, cause);
                 }
             }
+            (Stage::After, 204) => {
+                let Some(epoch) = self.invitation(d, s.group).map(|p| p.epoch) else {
+                    self.end_sync(d, cause);
+                    return;
+                };
+                let key = access(s.group, epoch);
+                let wire = rpc::encode(rpc::HEAD, group_id(s.group), &[&key]);
+                self.write(d, Stage::Last, wire, cause);
+            }
+            (Stage::After | Stage::Last, 200) => self.join(d, s.group, cause),
+            // Not made yet, or never.
+            (Stage::Last, 204) => {
+                self.devices[d].sync = None;
+                self.look_again(d, s.group);
+                self.pump(d, cause);
+            }
             (Stage::Registering(epoch), 200) => {
                 if let Some(m) = self.devices[d].disk.groups.get_mut(&s.group) {
                     m.registered = epoch;
                     m.registered_at = self.now;
+                }
+                if self.devices[d].leaves_by.is_some() && self.posts_waiting(d) {
+                    self.look(d, s.group, cause);
                 }
                 self.end_sync(d, cause);
             }
@@ -752,13 +818,11 @@ impl Engine {
             while let Some(i) = self.devices[d].disk.posts.iter().position(|x| x.group == g) {
                 self.drop_post(d, i, "missed", id);
             }
-            if self.devices[d]
-                .disk
-                .change
-                .as_ref()
-                .is_some_and(|c| c.group == g)
-            {
-                self.devices[d].disk.change = None;
+            let disk = &mut self.devices[d].disk;
+            disk.changes.retain(|c| c.group != g);
+            if disk.change.as_ref().is_some_and(|c| c.group == g) {
+                disk.change = None;
+                self.next_change(d, id);
             }
         }
     }
@@ -781,6 +845,14 @@ impl Engine {
             self.end_sync(d, cause);
             return;
         };
+        // On the way out the address goes before what the device has to say (`leave`).
+        if self.devices[d].leaves_by.is_some()
+            && self.devices[d].registers.contains(&g)
+            && self.owes_address(d, g)
+        {
+            self.leave_address(d, g, epoch, cause);
+            return;
+        }
         if self.devices[d]
             .disk
             .change
@@ -874,7 +946,7 @@ impl Engine {
     }
 
     fn write_change(&mut self, d: usize, g: usize, now: &Leaves, epoch: u64, seq: u64) {
-        let Some(mut c) = self.devices[d].disk.change.take() else {
+        let Some(c) = self.devices[d].disk.change.clone() else {
             return;
         };
         let alias = self.world.groups[g].alias.clone();
@@ -894,18 +966,19 @@ impl Engine {
             Op::DropDevice(x) => (!after.leaves.remove(&x), false),
         };
         // Another change won meanwhile, and this one was made for the group before it.
-        let stale = c.packet.is_some_and(|p| self.packets[p].epoch != epoch + 1);
+        let stale = c.told.as_ref().is_some_and(|t| t.epoch != epoch + 1)
+            || c.packet.is_some_and(|p| self.packets[p].epoch != epoch + 1);
         if stale || done {
+            self.devices[d].disk.change = None;
             self.see_at(Kind::SendRefused, d, &[c.cause], |e| {
                 e.item = Some(label);
                 e.outcome = Some("changed_meanwhile".into());
             });
+            self.next_change(d, c.cause);
             self.end_sync(d, c.cause);
             return;
         }
-        // Built on the slot before it: a post that takes the slot first means building it again.
-        let packet = self.packets.len();
-        self.packets.push(Packet {
+        let change = Packet {
             body: Body::Commit,
             from: d,
             label: label.clone(),
@@ -913,11 +986,28 @@ impl Engine {
             epoch: epoch + 1,
             members: after,
             position: seq + 1,
-        });
+        };
+        // What everyone needs for it goes first: this device may die at any moment.
+        let told = c.told.as_ref().map(|t| t.slot);
+        if told.is_none() && !self.changes_first() {
+            self.hand_out(d, g, now, &change, false, c.cause);
+        } else if add && told.is_some() && told != Some(seq + 1) {
+            // An invitation names the very slot, and a post took it.
+            self.hand_out(d, g, now, &change, true, c.cause);
+        }
+        if self.still_telling(d) {
+            self.end_sync(d, c.cause);
+            return;
+        }
+        // Built on the slot before it: a post that takes the slot first means building it again.
+        let packet = self.packets.len();
+        self.packets.push(change);
+        let Some(c) = self.devices[d].disk.change.as_mut() else {
+            return;
+        };
         c.packet = Some(packet);
         c.attempts += 1;
         let (attempts, first) = (c.attempts, c.cause);
-        self.devices[d].disk.change = Some(c);
         let id = self.see_at(Kind::RequestSent, d, &[first], |e| {
             e.item = Some(label);
             e.n = Some(attempts);
@@ -935,6 +1025,78 @@ impl Engine {
             ],
         );
         self.write(d, Stage::Changing, wire, id);
+    }
+
+    /// Seals to every other device what it needs to follow a change that isn't made yet: a
+    /// welcome to who is new, keys to the rest.
+    fn hand_out(
+        &mut self,
+        d: usize,
+        g: usize,
+        before: &Leaves,
+        change: &Packet,
+        only_new: bool,
+        cause: u64,
+    ) {
+        let me = self.world.devices[d].person;
+        let mut packets = BTreeSet::new();
+        for p in &change.members.people {
+            let theirs: BTreeSet<usize> = change
+                .members
+                .leaves
+                .iter()
+                .copied()
+                .filter(|x| self.world.devices[*x].person == *p && *x != d)
+                .collect();
+            let welcome = !theirs.is_subset(&before.leaves);
+            if theirs.is_empty() || (only_new && !welcome) {
+                continue;
+            }
+            let kind = if welcome { "welcome" } else { "keys" };
+            let who = self.world.people[*p].alias.clone();
+            let target = if *p == me {
+                Target::Own
+            } else {
+                Target::Person(*p)
+            };
+            let sealed = Packet {
+                body: Body::Keys { group: g, welcome },
+                label: format!("{}:{kind}:{who}", change.label),
+                chat: Chat::Direct(*p),
+                ..change.clone()
+            };
+            packets.insert(self.enqueue_packet(d, sealed, target, cause));
+        }
+        let at = self.now;
+        if let Some(c) = self.devices[d].disk.change.as_mut() {
+            c.told = Some(Told {
+                epoch: change.epoch,
+                slot: change.position,
+                at,
+                packets,
+            });
+        }
+    }
+
+    /// Whether something handed out for its change is still on its way. A device without keys
+    /// holds nobody up: it gets its packet later.
+    fn still_telling(&self, d: usize) -> bool {
+        let disk = &self.devices[d].disk;
+        let told = disk.change.as_ref().and_then(|c| c.told.as_ref());
+        told.is_some_and(|t| t.packets.iter().any(|n| self.can_go(d, *n)))
+    }
+
+    /// A packet went, or can't: the change it was for may be next.
+    pub(crate) fn told(&mut self, d: usize, entry: u64, cause: u64) {
+        let change = self.devices[d].disk.change.as_ref();
+        let g = change
+            .filter(|c| c.told.as_ref().is_some_and(|t| t.packets.contains(&entry)))
+            .map(|c| c.group);
+        if let Some(g) = g
+            && !self.still_telling(d)
+        {
+            self.sync_group(d, g, cause);
+        }
     }
 
     /// Lets go of a post that won't go. A message says so.
@@ -1063,7 +1225,10 @@ impl Engine {
     fn may_follow(&mut self, d: usize, g: usize, packet: &Packet, cause: u64) -> bool {
         let ready = packet.from == d
             || !packet.members.leaves.contains(&d)
-            || self.devices[d].disk.keys.contains(&(g, packet.epoch));
+            || self.devices[d]
+                .disk
+                .keys
+                .contains(&(g, packet.epoch, packet.from));
         if ready {
             return true;
         }
@@ -1084,14 +1249,15 @@ impl Engine {
 
     /// Moves to the epoch a verified change makes.
     fn follow(&mut self, d: usize, g: usize, packet: &Packet, cause: u64) {
-        let me = self.world.devices[d].person;
         let now = packet.members.clone();
         let before = self
             .mine(d, g)
             .map(|m| m.leaves.clone())
             .unwrap_or_default();
         self.learn_group(d, g, &now, packet.epoch, cause);
-        self.devices[d].disk.keys.remove(&(g, packet.epoch));
+        // Those of a change that lost its place are worthless.
+        let keys = &mut self.devices[d].disk.keys;
+        keys.retain(|(x, epoch, _)| *x != g || *epoch > packet.epoch);
         if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
             m.waits_keys = false;
             m.active = now.leaves.contains(&d);
@@ -1113,51 +1279,111 @@ impl Engine {
         if packet.from != d {
             return;
         }
-        // The entry won: only now does each device get what it needs to follow, sealed to it.
-        self.devices[d].disk.change = None;
-        for p in &now.people {
-            let theirs: BTreeSet<usize> = now
-                .leaves
-                .iter()
-                .copied()
-                .filter(|x| self.world.devices[*x].person == *p && *x != d)
-                .collect();
-            if theirs.is_empty() {
-                continue;
-            }
-            let kind = if theirs.is_subset(&before) {
-                "keys"
-            } else {
-                "welcome"
+        let made = self.devices[d].disk.change.take();
+        let late = made
+            .and_then(|c| c.told)
+            .is_none_or(|t| self.now.saturating_sub(t.at) > INVITE_FRESH_MS);
+        if late {
+            // Who is new may have stopped looking, so they are told again.
+            let before = Leaves {
+                leaves: before,
+                ..Leaves::default()
             };
-            let who = self.world.people[*p].alias.clone();
-            let target = if *p == me {
-                Target::Own
-            } else {
-                Target::Person(*p)
-            };
-            self.enqueue_packet(
-                d,
-                Packet {
-                    body: Body::Keys {
-                        group: g,
-                        welcome: kind == "welcome",
-                    },
-                    from: d,
-                    label: format!("{}:{kind}:{who}", packet.label),
-                    chat: Chat::Direct(*p),
-                    epoch: packet.epoch,
-                    members: now.clone(),
-                    position: packet.position,
+            self.hand_out(d, g, &before, packet, !self.changes_first(), cause);
+        }
+        self.next_change(d, cause);
+    }
+
+    #[cfg_attr(
+        not(feature = "planted-defects"),
+        allow(clippy::unused_self, reason = "a planted defect reads it")
+    )]
+    fn changes_first(&self) -> bool {
+        #[cfg(feature = "planted-defects")]
+        return self.has(crate::engine::Defect::ChangesFirst);
+        #[cfg(not(feature = "planted-defects"))]
+        false
+    }
+
+    fn invited(&self, d: usize, g: usize) -> bool {
+        self.devices[d].disk.invites.contains_key(&g)
+    }
+
+    fn invitation(&self, d: usize, g: usize) -> Option<&Packet> {
+        let i = self.devices[d].disk.invites.get(&g)?;
+        Some(&self.packets[i.packet])
+    }
+
+    /// Whether it was invited a moment ago, and looks for the change.
+    pub(crate) fn invited_lately(&self, d: usize) -> bool {
+        let invites = &self.devices[d].disk.invites;
+        invites
+            .values()
+            .any(|i| self.now.saturating_sub(i.at) <= INVITE_FRESH_MS)
+    }
+
+    /// Looks for the change an invitation is for: the slot after it can be read with the keys the
+    /// change makes.
+    fn look_after(&mut self, d: usize, g: usize, cause: u64) {
+        let Some((epoch, slot)) = self.invitation(d, g).map(|p| (p.epoch, p.position)) else {
+            self.end_sync(d, cause);
+            return;
+        };
+        let wire = rpc::record(group_id(g), epoch, slot + 1, &access(g, epoch));
+        self.write(d, Stage::After, wire, cause);
+    }
+
+    /// The change is a moment behind the invitation. Later, a connection or a wake-up looks.
+    fn look_again(&mut self, d: usize, g: usize) {
+        let dev = &self.devices[d];
+        if dev.app == App::Running && self.invited_lately(d) && !dev.polls.contains(&g) {
+            let life = dev.life;
+            self.devices[d].polls.insert(g);
+            self.after(
+                INVITE_LOOK_MS,
+                Task::Poll {
+                    device: d,
+                    life,
+                    group: g,
                 },
-                target,
-                cause,
             );
         }
     }
 
-    /// The sealed packet that goes with a change: a welcome to who is new, keys to the rest.
-    pub(crate) fn take_keys(&mut self, d: usize, g: usize, packet: &Packet, cause: u64) {
+    /// The change was made: the device is in the group, from the entry after it.
+    fn join(&mut self, d: usize, g: usize, cause: u64) {
+        let Some(packet) = self.invitation(d, g).cloned() else {
+            self.end_sync(d, cause);
+            return;
+        };
+        // The keys of an epoch belong to one change. Here they are a label, so this says which.
+        let slot = self.server.groups[g].slots.get(&packet.position);
+        let same = slot.is_some_and(|s| {
+            let made = &self.packets[s.packet];
+            matches!(made.body, Body::Commit)
+                && (made.from, made.epoch) == (packet.from, packet.epoch)
+                && made.members == packet.members
+        });
+        self.devices[d].disk.invites.remove(&g);
+        if !same {
+            self.end_sync(d, cause);
+            return;
+        }
+        let now = self.now;
+        self.learn_group(d, g, &packet.members, packet.epoch, cause);
+        if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
+            m.seq = packet.position;
+            m.active = true;
+            m.gap = None;
+            m.known_at = now;
+        }
+        self.read_slot(d);
+    }
+
+    /// The sealed packet for a change that is about to be made: a welcome to who is new, keys to
+    /// the rest.
+    pub(crate) fn take_keys(&mut self, d: usize, g: usize, p: usize, cause: u64) {
+        let packet = self.packets[p].clone();
         if !packet.members.leaves.contains(&d) {
             return;
         }
@@ -1172,17 +1398,15 @@ impl Engine {
             return;
         }
         if known.is_some_and(|m| m.active) && !lost {
-            self.devices[d].disk.keys.insert((g, packet.epoch));
+            self.devices[d]
+                .disk
+                .keys
+                .insert((g, packet.epoch, packet.from));
         } else {
-            // New here, or back: from the entry after the one that added it.
-            let now = self.now;
-            self.learn_group(d, g, &packet.members, packet.epoch, cause);
-            if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
-                m.seq = packet.position;
-                m.active = true;
-                m.gap = None;
-                m.known_at = now;
-            }
+            // New here, or back. The change may never be made, so the log is asked first.
+            let at = self.now;
+            let invite = Invite { packet: p, at };
+            self.devices[d].disk.invites.insert(g, invite);
         }
         if self.devices[d].pass {
             self.look(d, g, cause);

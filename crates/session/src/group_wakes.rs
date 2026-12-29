@@ -270,8 +270,11 @@ pub(crate) async fn follow_changes(actor: &Actor, limit: &groups::Limit) -> bool
 /// The app is being put away: what is still to register goes now, because there may be no later.
 /// Then a last look at the groups, for a change of members that wasn't read yet: the push for it
 /// came while the app was in front.
+///
+/// What this phone still has to say, receipts above all, goes after that: it goes at the next
+/// wake-up too, but without its address there is none.
 async fn leave(actor: &Actor, records: &Records, views: &Views, key: [u8; 32]) {
-    let limit = groups::Limit::none();
+    let limit = groups::Limit::reads_only();
     let mut news = true;
     while std::mem::take(&mut news) {
         let _ = plan(actor, quiet(records, views), key, Duration::ZERO, Renew::No).await;
@@ -280,6 +283,9 @@ async fn leave(actor: &Actor, records: &Records, views: &Views, key: [u8; 32]) {
         if news {
             views.touch();
         }
+    }
+    if groups::sync(actor, &groups::Limit::none()).await {
+        views.touch();
     }
 }
 

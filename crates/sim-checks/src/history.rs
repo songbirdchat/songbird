@@ -172,8 +172,6 @@ pub(crate) struct History<'a> {
     applied: BTreeSet<(String, String)>,
     /// Group messages whose author hasn't answered yet.
     held: BTreeSet<String>,
-    /// (group, epoch) to the device that made that change.
-    changers: BTreeMap<(String, u64), String>,
     read_off: BTreeSet<String>,
     /// The audience of the commit being stored: devices still to be queued, and its event.
     due: Option<(String, u64, BTreeSet<String>)>,
@@ -265,7 +263,6 @@ impl<'a> History<'a> {
             logs,
             applied: BTreeSet::new(),
             held: BTreeSet::new(),
-            changers: BTreeMap::new(),
             counts: Counts::default(),
             tallies: INVARIANTS.iter().map(|i| (i.id, (0, 0))).collect(),
             findings: Vec::new(),
@@ -1114,7 +1111,6 @@ impl<'a> History<'a> {
                 e.parents.clone(),
             )
         });
-        self.changers.insert((g.clone(), epoch), e.actor.clone());
         let mut next = self.roster(&g);
         // A person with all their devices, or one device.
         let whose = if self.world.device(&who).is_some() {
@@ -1391,9 +1387,7 @@ impl<'a> History<'a> {
             }
             if healthy && ended {
                 late.push((alias.clone(), left));
-                let (owed, behind) = self.unread(alias, d);
-                self.counts.waiting_for_admin += u64::from(behind);
-                late.push((alias.clone(), owed));
+                late.push((alias.clone(), self.unread(d)));
             }
         }
         if ended {
@@ -1505,10 +1499,9 @@ impl<'a> History<'a> {
         }
     }
 
-    /// What a member device has not read of its groups' logs, though it could; and whether it
-    /// waits for the keys of a change whose author is away.
-    fn unread(&self, alias: &str, d: &DeviceState) -> (Vec<(u64, String, u64)>, bool) {
-        let mut waits = false;
+    /// What a member device has not read of its groups' logs. Nobody away is an excuse: the keys
+    /// of a change go out before it is made.
+    fn unread(&self, d: &DeviceState) -> Vec<(u64, String, u64)> {
         let mut owed = Vec::new();
         for (g, at) in &d.cursors {
             let Some(l) = self.logs.get(g) else {
@@ -1519,39 +1512,13 @@ impl<'a> History<'a> {
             if next.is_some_and(|(_, t, _)| self.now.saturating_sub(*t) > RETENTION_MS) {
                 continue;
             }
-            if let Some((label, _, _)) = next
-                && self.keys_missing(alias, g, label)
-            {
-                waits = true;
-                continue;
-            }
             owed.extend(
                 l.entries
                     .range(at + 1..)
                     .map(|(s, (label, _, id))| (*s, label.clone(), *id)),
             );
         }
-        (owed, waits)
-    }
-
-    /// Whether `label` is a change whose keys were never sent to this device's person, because
-    /// the device that made it isn't there to send them.
-    fn keys_missing(&self, alias: &str, group: &str, label: &str) -> bool {
-        let Some(epoch) = label
-            .strip_prefix(group)
-            .and_then(|r| r.strip_prefix(":epoch-"))
-            .and_then(|n| n.parse().ok())
-        else {
-            return false;
-        };
-        let sent = self
-            .stored
-            .contains_key(&format!("{label}:keys:{}", person_of(alias)));
-        let author = self
-            .changers
-            .get(&(group.to_owned(), epoch))
-            .and_then(|a| self.devices.get(a));
-        !sent && author.is_none_or(|a| !(a.signal && a.running))
+        owed
     }
 
     /// Armed faults that never fired.

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "closed-as-it-catches-up",
+  "seed": "151854",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 54511, "op": "arm", "hook": "before_router_notice", "device": "sami.phone", "times": 1, "effect": "drop"},
+    {"at_ms": 62697, "op": "revoke", "by": "sami.phone", "device": "sami.laptop"},
+    {"at_ms": 62697, "op": "send", "from": "noa.desktop", "to": "platform-six", "fixture": "campaign", "id": "m9"},
+    {"at_ms": 63824, "op": "send", "from": "noa.desktop", "to": "platform-six", "fixture": "campaign", "id": "m10"},
+    {"at_ms": 97827, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "campaign", "id": "m11"},
+    {"at_ms": 136273, "op": "suspend", "device": "sami.phone"},
+    {"at_ms": 138523, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "probe", "id": "probe"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
+  "expect": {"hook_hits": 1, "eligible_pending_after_drain": 0}
+}

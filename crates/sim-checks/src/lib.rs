@@ -116,9 +116,6 @@ pub struct Counts {
     pub waiting_for_absent: u64,
     /// Envelopes a device has saved and the service has not deleted yet.
     pub saved_not_deleted: u64,
-    /// Devices that can't follow a group because whoever changed its members went away before
-    /// sending them the keys.
-    pub waiting_for_admin: u64,
     /// Chats that said that messages of their group are missing, or may be.
     pub gaps_told: u64,
     /// Faults that fired.

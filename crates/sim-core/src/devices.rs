@@ -332,9 +332,9 @@ impl Engine {
             || dev.request.is_some()
             || dev.sync.is_some()
             || !dev.syncs.is_empty();
-        // It stays to leave its address, for as long as it is given.
-        let registers =
-            !dev.registers.is_empty() && self.now < dev.woken_at + PASS_BUDGET_MS - PASS_QUIET_MS;
+        // It stays to leave its address or to see that it was added, for as long as it is given.
+        let registers = (!dev.registers.is_empty() || self.invited_lately(d))
+            && self.now < dev.woken_at + PASS_BUDGET_MS - PASS_QUIET_MS;
         let time_is_up = dev.leaves_by.is_some_and(|t| self.now >= t);
         // A phone that rings stays awake for it.
         if (!time_is_up && ((busy && self.now < dev.heard_at + 6 * PASS_QUIET_MS) || registers))

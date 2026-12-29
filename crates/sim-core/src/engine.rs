@@ -26,7 +26,7 @@ use songbird_types::DeviceId;
 use crate::calls::{Call, Live, Room, Signal};
 use crate::event::{Event, Kind};
 use crate::files::{File, Have, Object, Transfer, Upload};
-use crate::groups::{Change, Leaves, Log, Member, Op, Post, Sync};
+use crate::groups::{Change, Invite, Leaves, Log, Member, Op, Post, Sync};
 use crate::rng::Stream;
 use crate::scenario::{Command, Effect, Hook, Service};
 use crate::world::World;
@@ -77,6 +77,10 @@ pub mod settings {
     /// in front (`group_wakes::IN_FRONT`), and in a pass (`pass::REGISTER`).
     pub const REGISTER_MS: u64 = 30_000;
     pub const REGISTER_PASS_MS: u64 = 8_000;
+    /// How soon a device that was invited looks again for the change (`deferred::FIRST_LOOK`), and
+    /// for how long. Written later than that, they are told again (`handout::FRESH`).
+    pub const INVITE_LOOK_MS: u64 = 1_000;
+    pub const INVITE_FRESH_MS: u64 = 20_000;
     /// How long a phone's app runs on after it is put away (`wentAway` on iOS).
     pub const LEAVING_MS: u64 = 2_000;
     /// A device confirms its address again when it was woken and nothing was new, at most
@@ -276,8 +280,12 @@ pub(crate) struct Disk {
     pub(crate) posts: Vec<Post>,
     /// A change of members it is making.
     pub(crate) change: Option<Change>,
-    /// Changes whose keys arrived before it read them: group and epoch.
-    pub(crate) keys: BTreeSet<(usize, u64)>,
+    /// Those after it.
+    pub(crate) changes: std::collections::VecDeque<Change>,
+    /// Changes whose keys arrived before it read them: group, epoch and who makes the change.
+    pub(crate) keys: BTreeSet<(usize, u64, usize)>,
+    /// Groups it is invited to, until their logs say that it was added.
+    pub(crate) invites: BTreeMap<usize, Invite>,
     /// People's devices, as last read.
     pub(crate) lists: BTreeMap<usize, BTreeSet<usize>>,
     /// Files still to go up.
@@ -718,6 +726,8 @@ pub enum Defect {
     TrustsSilence,
     /// A group's addresses end, at a change of members or after 25 days, without a last wake-up.
     ForgetsAddresses,
+    /// A change of members is made first, and the others get its keys after.
+    ChangesFirst,
 }
 
 /// A running world. Cloning it is a checkpoint.
@@ -2170,7 +2180,7 @@ impl Engine {
             }
             Body::Keys { group, .. } => {
                 let id = self.see_at(Kind::Saved, d, &[cause], fill);
-                self.take_keys(d, group, &self.packets[p].clone(), id);
+                self.take_keys(d, group, p, id);
                 id
             }
             Body::Retire { group, device } => {
@@ -2681,8 +2691,24 @@ impl Engine {
     }
 
     /// Something sealed to other devices that goes with a change of a group.
-    pub(crate) fn enqueue_packet(&mut self, d: usize, p: Packet, target: Target, cause: u64) {
+    pub(crate) fn enqueue_packet(
+        &mut self,
+        d: usize,
+        p: Packet,
+        target: Target,
+        cause: u64,
+    ) -> u64 {
         self.put_out(d, p, target, true, cause);
+        self.next_entry
+    }
+
+    /// Whether an outbox entry is there and has someone who can take it.
+    pub(crate) fn can_go(&self, d: usize, n: u64) -> bool {
+        let entry = self.devices[d].disk.outbox.get(&n);
+        entry.is_some_and(|e| {
+            let to = self.recipients(d, e.target);
+            !to.is_empty() && to.iter().all(|x| self.server.keys[*x])
+        })
     }
 
     fn put_out(&mut self, d: usize, packet: Packet, target: Target, kept: bool, cause: u64) {
@@ -2754,6 +2780,7 @@ impl Engine {
         let to = self.recipients(d, e.target);
         if to.is_empty() {
             self.devices[d].disk.outbox.remove(&n);
+            self.told(d, n, cause);
             self.pump(d, cause);
             return;
         }
@@ -2820,6 +2847,7 @@ impl Engine {
         let Some(e) = self.devices[d].disk.outbox.remove(&entry) else {
             return;
         };
+        self.told(d, entry, cause);
         let label = self.packets[e.packet].label.clone();
         let id = self.see_at(Kind::SendRefused, d, &[cause], |ev| {
             ev.item = Some(label);
@@ -3300,6 +3328,7 @@ impl Engine {
             ev.item = Some(label.clone());
             ev.n = Some(e.attempts);
         });
+        self.told(d, n, id);
         let Body::Message(m) = self.packets[e.packet].body else {
             return;
         };

@@ -489,8 +489,24 @@ impl<N: Net> Messenger<N> {
         Ok(next)
     }
 
+    /// Reads what is new and writes nothing: what waits to be sent goes at the next
+    /// [`Self::refresh_private_group`]. Answers whether there was something.
+    ///
+    /// # Errors
+    /// The network or the store.
+    pub async fn look_at_private_group(&self, g: Id) -> Result<bool> {
+        let before = Checkpoint::load(g, &self.store)?.checkpoint.seq;
+        self.read_and_write(g, false).await?;
+        Ok(!self.has_private_group(g)?
+            || Checkpoint::load(g, &self.store)?.checkpoint.seq != before)
+    }
+
     /// Reads what is new, and writes this phone's own messages in between.
     pub(super) async fn read_group(&self, g: Id) -> Result<Next> {
+        self.read_and_write(g, true).await
+    }
+
+    async fn read_and_write(&self, g: Id, writes: bool) -> Result<Next> {
         tables(&self.store)?;
         let delivery = super::delivery::Delivery::native(g, &self.store, self.local.account)?;
         let net = Log(&self.net);
@@ -554,7 +570,7 @@ impl<N: Net> Messenger<N> {
                 return Ok(Next::WaitingForGrant);
             }
             // Catch up and permit removal, but never flush to a revoked device.
-            if self.private_removal_pending(g)? {
+            if !writes || self.private_removal_pending(g)? {
                 return Ok(Next::Idle);
             }
             match delivery.next(&self.local, &self.mls_signer, now_ms() / 1000, |d, k| {

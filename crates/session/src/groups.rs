@@ -121,6 +121,7 @@ pub struct Change {
 pub(crate) struct Limit {
     until: Option<tokio::time::Instant>,
     cut: Option<tokio::sync::watch::Receiver<bool>>,
+    reads_only: bool,
 }
 
 impl Limit {
@@ -136,6 +137,15 @@ impl Limit {
         Self {
             until: Some(until),
             cut: Some(cut.clone()),
+            reads_only: false,
+        }
+    }
+
+    /// Only reads: what this device has to say to a group waits for the next time.
+    pub(crate) fn reads_only() -> Self {
+        Self {
+            reads_only: true,
+            ..Self::default()
         }
     }
 
@@ -179,6 +189,9 @@ pub(crate) async fn catch_up(actor: &Actor, g: [u8; 16], limit: &Limit) -> bool 
             Box::pin(async move {
                 if !m.has_private_group(g).unwrap_or(false) {
                     return false;
+                }
+                if limit.reads_only {
+                    return m.look_at_private_group(g).await.unwrap_or(false);
                 }
                 tokio::select! {
                     biased;
