@@ -1045,7 +1045,7 @@ async fn fresh_group_recovers_create_and_add_then_exchanges_posts() {
     ));
     assert!(!app.is_group(&G));
     let mut app = Messenger::open(app.store, large::Objects::default(), None).unwrap();
-    assert!(app.retry_private_invitations().unwrap().is_empty());
+    assert!(app.retry_private_invitations().await.unwrap().is_empty());
     assert!(!app.is_group(&G));
     app.store.pin_account(&c.local.account, &[12; 32]).unwrap();
     app.store
@@ -1055,8 +1055,8 @@ async fn fresh_group_recovers_create_and_add_then_exchanges_posts() {
             &[(c.local.device, c.local.identity.public())],
         )
         .unwrap();
-    assert_eq!(app.retry_private_invitations().unwrap(), vec![G]);
-    assert!(app.retry_private_invitations().unwrap().is_empty());
+    assert_eq!(app.retry_private_invitations().await.unwrap(), vec![G]);
+    assert!(app.retry_private_invitations().await.unwrap().is_empty());
     assert!(app.is_group(&G));
     assert!(matches!(
         app.receive(&frame).await.unwrap(),
@@ -1719,7 +1719,7 @@ mod native {
         net: Bridge<'a>,
     ) {
         use songbird_groups::roles::Role;
-        // The log accepted the change, but its mailbox acknowledgement was lost.
+        // The new keys go out first. The answer to that was lost, so nothing has changed yet.
         assert!(matches!(
             alice.set_role(&G, &b.local.account, Role::Admin).await,
             Err(Error::Network)
@@ -1727,10 +1727,9 @@ mod native {
         let mut alice = Messenger::open(alice.store, net, None).unwrap();
         assert!(alice.outbox_waits().unwrap());
         assert!(matches!(alice.flush_queued().await, Err(Error::Network)));
-        assert!(matches!(
-            bob.sync_private_group(G).await.unwrap(),
-            private::delivery::Next::WaitingForGrant
-        ));
+        // The keys are with him, twice over, and he is still a member like the others.
+        let packet = [WELCOME.as_slice(), &sent.borrow()[3]].concat();
+        bob.receive(&packet).await.unwrap();
         assert_eq!(bob.group_kind(&G).unwrap().2, Role::Member);
         // Reading the log must not be coupled to a failed mailbox.
         alice.sync_private_group(G).await.unwrap();
