@@ -82,6 +82,29 @@ final class LocalInteractionTests: XCTestCase {
 }
 
 extension LocalInteractionTests {
+    /// Needs a chat, and the microphone allowed. The finger's release has to end the recording:
+    /// the bar that takes the composer's place must not take the finger with it.
+    @MainActor func testHoldToRecordEndsWithTheFinger() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Morning light' OR label BEGINSWITH 'Mira'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let record = app.buttons["Record voice message"].firstMatch
+        XCTAssertTrue(record.waitForExistence(timeout: 10))
+        record.press(forDuration: 2)
+        XCTAssertTrue(record.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["Slide up to lock"].exists)
+
+        record.tap()
+        let delete = app.buttons["Delete recording"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Send voice message"].firstMatch.isHittable)
+        delete.tap()
+        XCTAssertTrue(record.waitForExistence(timeout: 4))
+    }
+
     @MainActor func testLandscapeLock() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

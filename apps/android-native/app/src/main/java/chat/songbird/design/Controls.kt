@@ -56,6 +56,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -232,6 +233,8 @@ fun SBField(
     minLines: Int = 1,
     maxLines: Int = 1,
     label: String? = null,
+    fill: Color = sb.control,
+    shape: Shape = sb.controlShape,
 ) {
     val t = sb
     val (state, typing) = rememberOwnedText(value, onValueChange, limit)
@@ -253,9 +256,9 @@ fun SBField(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(t.controlShape)
-                .background(t.control)
-                .border(1.dp, t.border, t.controlShape)
+                .clip(shape)
+                .background(fill)
+                .border(1.dp, t.border, shape)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
         ) {

@@ -3,6 +3,7 @@ package chat.songbird.app.chat
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -87,7 +88,8 @@ internal fun PhotoReview(
                     once -> Text("View once", Modifier.weight(1f), color = sb.fg)
                     caption != null -> Text(caption, Modifier.weight(1f), color = sb.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     else -> SBField(typed, { typed = it }, "Add a caption", modifier = Modifier.weight(1f),
-                        singleLine = false, maxLines = 3, label = "Caption", limit = 4096)
+                        singleLine = false, maxLines = 3, label = "Caption", limit = 4096,
+                        fill = sb.secondary, shape = RoundedCornerShape(24.dp))
                 }
                 PhotoAction(if (once) "Send view once" else "Send", {
                     if (!sent) {

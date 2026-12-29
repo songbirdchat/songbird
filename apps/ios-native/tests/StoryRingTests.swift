@@ -236,3 +236,50 @@ final class StoryRingTests: LocalCase {
                            progress: StoryProgress(posts, mine: mine))
     }
 }
+
+final class VoiceHoldTests: XCTestCase {
+    private let still = CGSize.zero
+
+    func testLiftingSendsAndATapLocks() {
+        var hold = VoiceHold()
+        XCTAssertTrue(hold.press())
+        XCTAssertFalse(hold.press())
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .none)
+        hold.release(after: 2, translation: still)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .send)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .none)
+
+        XCTAssertTrue(hold.press())
+        hold.release(after: 0.1, translation: still)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .lock)
+    }
+
+    func testAFingerGoneBeforeRecordingStartsStillCounts() {
+        var hold = VoiceHold()
+        _ = hold.press()
+        hold.release(after: 1, translation: CGSize(width: -140, height: 0))
+        XCTAssertEqual(hold.settle(recording: false, locked: false), .none)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .cancel)
+    }
+
+    func testATouchTheSystemTookLeavesTheRecordingWithItsButtons() {
+        var hold = VoiceHold()
+        _ = hold.press()
+        hold.interrupt()
+        XCTAssertEqual(hold.settle(recording: false, locked: false), .none)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .lock)
+        // After a real end, the late word from the system changes nothing.
+        _ = hold.press()
+        hold.release(after: 2, translation: still)
+        hold.interrupt()
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .send)
+    }
+
+    func testALockedRecordingIsOnlyEndedByItsButtons() {
+        var hold = VoiceHold()
+        _ = hold.press()
+        hold.release(after: 3, translation: CGSize(width: 0, height: -90))
+        XCTAssertEqual(hold.settle(recording: true, locked: true), .none)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .none)
+    }
+}

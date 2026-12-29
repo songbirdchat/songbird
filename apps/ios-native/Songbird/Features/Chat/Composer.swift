@@ -110,11 +110,10 @@ struct Composer: View {
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
-            if recorder.recording {
-                RecordingBar(recorder: recorder, send: sendVoice)
-            } else {
+            ZStack(alignment: .bottom) {
                 // One floating capsule: attach, the field, stickers, then the microphone
-                // that becomes Send. The messages scroll on under it.
+                // that becomes Send. The messages scroll on under it. It stays, unseen, while
+                // recording: the finger on the microphone is what ends the recording.
                 HStack(alignment: .bottom, spacing: 0) {
                     Button { attaching = true } label: {
                         Glyph(.plus, size: 22).foregroundStyle(sb.mutedFg).frame(width: 44, height: 44)
@@ -168,6 +167,11 @@ struct Composer: View {
                 .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
+                .opacity(recorder.recording ? 0 : 1)
+                .accessibilityHidden(recorder.recording)
+                if recorder.recording {
+                    RecordingBar(recorder: recorder, send: sendVoice)
+                }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.editing?.id)
@@ -963,9 +967,12 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
     private(set) var capped = false
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var meter: Timer?
+    @ObservationIgnored private var starting = false
 
     func start() async {
-        guard !recording else { return }
+        guard !recording, !starting else { return }
+        starting = true
+        defer { starting = false }
         let session = AVAudioSession.sharedInstance()
         let allowed: Bool = await withCheckedContinuation { c in AVAudioApplication.requestRecordPermission { c.resume(returning: $0) } }
         guard allowed else { toast("Allow Songbird to use the microphone, then record again."); return }
@@ -1043,55 +1050,107 @@ final class VoiceRecorder: NSObject, AVAudioRecorderDelegate {
     }
 }
 
+/// What the finger on the microphone asked for. Recording starts late (the first time, after a
+/// question from the system), so the finger may be gone before it does.
+struct VoiceHold: Equatable {
+    enum Outcome: Equatable { case none, lock, send, cancel }
+    private(set) var down = false
+    private var outcome = Outcome.none
+
+    /// The finger is down. False when it already was.
+    mutating func press() -> Bool {
+        guard !down else { return false }
+        down = true
+        outcome = .none
+        return true
+    }
+
+    /// The finger lifted, after `held` seconds and a move of `translation`.
+    mutating func release(after held: TimeInterval, translation: CGSize) {
+        guard down else { return }
+        down = false
+        if held < 0.3, abs(translation.width) < 10, abs(translation.height) < 10 {
+            outcome = .lock
+        } else {
+            outcome = Self.cancels(translation) ? .cancel : .send
+        }
+    }
+
+    /// The system took the touch: nothing was asked for, so the recording waits with its buttons.
+    mutating func interrupt() {
+        guard down else { return }
+        down = false
+        outcome = .lock
+    }
+
+    /// What to do now, once: nothing before there is a recording, or after it was locked.
+    mutating func settle(recording: Bool, locked: Bool) -> Outcome {
+        guard recording, !down else { return .none }
+        defer { outcome = .none }
+        return locked ? .none : outcome
+    }
+
+    static func cancels(_ translation: CGSize) -> Bool { translation.width < -110 }
+    static func locks(_ translation: CGSize) -> Bool { translation.height < -70 }
+}
+
 /// The microphone: hold to record, release to send, slide left to cancel, up to lock.
 private struct MicButton: View {
     let recorder: VoiceRecorder
     let send: (URL, UInt32) -> Void
-    @State private var holding = false
+    @State private var hold = VoiceHold()
     @State private var pressed = Date()
+    @GestureState private var touching = false
     @Environment(\.sb) private var sb
 
     var body: some View {
         Glyph(.mic, size: 20)
-            .foregroundStyle(holding ? sb.onPrimary : sb.mutedFg)
+            .foregroundStyle(hold.down ? sb.onPrimary : sb.mutedFg)
             .frame(width: 36, height: 36)
-            .background(holding ? sb.primary : Color.clear, in: Circle())
+            .background(hold.down ? sb.primary : Color.clear, in: Circle())
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
-            .scaleEffect(holding ? 1.25 : 1)
-            .animation(.spring(duration: 0.2), value: holding)
+            .scaleEffect(hold.down ? 1.25 : 1)
+            .animation(.spring(duration: 0.2), value: hold.down)
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, on, _ in on = true }
                     .onChanged { v in
-                        if !holding {
-                            holding = true
+                        if hold.press() {
                             pressed = Date()
-                            Task { await recorder.start() }
+                            record()
                         }
                         guard recorder.recording, !recorder.locked else { return }
-                        recorder.cancelling = v.translation.width < -110
-                        if v.translation.height < -70 { recorder.lock() }
+                        recorder.cancelling = VoiceHold.cancels(v.translation)
+                        if VoiceHold.locks(v.translation) { recorder.lock() }
                     }
                     .onEnded { v in
-                        holding = false
-                        // A tap starts a locked recording, with Delete and Send.
-                        if Date().timeIntervalSince(pressed) < 0.3, abs(v.translation.width) < 10, abs(v.translation.height) < 10 {
-                            if recorder.recording { recorder.lock() } else { Task { await recorder.start(); recorder.lock() } }
-                            return
-                        }
-                        guard recorder.recording, !recorder.locked else { return }
-                        if let (url, ms) = recorder.stop(send: !recorder.cancelling) { send(url, ms) }
+                        hold.release(after: Date().timeIntervalSince(pressed), translation: v.translation)
+                        settle()
                     }
             )
+            .onChange(of: touching) { _, on in
+                // A touch the system takes away ends without a word. A real end speaks first.
+                if !on { Task { hold.interrupt(); settle() } }
+            }
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Record voice message")
             .accessibilityHint("Hold to record, release to send. Tap to record hands-free.")
-            .accessibilityAction {
-                if recorder.recording {
-                    if let (url, ms) = recorder.stop(send: true) { send(url, ms) }
-                } else {
-                    Task { await recorder.start(); recorder.lock() }
-                }
-            }
+            .accessibilityAction { Task { await recorder.start(); recorder.lock() } }
+    }
+
+    private func record() {
+        Task { await recorder.start(); settle() }
+    }
+
+    private func settle() {
+        switch hold.settle(recording: recorder.recording, locked: recorder.locked) {
+        case .none: break
+        case .lock: recorder.lock()
+        case .send: if let (url, ms) = recorder.stop(send: true) { send(url, ms) }
+        case .cancel: _ = recorder.stop(send: false)
+        }
     }
 }
 
@@ -1125,6 +1184,7 @@ private struct RecordingBar: View {
             .padding(.leading, 16)
             .padding(.trailing, recorder.locked ? 4 : 16)
             .frame(height: 44)
+            .contentShape(Rectangle())
             .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .padding(.horizontal, 12)
             .padding(.bottom, 8)

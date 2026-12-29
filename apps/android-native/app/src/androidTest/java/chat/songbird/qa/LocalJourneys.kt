@@ -1237,7 +1237,7 @@ class LocalJourneys : Instrumentation() {
                 check(core.postStory(listOf(id), caption, 2u, 1u, "", ByteArray(0)) == 1u)
             }
             root()
-            waitFor("author-rail", 16_000) { find("Your story") != null }
+            badge("3 stories")
             click("Your story")
             shown("First light")
             click("Pause")
@@ -1593,12 +1593,8 @@ class LocalJourneys : Instrumentation() {
             click("Pause")
             seen(author, true, true, true, true, true, true, false)
             act("Next post")
-            shown("Play audio")
-            pause(1500)
-            check(!storyList(author).last().seen)
-            click("Play audio")
+            // Over before a position could be sampled, and still counted.
             seen(author, true, true, true, true, true, true, true)
-            click("Close")
             badge("7 stories, 0 unseen")
         }
     }
@@ -1639,14 +1635,10 @@ class LocalJourneys : Instrumentation() {
                 seen(author, true, true, true, true, false)
                 act("Next post")
             }
-            shown("Play audio")
-            pause(1700)
-            check(!storyList(author).last().seen)
-            click("Play audio")
-            pause(1300)
+            // It plays by itself, counts once it does, and closes after the last post.
+            shown("Voice story")
             shot("ring-playing")
             seen(author, true, true, true, true, true)
-            click("Close")
             badge("5 stories, 0 unseen")
         }
     }
