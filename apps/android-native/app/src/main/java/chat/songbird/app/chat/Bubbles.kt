@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.unit.sp
+import chat.songbird.app.chats.StoryReference
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Times
@@ -97,6 +98,7 @@ import chat.songbird.app.media.blurhash
 import chat.songbird.core.MessageBody
 import chat.songbird.core.MessageEntry
 import chat.songbird.core.MessageStatus
+import chat.songbird.core.StoryFrame
 import chat.songbird.design.Avatar
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
@@ -275,6 +277,7 @@ fun MessageBubble(
     onJump: (ByteArray) -> Unit,
     modifier: Modifier = Modifier,
     bubbleModifier: Modifier = Modifier,
+    onStory: ((StoryFrame) -> Unit)? = null,
 ) {
     val t = sb
     val m = item.m
@@ -303,15 +306,8 @@ fun MessageBubble(
             )
         }
         if (m.replyAuthor != null && m.replyId == null && m.replyText.isNotEmpty() && !m.removed) {
-            // About a story, which isn't in the chat: a line above the bubble, not a quote in it.
-            Row(
-                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 2.dp).semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Glyph(Icon.Reply, 12.dp, t.mutedFg)
-                Text(m.replyText, color = t.mutedFg, style = sbStyle(SBText.Caption))
-            }
+            // About a story, which isn't in the chat: above the bubble, not a quote in it.
+            StoryReference(m, onStory)
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (people) {

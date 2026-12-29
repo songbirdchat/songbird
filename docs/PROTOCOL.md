@@ -288,6 +288,11 @@ address all of that account's devices except the sending device. Otherwise the a
 not exist), `stale` (devices whose keys changed; filled from identity). The client updates its view,
 re-encrypts and retries with the same idempotency key.
 
+`extra` isn't proof that a device is gone: the answering node reads the registry a moment late, so a
+device linked just now can be named too. A client therefore ends its session with an `extra` device only
+when the account's signed device list no longer names it. Ending it sooner would make everything that
+device goes on sending unreadable.
+
 **MLS commits and group posts** use the anonymous log (§6). Neither travels in a `Send`.
 
 ### 3.2 Idempotency
@@ -1224,6 +1229,13 @@ chat storage, delivery and controls. Chat timers, history and receipts still app
 A sent transcript can carry the ID to the sender's other devices. The label in chat
 does not require a stored copy of the story. A device without the live grant can miss
 a delayed reply. Older readers may display only the ordinary chat content.
+
+While the post is up, the app shows a small picture of it above the reply, and the
+picture opens the post. A device makes that picture itself: a JPEG of at most 64 KB, from
+the photo or clip while it is on screen, or from the author's own copy. It is kept in the
+encrypted local store, never sent or synced, and removed with the post: when it expires,
+is deleted or hidden with its author, or when Stories are turned off. A post never opened
+on this device shows its words and colors. Showing any of this asks the server nothing.
 
 ### 5.4 Chat messages (`DataMessage`)
 
@@ -2468,7 +2480,9 @@ address with it, on the anonymous connection of §6, for one group at one revisi
   registrations again that were confirmed a day ago or longer. An app that opens does so after a week.
 - **The push** is the constant one of §9.2. The phone reads its groups, for at most 10 seconds and the
   latest chats first, decrypts, and its own rules decide what shows. The sender's other devices find
-  their own message and show nothing.
+  their own message and show nothing. A read that fails isn't "nothing new": within the time of the same
+  wake-up the phone repeats the reads that failed, at most four times over 7.5 seconds, and stops as soon
+  as it has something to show. The server sees the same anonymous read again and nothing else.
 - **Refused addresses.** The push service remembers, hashed and in memory, an address the provider no
   longer knows. It can't delete the registry's copy, which goes with the next change or after 30 days
   at most. A wake-up that keeps failing is dropped, not kept as a dead letter.

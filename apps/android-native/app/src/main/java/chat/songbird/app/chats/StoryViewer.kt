@@ -96,7 +96,7 @@ internal class StoryLikes(private val scope: CoroutineScope) {
 @Composable
 internal fun StoryViewer(
     title: String, frames: List<StoryFrame>, mine: Boolean,
-    refresh: () -> Unit, add: () -> Unit, close: () -> Unit,
+    refresh: () -> Unit, add: (() -> Unit)?, close: () -> Unit,
 ) {
     val reduce = LocalReduceMotion.current
     var index by remember { mutableIntStateOf(firstStoryIndex(frames, mine)) }
@@ -142,6 +142,7 @@ internal fun StoryViewer(
         if (f.mime.isNotEmpty()) {
             media = runCatching { AppModel.core?.storyMedia(f.author, f.id) }.getOrNull()
             failed = media == null
+            media?.let { AppModel.scope.launch { StoryPicture.keep(f, it) } }
         }
     }
     var counted by remember(post) { mutableStateOf(false) }
@@ -294,7 +295,7 @@ internal fun StoryViewer(
                         if (mine) Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             StorySummary(people) { activity = true }
                             Spacer(Modifier.weight(1f))
-                            StoryIcon(Icon.Plus, "Add to your story", add)
+                            if (add != null) StoryIcon(Icon.Plus, "Add to your story", add)
                             if (deleting) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), color = Color.White, strokeWidth = 2.dp)
                             else StoryIcon(Icon.Trash, "Delete this post") { confirm = true }
                         } else Row(verticalAlignment = Alignment.Bottom) {

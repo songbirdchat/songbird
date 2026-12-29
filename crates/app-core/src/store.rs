@@ -813,6 +813,7 @@ impl Store {
                     EXISTS(SELECT 1 FROM story_delivery WHERE author=NEW.author AND mode=1));
             END;
         "))?;
+        db(self.db.execute_batch(stories::PICTURES))?;
         // Local playback is independent of the existing outgoing receipt marker.
         // Old clients name their columns and can still use the same store.
         if !db(self.db.query_row(

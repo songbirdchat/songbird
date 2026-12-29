@@ -85,6 +85,18 @@ Each has a test that failed before.
 | `app-core/store.rs` | A member's receipt didn't lift a group message out of Sending or Failed |
 | `app-core/mls/private/client.rs` | After a long absence a group caught up 64 entries at a time, one batch per poll |
 
+Found while the gaps below were closed, on 2026-12-29:
+
+| Where | What happened |
+| --- | --- |
+| `app-core/messenger.rs` | A device linked moments ago could go silent for one's other device: the server didn't know it yet, and the phone threw away the session that its messages come on. Seen as 3 of 20 calls that didn't move to the new device, but it lost any message. 20 of 20 since |
+| `session/groups.rs`, `group_wakes.rs` | A closed phone that was woken while the server failed for a moment took that for "nothing new" and showed nothing. It repeats the failed reads within the same wake-up |
+| `session/group_wakes.rs` | An app closed right after sending had not left its address for wake-ups yet |
+| `apps/ios-native` | A voice message went on recording after the finger lifted |
+| Story viewer, all apps | A clip shorter than the moment that counts as a view was never counted |
+| `apps/desktop` | Liking or answering a story could close the app |
+| `mailbox`, `push`, `e2e` tests | Tests that shared one queue finished each other's work, and a memory limit ignored how a hash table grows |
+
 PROTOCOL.md §2.3 now says which connection wins. No frame, stored field or other data that a
 service sees has changed, so the threat model and the field inventory are as they were.
 

@@ -41,7 +41,7 @@ pub(super) const STAMPS: [(Icon, &str, &str, &str); 5] = [
 ];
 
 /// Decode the actual JPEG before displaying it or counting it as a view.
-fn decode(data: &[u8]) -> Option<DynamicImage> {
+pub(super) fn decode(data: &[u8]) -> Option<DynamicImage> {
     // The decoder can return a partial image for a truncated scan. A story
     // must contain the final JPEG marker before it can count as viewed.
     if !data.ends_with(&[0xff, 0xd9]) {

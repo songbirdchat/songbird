@@ -2,7 +2,7 @@
 use super::{Store, arr16, db, ms, sql_ms};
 use crate::Result;
 use prost::Message as _;
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use songbird_content::schema::{Story, StoryResponse};
 
 /// One authenticated frame in the local feed.
@@ -20,6 +20,17 @@ pub struct Frame {
     /// The validated frame.
     pub post: Story,
 }
+
+/// The small pictures kept of posts, by author; empty for this account's own.
+pub(super) const PICTURES: &str = "
+CREATE TABLE IF NOT EXISTS story_pictures(author BLOB NOT NULL, id BLOB NOT NULL, jpeg BLOB NOT NULL,
+    PRIMARY KEY(author,id));
+CREATE TRIGGER IF NOT EXISTS story_picture_cleanup AFTER DELETE ON stories BEGIN
+    DELETE FROM story_pictures WHERE author=OLD.author AND id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS my_story_picture_cleanup AFTER DELETE ON my_stories BEGIN
+    DELETE FROM story_pictures WHERE author=X'' AND id=OLD.id;
+END;";
 
 impl Store {
     fn story_start(&self) -> Result<i64> {
@@ -494,6 +505,49 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps a small picture of a live post, for the line above an answer to it. It goes with
+    /// the post. `author` is `None` for this account's own.
+    /// # Errors
+    /// Storage.
+    pub fn keep_story_picture(
+        &self,
+        author: Option<&[u8; 16]>,
+        id: &[u8; 16],
+        jpeg: &[u8],
+        now: u64,
+    ) -> Result<()> {
+        let live = if author.is_some() {
+            "SELECT author,id FROM stories WHERE author=?1 AND id=?2 AND expires>?4"
+        } else {
+            "SELECT X'',id FROM my_stories WHERE id=?2 AND expires>?4"
+        };
+        let author: &[u8] = author.map_or(&[], |a| a);
+        db(self.db.execute(
+            &format!("INSERT OR REPLACE INTO story_pictures(author,id,jpeg) SELECT p.*,?3 FROM ({live}) p"),
+            params![author, id, jpeg, sql_ms(now)],
+        ))?;
+        Ok(())
+    }
+
+    /// The picture kept of a post ([`Self::keep_story_picture`]).
+    /// # Errors
+    /// Storage.
+    pub fn story_picture(
+        &self,
+        author: Option<&[u8; 16]>,
+        id: &[u8; 16],
+    ) -> Result<Option<Vec<u8>>> {
+        let author: &[u8] = author.map_or(&[], |a| a);
+        db(self
+            .db
+            .query_row(
+                "SELECT jpeg FROM story_pictures WHERE author=?1 AND id=?2",
+                params![author, id],
+                |r| r.get(0),
+            )
+            .optional())
+    }
+
     pub(crate) fn needs_story_view(
         &self,
         author: &[u8; 16],
@@ -793,6 +847,44 @@ mod tests {
         s.set_stories_enabled(true, 8)?;
         s.receive_story(&one, &first, 9, 9, &post)?;
         assert!(!s.stories(10)?.into_iter().any(|f| f.seen));
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_picture_lives_exactly_as_long_as_its_post() -> Result<()> {
+        let mut s = Store::memory(&[9; 32])?;
+        let (me, peer, id) = ([9; 16], [1; 16], [4; 16]);
+        s.set_accepted(&peer)?;
+        let post = Story {
+            text: "sky".into(),
+            ..Story::default()
+        };
+        let both = |s: &Store| -> Result<_> {
+            Ok((
+                s.story_picture(Some(&peer), &id)?,
+                s.story_picture(None, &id)?,
+            ))
+        };
+        // No post: nothing to keep a picture of.
+        s.keep_story_picture(Some(&peer), &id, b"theirs", 1)?;
+        s.keep_story_picture(None, &id, b"mine", 1)?;
+        assert_eq!(both(&s)?, (None, None));
+        s.receive_story(&peer, &id, 1, 1, &post)?;
+        s.record_story_send(&id, &peer, Some((&post, &[])), 1, false)?;
+        s.keep_story_picture(Some(&peer), &id, b"theirs", 86_400_001)?;
+        assert_eq!(both(&s)?, (None, None), "its day is over");
+        for _ in 0..2 {
+            s.keep_story_picture(Some(&peer), &id, b"theirs", 2)?;
+            s.keep_story_picture(None, &id, b"mine", 2)?;
+        }
+        assert_eq!(
+            both(&s)?,
+            (Some(b"theirs".to_vec()), Some(b"mine".to_vec()))
+        );
+        s.remove_my_story(&me, &id, 3)?;
+        assert_eq!(both(&s)?, (Some(b"theirs".to_vec()), None));
+        s.set_blocked(&peer, true)?;
+        assert_eq!(both(&s)?, (None, None));
         Ok(())
     }
 

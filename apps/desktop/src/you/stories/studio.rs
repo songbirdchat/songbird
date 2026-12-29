@@ -74,6 +74,42 @@ fn width(window: &Window) -> (f32, bool) {
     };
     (by_height.clamp(126., max), narrow)
 }
+/// A story's frame drawn small: its picture, or its colors.
+pub(super) fn small(w: f32, palette: Option<usize>, photo: Option<Arc<RenderImage>>) -> Div {
+    div()
+        .relative()
+        .w(px(w))
+        .h(px(w * 16. / 9.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(palette.map_or_else(|| gpui_kit::rgba(0x8080_8030).into(), gradient))
+        .when_some(photo, |el, p| {
+            el.child(
+                img(ImageSource::Render(p))
+                    .size_full()
+                    .rounded(px(12.))
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+}
+
+/// A story's words, drawn small.
+pub(super) fn small_words(words: &str, font: usize) -> Div {
+    style(div(), font)
+        .w_full()
+        .px(px(5.))
+        .text_center()
+        .text_color(rgb(0xffffff))
+        .text_size(px(9.))
+        .line_height(px(11.))
+        .line_clamp(7)
+        .child(words.to_owned())
+}
+
 fn canvas(
     w: f32,
     palette: usize,

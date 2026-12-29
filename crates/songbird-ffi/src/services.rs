@@ -693,6 +693,8 @@ pub struct MessageEntry {
     pub reply_author: Option<Vec<u8>>,
     /// The replied-to message's id.
     pub reply_id: Option<Vec<u8>>,
+    /// The story it answers instead of a message, by `reply_author`, while it is up.
+    pub reply_story: Option<Vec<u8>>,
     /// The replied-to message's words.
     pub reply_text: String,
     /// Its reactions.
@@ -737,6 +739,11 @@ impl From<core::MessageItem> for MessageEntry {
                 .reply_to
                 .as_ref()
                 .filter(|q| !q.story)
+                .map(|q| q.id.to_vec()),
+            reply_story: m
+                .reply_to
+                .as_ref()
+                .filter(|q| q.live)
                 .map(|q| q.id.to_vec()),
             reply_text: m.reply_to.map(|q| q.text).unwrap_or_default(),
             reacted: m.reacted.iter().map(|a| a.to_vec()).collect(),
@@ -1130,6 +1137,41 @@ pub struct StoryFrame {
     pub font: u32,
     pub mime: String,
 }
+impl From<core::stories::Frame> for StoryFrame {
+    fn from(f: core::stories::Frame) -> Self {
+        Self {
+            seen: f.seen,
+            liked: f.liked,
+            allow_likes: f.post.allow_likes,
+            allow_replies: f.post.allow_replies,
+            author: f.author.to_vec(),
+            id: f.id.to_vec(),
+            expires_ms: f.expires_ms,
+            text: f.post.text,
+            palette: f.post.palette,
+            font: f.post.font,
+            mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
+        }
+    }
+}
+
+/// A live story an answer is about.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoryPreview {
+    pub frame: StoryFrame,
+    /// The small JPEG kept of it on this device, or empty.
+    pub picture: Vec<u8>,
+    /// This account's own photo or clip while no picture of it is kept, or empty: make one and
+    /// keep it with `keep_story_picture`.
+    pub media: Vec<u8>,
+}
+impl std::fmt::Debug for StoryPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoryPreview(..)")
+    }
+}
+
 impl std::fmt::Debug for StoryFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("StoryFrame(..)")
@@ -2565,23 +2607,37 @@ impl SongbirdCore {
     pub async fn stories(&self) -> Result<Vec<StoryFrame>, CoreFailure> {
         self.on_core(|core| async move { core.stories().await })
             .await
-            .map(|v| {
-                v.into_iter()
-                    .map(|f| StoryFrame {
-                        seen: f.seen,
-                        liked: f.liked,
-                        allow_likes: f.post.allow_likes,
-                        allow_replies: f.post.allow_replies,
-                        author: f.author.to_vec(),
-                        id: f.id.to_vec(),
-                        expires_ms: f.expires_ms,
-                        text: f.post.text,
-                        palette: f.post.palette,
-                        font: f.post.font,
-                        mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
-                    })
-                    .collect()
+            .map(|v| v.into_iter().map(StoryFrame::from).collect())
+    }
+    /// The live story an answer is about, as this device can show it. Asks nobody.
+    pub async fn story_preview(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+    ) -> Result<Option<StoryPreview>, CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.story_preview(author, id).await })
+            .await
+            .map(|found| {
+                found.map(|p| StoryPreview {
+                    frame: p.frame.into(),
+                    picture: p.picture,
+                    media: p.media,
+                })
             })
+    }
+    /// Keeps a small JPEG of a story just shown, for `story_preview`. It goes with the story.
+    pub async fn keep_story_picture(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        jpeg: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.keep_story_picture(author, id, jpeg).await })
+            .await
     }
     /// Report an opened story to the author if receipts are enabled.
     pub async fn view_story(&self, author: Vec<u8>, id: Vec<u8>) -> Result<(), CoreFailure> {

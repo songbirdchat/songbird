@@ -32,6 +32,13 @@ impl Motion {
         Some(Self::new(Arc::new(source), edit, 0, frame))
     }
 
+    /// A clip's first frame as a JPEG. Called off-thread.
+    pub(crate) fn poster(bytes: &[u8]) -> Option<Vec<u8>> {
+        let source = video::open(bytes).ok()?;
+        let edit = initial(source.info.duration_ms, true);
+        video::preview(&source, &edit, 0).ok()
+    }
+
     pub(super) fn new(source: Arc<video::Source>, edit: Edit, at: u32, frame: Texture) -> Self {
         Self {
             source,

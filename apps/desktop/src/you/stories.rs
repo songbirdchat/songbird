@@ -1,6 +1,7 @@
 //! The desktop private story sheet. Only fetch media for the frame being opened.
 mod interactions;
 mod photo;
+pub(crate) mod preview;
 mod refresh;
 mod studio;
 
@@ -12,7 +13,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
     App, Context, Entity, PathPromptOptions, RenderImage, Subscription, Window, prelude::*,
 };
-use songbird_session::stories::StoryPerson;
+use songbird_session::stories::{Frame, StoryPerson};
 use songbird_session::{ChatItem, ChatKind, CoreError, CoreEvent, Received};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -79,7 +80,9 @@ struct Stories {
     friends: BTreeSet<[u8; 16]>,
     palette: usize,
     font: usize,
-    viewing: Option<([u8; 16], [u8; 16])>,
+    viewing: Option<PostKey>,
+    /// The post to open once the feed is here.
+    wanted: Option<PostKey>,
     draft: Arc<Vec<u8>>,
     preview: Option<Arc<RenderImage>>,
     _watch: Vec<Subscription>,
@@ -91,6 +94,24 @@ fn available(c: &ChatItem, me: Option<[u8; 16]>) -> bool {
         && !c.blocked
         && !c.locked
         && !c.request
+}
+
+impl From<Frame> for Item {
+    fn from(f: Frame) -> Self {
+        Self {
+            id: f.id,
+            author: f.author,
+            likes: f.post.allow_likes,
+            replies: f.post.allow_replies,
+            liked: f.liked,
+            seen: f.seen,
+            text: f.post.text,
+            palette: f.post.palette as usize,
+            font: f.post.font as usize,
+            end: f.expires_ms,
+            mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
+        }
+    }
 }
 
 impl Item {
@@ -118,6 +139,11 @@ impl Item {
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
+    open_on(None, window, cx);
+}
+
+/// Opens the stories, on the post `wanted` if it is still up.
+pub(crate) fn open_on(wanted: Option<PostKey>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx: &mut Context<Stories>| {
         cx.on_release(|this, cx| {
             if let Some((author, id)) = this.viewing {
@@ -194,6 +220,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             palette: 0,
             font: 0,
             viewing: None,
+            wanted,
             draft: Arc::default(),
             preview: None,
             _watch: watch,
@@ -268,19 +295,7 @@ impl Stories {
                     .stories()
                     .await?
                     .into_iter()
-                    .map(|f| Item {
-                        id: f.id,
-                        author: f.author,
-                        likes: f.post.allow_likes,
-                        replies: f.post.allow_replies,
-                        liked: f.liked,
-                        seen: f.seen,
-                        text: f.post.text,
-                        palette: f.post.palette as usize,
-                        font: f.post.font as usize,
-                        end: f.expires_ms,
-                        mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
-                    })
+                    .map(Item::from)
                     .collect::<Vec<_>>();
                 let new_likes = core.new_story_likes().await?;
                 Ok::<_, CoreError>((settings, frames, new_likes))
@@ -312,6 +327,15 @@ impl Stories {
                         }
                         if refresh::removed(this.viewing, &this.frames) {
                             this.clear(cx);
+                        }
+                        if let Some((author, id)) = this.wanted.take()
+                            && let Some(f) = this
+                                .frames
+                                .iter()
+                                .find(|f| (f.author, f.id) == (author, id))
+                        {
+                            let mime = f.mime.clone();
+                            this.play(author, id, &mime, cx);
                         }
                     }
                     Err(_) => {
@@ -553,10 +577,17 @@ impl Stories {
         let video = mime == "video/mp4";
         self.busy = true;
         let photo = mime == "image/jpeg";
+        let mime = mime.to_owned();
         run(
             cx,
             move |core| async move {
                 let bytes = core.story_media(author, id).await.ok()?;
+                if video || photo {
+                    let (keeper, media) = (Arc::clone(&core), bytes.clone());
+                    core.spawn(async move {
+                        preview::keep(&keeper, (author, id), mime, media).await;
+                    });
+                }
                 if video {
                     let motion =
                         tokio::task::spawn_blocking(move || video_editor::Motion::story(bytes))

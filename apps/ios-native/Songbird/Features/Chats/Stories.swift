@@ -6,9 +6,9 @@ import Combine
 import UniformTypeIdentifiers
 
 private let colors: [Color] = [.indigo, .purple, .pink, .red, .orange, .brown, .green, .teal, .cyan, .blue, .gray, .black]
-private let styles: [Font.Design] = [.rounded, .serif, .monospaced, .default]
+let storyStyles: [Font.Design] = [.rounded, .serif, .monospaced, .default]
 
-private func canvas(_ index: Int) -> LinearGradient {
+func storyCanvas(_ index: Int) -> LinearGradient {
     let c = colors[index % colors.count]
     return LinearGradient(colors: [c.opacity(0.56), c.opacity(0.80), Color(red: 0.06, green: 0.055, blue: 0.1)], startPoint: .topLeading, endPoint: .bottomTrailing)
 }
@@ -641,7 +641,8 @@ extension UIApplication {
 struct StoryViewer: View {
     let title: String
     let frames: [StoryFrame]
-    let add: () -> Void
+    /// Starts another post of one's own, where that is offered.
+    let add: (() -> Void)?
     @State private var activity = false
     @State private var people = [StoryPerson]()
     @State private var confirmDelete = false
@@ -662,7 +663,7 @@ struct StoryViewer: View {
     @State private var media = Data()
     @State private var failed = false
 
-    init(title: String, frames: [StoryFrame], add: @escaping () -> Void) {
+    init(title: String, frames: [StoryFrame], add: (() -> Void)? = nil) {
         self.title = title
         self.frames = frames
         self.add = add
@@ -710,7 +711,7 @@ struct StoryViewer: View {
             .animation(reduce ? nil : .easeOut(duration: 0.2), value: typing)
             .disabled(deleting).foregroundStyle(.white).privacySensitive()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(canvas(Int(frame.palette)).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
+            .background(storyCanvas(Int(frame.palette)).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
             .animation(reduce ? nil : .easeOut(duration: 0.16), value: frame.palette)
             .sheet(isPresented: $activity) {
                 StoryActivity(people: people).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
@@ -742,6 +743,7 @@ struct StoryViewer: View {
                     guard !Task.isCancelled else { return }
                     media = result ?? Data()
                     failed = media.isEmpty
+                    if !failed { Task { [media] in await StoryPicture.keep(frame, media: media) } }
                 }
             }
             .task(id: frame.id) { await watch(frame, mine: mine) }
@@ -795,14 +797,14 @@ struct StoryViewer: View {
                         StoryDisplay(mime: frame.mime, bytes: media, opened: { readyID = frame.id }, playback: { clip = $0 },
                                      running: running, ended: {
                                          // Over before the moment a view usually counts, and played all the same.
-                                         if !mine { opened(frame) }
+                                         if frame.author != AppModel.shared.me { opened(frame) }
                                          move(1)
                                      })
                             .id(frame.id)
                     }
                 }
                 if !frame.text.isEmpty {
-                    Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 20, weight: frame.mime.isEmpty ? .bold : .semibold, design: styles[Int(frame.font)]))
+                    Text(frame.text).font(.system(size: frame.mime.isEmpty ? 36 : 20, weight: frame.mime.isEmpty ? .bold : .semibold, design: storyStyles[Int(frame.font)]))
                         .minimumScaleFactor(0.32).multilineTextAlignment(.center).shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                 }
             }
@@ -865,9 +867,11 @@ struct StoryViewer: View {
             Button { activity = true } label: { StorySummary(people: people) }
                 .buttonStyle(PressDim())
             Spacer(minLength: 0)
-            Button { add(); dismiss() } label: {
-                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel("Add to your story")
+            if let add {
+                Button { add(); dismiss() } label: {
+                    Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Add to your story")
+            }
             if deleting { ProgressView().tint(.white).frame(width: 44, height: 44) }
             else {
                 Button { confirmDelete = true } label: {
@@ -1048,7 +1052,7 @@ private struct StoryCanvas: View {
         GeometryReader { geo in
             let size = geo.size
             ZStack {
-                canvas(palette)
+                storyCanvas(palette)
                 if let image { Image(uiImage: image).resizable().scaledToFit() }
                 ForEach(layers) { item in
                     MovableLayer(item: item, size: size, select: select, change: change)
@@ -1128,7 +1132,7 @@ private struct MovableLayer: View {
             if let sticker = item.sticker {
                 Image(uiImage: sticker).resizable().scaledToFit().frame(width: size.width * 0.33)
             } else {
-                Text(item.text).font(.system(size: size.width * 0.083, weight: .bold, design: styles[item.font]))
+                Text(item.text).font(.system(size: size.width * 0.083, weight: .bold, design: storyStyles[item.font]))
                     .foregroundStyle(item.highlight && item.ink == 0 ? Color.black : inks[item.ink])
                     .multilineTextAlignment(storyAlignments[item.alignment]).padding(size.width * 0.018)
                     .background(item.highlight ? (item.ink < 2 ? Color.white : Color.black) : .clear, in: RoundedRectangle(cornerRadius: size.width * 0.028))
@@ -1264,7 +1268,7 @@ struct StoryStudio: View {
                     }.accessibilityLabel("Preview story")
                 } else { Text("New story").font(.headline) }
                 Spacer()
-                Button("Aa") { font = (font + 1) % styles.count }.accessibilityLabel("Change typeface")
+                Button("Aa") { font = (font + 1) % storyStyles.count }.accessibilityLabel("Change typeface")
             }.buttonStyle(.bordered).buttonBorderShape(.capsule)
             if recorder.recording { recordingControls } else if still && (!layers.isEmpty || background != nil) {
                 design.aspectRatio(9.0/16.0,contentMode:.fit)
@@ -1284,7 +1288,7 @@ struct StoryStudio: View {
             } else { Spacer() }
             TextField("", text: $text, prompt: Text(bytes.isEmpty && layers.isEmpty ? "Write something…" : "Add a caption").foregroundColor(.white.opacity(0.75)), axis: .vertical)
                 .focused($typing).lineLimit(1...7).multilineTextAlignment(.center)
-                .font(.system(size: bytes.isEmpty && layers.isEmpty && text.count < 90 ? 34 : 21, weight: .bold, design: styles[font]))
+                .font(.system(size: bytes.isEmpty && layers.isEmpty && text.count < 90 ? 34 : 21, weight: .bold, design: storyStyles[font]))
                 .textInputAutocapitalization(.sentences).shadow(radius: 3).tint(.white).padding(.horizontal)
             if still && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button("Place text") {
@@ -1325,7 +1329,7 @@ struct StoryStudio: View {
                 }.font(.subheadline.bold()).buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         }.padding().foregroundStyle(.white).tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(canvas(palette).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
+        .background(storyCanvas(palette).ignoresSafeArea()).background(Color.black.ignoresSafeArea())
         .disabled(busy).overlay { if busy { ProgressView().padding().background(.ultraThinMaterial,in: Circle()) } }
         .sheet(isPresented: $stickerSheet) {
             StoryPackSheet { image in
@@ -1336,13 +1340,13 @@ struct StoryStudio: View {
         }
         .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             ZStack {
-                canvas(palette).ignoresSafeArea()
+                storyCanvas(palette).ignoresSafeArea()
                 VStack {
                     Button("Done") { preview = nil }.buttonStyle(.bordered).frame(maxWidth:.infinity,alignment:.trailing)
                     Spacer()
                     if let preview { Image(uiImage:preview).resizable().scaledToFit() }
                     if !text.isEmpty {
-                        Text(text).font(.system(size:22, weight:.bold, design:styles[font]))
+                        Text(text).font(.system(size:22, weight:.bold, design:storyStyles[font]))
                             .multilineTextAlignment(.center).minimumScaleFactor(0.35)
                     }
                     Spacer()
@@ -1438,7 +1442,7 @@ struct StoryStudio: View {
                     Button("Palette") { selected = nil }
                     if layers[i].sticker == nil {
                         Button("Highlight") { layers[i].highlight.toggle() }
-                        Button("Font") { layers[i].font = (layers[i].font + 1) % styles.count }
+                        Button("Font") { layers[i].font = (layers[i].font + 1) % storyStyles.count }
                         Button("Edit") { draft = layers[i].text; editing = layers[i].id }
                         Button("Ink") { layers[i].ink = (layers[i].ink + 1) % inks.count }
                         Button("Align") { layers[i].alignment = (layers[i].alignment + 1) % storyAlignments.count }

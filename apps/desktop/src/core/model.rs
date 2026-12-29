@@ -195,7 +195,10 @@ impl AppModel {
             // The lock reads this model, so the alerts wait until this update is over.
             CoreEvent::Received(Received::StoriesChanged) => {
                 let me = self.me();
-                cx.defer(move |cx| story_alerts(me, cx));
+                cx.defer(move |cx| {
+                    crate::you::stories::preview::refresh(cx);
+                    story_alerts(me, cx);
+                });
             }
             CoreEvent::Received(Received::ProfileChanged { account, .. }) => {
                 self.drop_photo(*account, cx);

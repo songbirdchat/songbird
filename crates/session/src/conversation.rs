@@ -284,6 +284,8 @@ pub struct PollOption {
 pub struct QuoteItem {
     /// A story reference, never a jump target in chat history.
     pub story: bool,
+    /// The story is still up, so it can be shown above the answer and opened.
+    pub live: bool,
     /// Its author.
     pub author: [u8; 16],
     /// The message.
@@ -827,12 +829,19 @@ fn reactions_of(
     Ok((reactions, reacted))
 }
 
-fn reply_context(msg: &schema::Message, row: &MessageRow, me: [u8; 16]) -> Option<QuoteItem> {
+fn reply_context(
+    msg: &schema::Message,
+    row: &MessageRow,
+    me: [u8; 16],
+    live: impl FnOnce(&([u8; 16], [u8; 16])) -> bool,
+) -> Option<QuoteItem> {
     if let Ok(id) = msg.story_id.as_slice().try_into() {
+        let author = if row.author == me { row.chat } else { me };
         return Some(QuoteItem {
             story: true,
+            live: live(&(author, id)),
             id,
-            author: if row.author == me { row.chat } else { me },
+            author,
             text: if row.author == me {
                 "Replied to their story"
             } else {
@@ -845,6 +854,7 @@ fn reply_context(msg: &schema::Message, row: &MessageRow, me: [u8; 16]) -> Optio
     let target = quote.target.as_ref()?;
     Some(QuoteItem {
         story: false,
+        live: false,
         author: target.author.as_slice().try_into().ok()?,
         id: target.message_id.as_slice().try_into().ok()?,
         text: quote
@@ -864,6 +874,8 @@ pub(crate) fn items(
     let me = m.local().account;
     let removed = crate::usage::removed(&m.store);
     let mut pinned: HashMap<[u8; 16], HashSet<MessageKey>> = HashMap::new();
+    // Read once, and only for a chat with an answer to a story.
+    let mut stories = None;
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
         if row.author == me {
@@ -900,7 +912,13 @@ pub(crate) fn items(
         live_now(m, &row, &mut body)?;
         replies_now(m, &row, &mut body)?;
         let first = message_in(&row.content);
-        let reply_to = first.as_ref().and_then(|msg| reply_context(msg, &row, me));
+        let reply_to = first.as_ref().and_then(|msg| {
+            reply_context(msg, &row, me, |post| {
+                stories
+                    .get_or_insert_with(|| crate::stories::live(m))
+                    .contains(post)
+            })
+        });
         let (reactions, reacted) = reactions_of(m, &row.author, &row.id, &me)?;
         let forwarded = first.as_ref().is_some_and(|m| m.forward_count > 0);
         // An edit replaces the stored text and leaves the content as it arrived.

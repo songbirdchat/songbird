@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import chat.songbird.app.chats.StoryBadge
 import chat.songbird.app.chats.firstStoryIndex
 import chat.songbird.app.chats.storyGapDegrees
+import chat.songbird.app.chat.storyDestination
 import chat.songbird.core.StoryFrame
 import chat.songbird.design.SongbirdTheme
 import chat.songbird.design.sb
@@ -149,6 +150,8 @@ class LocalJourneys : Instrumentation() {
                     "ring-after" -> ringAfter()
                     "ring-hidden" -> ringHidden()
                     "ring-short" -> ringShort()
+                    "ring-picture" -> ringPicture()
+                    "ring-answer" -> ringAnswer()
                     "receipt-history", "receipt-home", "receipt-bottom", "receipt-jump",
                     "receipt-covered", "receipt-reconnect" -> receipts()
                     "batch" -> batch()
@@ -1596,6 +1599,62 @@ class LocalJourneys : Instrumentation() {
             // Over before a position could be sampled, and still counted.
             seen(author, true, true, true, true, true, true, true)
             badge("7 stories, 0 unseen")
+        }
+    }
+
+    private fun ringPicture() {
+        if (user == "qaringb") runCase("unblock") {
+            // An earlier journey of this pair ended with a block.
+            for (person in core.blocked()) core.unblock(person)
+            core.sendText(contact(), "Back again", null, null)
+            pause(2000)
+        } else runCase("post-photo") {
+            val reader = contact()
+            val photo = Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(photo).drawPaint(android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(0f, 0f, 720f, 1280f, intArrayOf(0xffffb86b.toInt(), 0xffe0457b.toInt(), 0xff35256e.toInt()),
+                    null, android.graphics.Shader.TileMode.CLAMP)
+            })
+            val image = java.io.ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+            photo.recycle()
+            check(core.postStory(listOf(reader), "Dusk", 2u, 1u, "image/jpeg", image) == 1u)
+            pause(2000)
+        }
+    }
+
+    /** An answer shows the photo it is about, on both phones, and opens it. */
+    private fun ringAnswer() {
+        if (user == "qaringb") runCase("answer-to-photo") {
+            val author = contact()
+            waitFor("photo-here", 30_000) { runBlocking { storyList(author) }.any { it.text == "Dusk" } }
+            val post = storyList(author).single { it.text == "Dusk" }
+            core.sendText(storyDestination(author, post.id), "Lovely light", null, null)
+            runOnMainSync { Nav.open(author) }
+            shown("Replied to their story")
+            shown("Open the story")
+            shot("answer-unopened")
+            click("Open the story")
+            shown("Dusk")
+            click("Pause")
+            waitFor("kept-picture") { runBlocking { core.storyPreview(author, post.id) }?.picture?.isNotEmpty() == true }
+            click("Close")
+            shown("Lovely light")
+            pause(800)
+            shot("answer-sent")
+            pause(2000)
+        } else runCase("answer-received") {
+            val reader = contact()
+            val post = storyList(checkNotNull(AppModel.me)).single { it.text == "Dusk" }
+            runOnMainSync { Nav.open(reader) }
+            shown("Replied to your story")
+            shown("Open the story")
+            waitFor("own-picture") { runBlocking { core.storyPreview(post.author, post.id) }?.picture?.isNotEmpty() == true }
+            pause(800)
+            shot("answer-received")
+            check(core.deleteStory(post.id) == 0u)
+            waitFor("only-words") { find("Open the story") == null }
+            shown("Replied to your story")
+            shot("answer-after")
         }
     }
 

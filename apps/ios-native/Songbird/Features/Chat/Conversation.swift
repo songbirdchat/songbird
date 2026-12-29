@@ -25,6 +25,8 @@ final class ConversationState {
     var changes: [GroupChange] = []
     var jumpTo: Data?
     var highlight: Data?
+    /// The story an answer here is about, open.
+    var story: StoryPlaylist?
     var searching = false
     var query = ""
     var hits: [SearchResult] = []
@@ -325,6 +327,7 @@ struct ConversationScreen: View {
         .sheet(item: Binding(get: { info.map { IdentifiedMessage(m: $0) } }, set: { info = $0?.m })) { item in
             MessageInfoSheet(m: item.m, group: chat?.isGroup ?? false)
         }
+        .fullScreenCover(item: $state.story) { StoryViewer(title: $0.title, frames: $0.frames).darkStage() }
         .fullScreenCover(item: $focus) { f in
             MessageFocusView(focus: f, group: chat?.isGroup ?? false, ink: ink, mayModerate: state.details?.mayModerate ?? false, act: { act($0, f.members) }, close: { present(nil) })
                 .presentationBackground(.clear)
@@ -1056,7 +1059,7 @@ struct MessageList: View {
                     .padding(.leading, 12)
                     .accessibilityLabel(picked ? "Selected" : "Not selected")
             }
-            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }, onReply: { onAction(.reply, [$0]) }, onJump: { id in Task { await state.reveal(id) } }, sendOrigin: isLast ? origin(for: item) : nil)
+            MessageBubble(item: item, group: group, ink: ink, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }, onReply: { onAction(.reply, [$0]) }, onJump: { id in Task { await state.reveal(id) } }, onStory: { state.story = $0 }, sendOrigin: isLast ? origin(for: item) : nil)
                 .contentShape(Rectangle())
                 .holdToFocus(enabled: !state.selecting && item.m.body != .deleted) { frame in
                     onHold?(MessageFocus(item: item, members: members, frame: frame, latestMine: item.id == latestMine || item.album.contains { $0.id == latestMine }))

@@ -54,7 +54,7 @@ final class StoryRingTests: LocalCase {
                     id: Data(repeating: UInt8(index), count: 16), mine: index < 2, sentMs: 1, storedMs: 1, status: .read,
                     body: .text(text: index.isMultiple(of: 2) ? "i" : "Longer text", linkUrl: nil,
                                 linkTitle: "", linkDescription: "", pictures: [], packLink: nil),
-                    replyAuthor: nil, replyId: nil, replyText: "", reactions: [], reacted: [], starred: false,
+                    replyAuthor: nil, replyId: nil, replyStory: nil, replyText: "", reactions: [], reacted: [], starred: false,
                     pinned: false, forwarded: false, downloaded: true, removed: false, edited: false,
                     album: nil, albumIndex: 0, albumCount: 0, files: 0)
                 MessageBubble(item: MessageItem(m: entry), group: false, ink: .of(theme: 0, sb: theme),
@@ -62,6 +62,45 @@ final class StoryRingTests: LocalCase {
             }
         }.environment(\.sb, theme).frame(maxHeight: .infinity).background(theme.bg.ignoresSafeArea())
         try await snapshot("short-bubbles", examples)
+    }
+
+    /// Above an answer: the story's picture, or its words on its colors.
+    @MainActor func testThumbnails() async throws {
+        let theme = SBTheme.make(dark: false, highContrast: false)
+        let noise = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1600)).image { context in
+            for y in stride(from: 0, to: 1600, by: 10) {
+                for x in stride(from: 0, to: 900, by: 10) {
+                    UIColor(hue: CGFloat((x * 7 + y * 13) % 97) / 97, saturation: 0.9, brightness: CGFloat((x * 31 + y * 17) % 89) / 89, alpha: 1).setFill()
+                    context.fill(CGRect(x: x, y: y, width: 10, height: 10))
+                }
+            }
+        }
+        let clip = try Data(contentsOf: XCTUnwrap(Bundle(for: StoryRingTests.self).url(forResource: "live-20s", withExtension: "mp4")))
+        var pictures = [UIImage]()
+        for (media, mime) in [(try XCTUnwrap(noise.jpegData(compressionQuality: 1)), "image/jpeg"), (clip, "video/mp4")] {
+            let small = await StoryPicture.small(media, mime: mime)
+            let jpeg = try XCTUnwrap(small, mime)
+            XCTAssertLessThanOrEqual(jpeg.count, StoryPicture.most)
+            let picture = try XCTUnwrap(UIImage(data: jpeg))
+            XCTAssertLessThanOrEqual(max(picture.size.width, picture.size.height), CGFloat(StoryPicture.side))
+            pictures.append(picture)
+        }
+        let none = await StoryPicture.small(clip, mime: "audio/mp4")
+        XCTAssertNil(none)
+        func post(_ mime: String, _ text: String, _ palette: UInt32) -> StoryFrame {
+            var frame = frames([true])[0]
+            frame.mime = mime
+            frame.text = text
+            frame.palette = palette
+            return frame
+        }
+        try await snapshot("story-thumbnails", HStack(spacing: 12) {
+            StoryThumbnail(frame: post("", "Sunday hike was worth every step", 7), picture: nil)
+            StoryThumbnail(frame: post("image/jpeg", "", 1), picture: pictures[0])
+            StoryThumbnail(frame: post("video/mp4", "", 1), picture: pictures[1])
+            StoryThumbnail(frame: post("audio/mp4", "", 4), picture: nil)
+            StoryThumbnail(frame: nil, picture: nil)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.bg.ignoresSafeArea()).environment(\.sb, theme))
     }
 
     @MainActor func testLikeShowsAtOnceAndFollowsTheLastTap() async throws {

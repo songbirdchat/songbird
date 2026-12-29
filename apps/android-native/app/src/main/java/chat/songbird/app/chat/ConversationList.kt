@@ -108,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import chat.songbird.app.chats.StoryViewer
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
@@ -128,6 +129,7 @@ import chat.songbird.core.PackKind
 import chat.songbird.core.SecurityLine
 import chat.songbird.core.SecurityLineKind
 import chat.songbird.core.SceneFrame
+import chat.songbird.core.Theme
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.Glyph
@@ -140,6 +142,7 @@ import chat.songbird.design.SBSheet
 import chat.songbird.design.SBText
 import chat.songbird.design.rememberOwnedText
 import chat.songbird.design.Spinner
+import chat.songbird.design.SongbirdTheme
 import chat.songbird.design.Tokens
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
@@ -308,6 +311,12 @@ fun MessageList(
     // Opened at the end: once laid out with its rows, the list stands on the newest, then older
     // pages may load.
     var settled by remember { mutableStateOf(false) }
+    state.story?.let { story ->
+        val mine = story.author.contentEquals(AppModel.account?.id)
+        SongbirdTheme(Theme.DARK) {
+            StoryViewer(if (mine) "Your story" else AppModel.name(story.author), listOf(story), mine, refresh = {}, add = null) { state.story = null }
+        }
+    }
     LaunchedEffect(Unit) {
         list.scrollToItem(0)
         settled = true
@@ -580,6 +589,7 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
                 MessageBubble(
                     item, group, ink, row.latestMine,
                     onJump = { id -> scope.launch { state.reveal(id) } },
+                    onStory = { state.story = it },
                     bubbleModifier = state.sendMotion.bubble(motionKey, m.isTextBody).holdToOpen(canAct) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         menu = true

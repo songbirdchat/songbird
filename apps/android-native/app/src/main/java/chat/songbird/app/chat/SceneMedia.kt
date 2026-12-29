@@ -129,7 +129,7 @@ internal object SceneFiles {
     }
 
     /** A video's first frame, from its bytes (nothing written). */
-    private fun firstFrame(data: ByteArray, maxSide: Int): Bitmap? {
+    fun firstFrame(data: ByteArray, maxSide: Int): Bitmap? {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(BytesSource(data))

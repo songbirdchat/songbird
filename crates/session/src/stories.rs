@@ -1,9 +1,7 @@
 //! Private, opt-out Stories. Only successful recipients accompany an own-device copy.
 use crate::{Core, CoreError, actor::Core as Messenger, chats::locked, kv, wire};
-use songbird_app_core::{
-    attachments::{self, FileMeta},
-    store::Frame,
-};
+use songbird_app_core::attachments::{self, FileMeta};
+pub use songbird_app_core::store::Frame;
 use songbird_content::{schema::Story, validate};
 use std::collections::HashSet;
 
@@ -119,12 +117,33 @@ fn audience(m: &Messenger, peers: &[[u8; 16]]) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// The most a kept picture of a post may take ([`Core::keep_story_picture`]).
+const PICTURE_BYTES: usize = 64 * 1024;
+
 fn frames(m: &Messenger) -> Result<Vec<Frame>, CoreError> {
     let hidden = locked(m)?;
     let mut list = m.store.stories(wire::now_ms())?;
     list.retain(|f| !hidden.contains(&wire::hex(&f.author)));
     list.extend(m.store.my_stories(m.local().account, wire::now_ms())?);
     Ok(list)
+}
+
+/// What this device can show of a live post without asking anyone.
+#[derive(Debug)]
+pub struct Preview {
+    /// The post.
+    pub frame: Frame,
+    /// The small picture kept of it, or empty: it was never opened here.
+    pub picture: Vec<u8>,
+    /// This account's own photo or clip while no picture of it is kept, or empty: the app makes
+    /// one of it and keeps that ([`Core::keep_story_picture`]).
+    pub media: Vec<u8>,
+}
+
+/// The posts that can be shown now, by author and id.
+pub(crate) fn live(m: &Messenger) -> HashSet<([u8; 16], [u8; 16])> {
+    let posts = frames(m).unwrap_or_default();
+    posts.into_iter().map(|f| (f.author, f.id)).collect()
 }
 
 fn responses(m: &Messenger, id: &[u8; 16]) -> Result<Vec<([u8; 16], String)>, CoreError> {
@@ -513,6 +532,64 @@ impl Core {
         attachments::confirm_download(&s.net, &pointer).await;
         Ok(media)
     }
+    /// Keeps a small picture of a post this device just showed, for the line above answers to it.
+    /// It stays on this device and goes with the post.
+    /// # Errors
+    /// Not a small JPEG, or a session or storage failure.
+    pub async fn keep_story_picture(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+        jpeg: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        if !jpeg.starts_with(&[0xff, 0xd8, 0xff]) || jpeg.len() > PICTURE_BYTES {
+            return Err(CoreError::Invalid("a story's picture is a small JPEG"));
+        }
+        self.session()?
+            .actor
+            .with(move |m| {
+                let theirs = (author != m.local().account).then_some(&author);
+                m.store
+                    .keep_story_picture(theirs, &id, &jpeg, wire::now_ms())
+            })
+            .await??;
+        Ok(())
+    }
+
+    /// A live post an answer is about, as this device can show it. Asks nobody: one that is gone
+    /// or hidden is `None`.
+    /// # Errors
+    /// Session or storage failure.
+    pub async fn story_preview(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<Option<Preview>, CoreError> {
+        self.session()?
+            .actor
+            .with(move |m| {
+                let Some(frame) = frames(m)?
+                    .into_iter()
+                    .find(|f| f.author == author && f.id == id)
+                else {
+                    return Ok(None);
+                };
+                let mine = author == m.local().account;
+                let picture = m.store.story_picture((!mine).then_some(&author), &id)?;
+                let media = if picture.is_none() && mine {
+                    m.store.my_story_media(&id, wire::now_ms())?
+                } else {
+                    Vec::new()
+                };
+                Ok(Some(Preview {
+                    frame,
+                    picture: picture.unwrap_or_default(),
+                    media,
+                }))
+            })
+            .await?
+    }
+
     /// Post privately to an explicit snapshot. Return the number of successful
     /// submissions so a partial send is never reported as a complete one.
     ///
@@ -574,6 +651,7 @@ impl Core {
 
     /// The screens that show stories read them again, as they do when one arrives.
     fn own_stories_changed(&self) {
+        self.shared().views.touch(); // answers in an open chat show their story
         let changed = songbird_app_core::messenger::Received::StoriesChanged;
         let _ = self
             .shared()
