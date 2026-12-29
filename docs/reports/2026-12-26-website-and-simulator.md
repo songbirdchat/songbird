@@ -117,13 +117,14 @@ The simulator shows these and the website says so. They are decisions for the ma
   Fixed on 2026-12-29: the keys go out first and the change is made last
   ([how](../proposals/unfinished-member-change.md)).
 
-Checked again on 2026-12-29 with the fixes: 36 of 36 scenarios, the same bytes natively and as
-WebAssembly, 10 of 10 planted mistakes caught, and 100,000 random runs without a failure. The page
-played all 36 to the end in Chromium on a Mac, 33 of them with the native digest; the other three are
-those named above. What was left of the first point was decided and built the same day
+What was left of the first point was decided and built the same day
 ([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
-scenarios and one more planted mistake. [The published run](../../apps/site/evidence/2026-12-29.json)
-includes them.
+scenarios and one more planted mistake.
+
+Checked again on 2026-12-29 with all of it: 39 of 39 scenarios, the same bytes natively and as
+WebAssembly, 11 of 11 planted mistakes caught, and 100,000 random runs without a failure. Against the
+real services 856 tests passed and none failed. [The published run](../../apps/site/evidence/2026-12-29.json)
+has the details.
 
 ## Gates
 
@@ -131,8 +132,8 @@ includes them.
 | --- | --- |
 | Shared Rust in the browser, one source, native = WebAssembly | Met |
 | Exact `lost-ack-one-copy` fixture: one hit, one copy, nothing left | Met, in the simulator and against the real programs |
-| 14 asked-for experiments, each forkable | Met: 19 experiments over 36 scenarios |
-| A mistake turns the check red | Met: 10 planted mistakes, 22 false histories |
+| 14 asked-for experiments, each forkable | Met: 19 experiments over 39 scenarios |
+| A mistake turns the check red | Met: 11 planted mistakes, 22 false histories |
 | 100,000 random runs | Met, see above |
 | Real services with the durable stores | Met on one machine with Iggy, RustFS, Valkey and LiveKit, and since 2026-12-29 with SurrealDB on its durable store too |
 | Real encrypted media, wrong key and removed member | Met for video. Sound wasn't counted separately |
