@@ -30,6 +30,9 @@ use songbird_push_providers::test_support::{
 use songbird_push_providers::webpush::{PLAINTEXT, WebPush, WebPushConfig};
 use songbird_types::DeviceId;
 
+/// One test at a time: they share the push stream.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Env {
     valkey: String,
     registry: Arc<PushStore>,
@@ -136,6 +139,7 @@ fn for_token<'a>(reqs: &'a [RecordedRequest], token: &str) -> Vec<&'a RecordedRe
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines, reason = "one end-to-end scenario, in phases")]
 async fn offline_devices_get_one_constant_wake_up() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     wipe(&env.valkey).await;
 
@@ -440,6 +444,7 @@ async fn offline_devices_get_one_constant_wake_up() {
 
 #[tokio::test]
 async fn provider_rejection_cannot_delete_a_replacement_from_another_node() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let api = &env.registry;
     let push = PushStore::connect(Db::connect(api.db().config_clone().unwrap()).await.unwrap())
@@ -567,6 +572,7 @@ impl GroupPush {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_wakes_its_phones_with_the_constant_push_and_forgets_dead_addresses() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let p = GroupPush::start(&env).await;
     let iphone = Registration::Apns {

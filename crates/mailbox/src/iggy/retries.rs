@@ -347,8 +347,9 @@ mod tests {
             let (sends, bytes) = r.size();
             if minute == 7 * 60 {
                 at_window = bytes;
+                // 12 each, and the table of the last minutes.
                 assert!(
-                    bytes < sends * 16,
+                    bytes < sends * 17,
                     "{} bytes a send",
                     bytes.checked_div(sends).unwrap()
                 );
@@ -356,8 +357,10 @@ mod tests {
                 most_later = most_later.max(bytes);
             }
         }
+        // The table of the last minutes may be one doubling larger at one moment than at another:
+        // when it grows depends on where random hashes fall. Nothing may add up over the hours.
         assert!(
-            most_later <= at_window * 11 / 10,
+            most_later <= at_window * 5 / 4,
             "{at_window} at the window's end, {most_later} later"
         );
         let now = (14 * 60 - 1) * 60_000;
