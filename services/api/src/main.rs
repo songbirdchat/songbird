@@ -82,7 +82,7 @@ async fn build_messages(
     standings: &Arc<songbird_entitlements::Live>,
     queue: &Arc<songbird_jobs::Queue>,
     metrics: &ApiMetrics,
-    stop: &watch::Receiver<bool>,
+    (stop, served): (&watch::Receiver<bool>, &watch::Receiver<bool>),
 ) -> Result<(Messages, Vec<tokio::task::JoinHandle<()>>), BoxError> {
     let chain = std::fs::read(&s.cert_chain)?;
     let key = s.key.resolve()?;
@@ -132,7 +132,7 @@ async fn build_messages(
         rx,
         Duration::from_millis(s.push_debounce_ms),
         metrics.push.clone(),
-        stop.clone(),
+        served.clone(),
     ));
     let groups =
         songbird_api::groups::Groups::new(&cluster_secret).ok_or("groups key derivation failed")?;
@@ -147,7 +147,7 @@ async fn build_messages(
             metrics: metrics.push.clone(),
         });
         let window = Duration::from_millis(s.push_debounce_ms);
-        tasks.push(tokio::spawn(dispatcher.run(rx, window, stop.clone())));
+        tasks.push(tokio::spawn(dispatcher.run(rx, window, served.clone())));
         groups.waking(waker)
     };
     let messages = Messages {
@@ -387,7 +387,7 @@ fn reports(
 async fn build(
     s: &ApiSettings,
     metrics: ApiMetrics,
-    stop: &watch::Receiver<bool>,
+    (stop, served): (&watch::Receiver<bool>, &watch::Receiver<bool>),
 ) -> Result<(Arc<App>, Vec<tokio::task::JoinHandle<()>>), BoxError> {
     let db = songbird_accounts::Db::connect(s.surrealdb.config()?).await?;
     let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
@@ -415,8 +415,16 @@ async fn build(
     let (requests, gate) = requests(s, &registry, &metrics, &live).await?;
     let (messages, mut tasks) = match &s.send {
         Some(send) => {
-            let (m, t) =
-                build_messages(send, gate, &registry, &live, &queue, &metrics, stop).await?;
+            let (m, t) = build_messages(
+                send,
+                gate,
+                &registry,
+                &live,
+                &queue,
+                &metrics,
+                (stop, served),
+            )
+            .await?;
             (Some(m), t)
         }
         None => (None, Vec::new()),
@@ -570,7 +578,10 @@ impl Service for Api {
             return songbird_service::idle_until_shutdown(ctx).await;
         };
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (app, send_tasks) = Box::pin(build(&settings, self.metrics, &stop_rx)).await?;
+        // Requests wake devices until the last one was answered, so those queues stop after them.
+        let (served_tx, served_rx) = watch::channel(false);
+        let (app, send_tasks) =
+            Box::pin(build(&settings, self.metrics, (&stop_rx, &served_rx))).await?;
         let listener = tokio::net::TcpListener::bind(settings.listen).await?;
         tracing::info!(tls = self.tls.is_some(), "api listening");
         let server = tokio::spawn(songbird_api::server::serve(
@@ -649,6 +660,7 @@ impl Service for Api {
         ctx.health.set_ready(false);
         let _ = stop_tx.send(true);
         let _ = server.await;
+        let _ = served_tx.send(true);
         let _ = relay.await;
         let _ = keying.await;
         #[cfg(feature = "private-groups")]

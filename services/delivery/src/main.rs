@@ -416,9 +416,11 @@ impl Service for Delivery {
             }
             _ => None,
         };
+        // Sessions wake devices until the last one ended, so the queue stops after them.
+        let (served_tx, served_rx) = watch::channel(false);
         let mut pusher_task = None;
         if let Some(jobs) = self.jobs {
-            let (pusher, task) = start_pusher(jobs, &self.metrics, stop_rx.clone()).await?;
+            let (pusher, task) = start_pusher(jobs, &self.metrics, served_rx).await?;
             shared = shared.with_push(pusher);
             pusher_task = Some(task);
         }
@@ -519,6 +521,7 @@ impl Service for Delivery {
         watcher.abort();
         let _ = stop_tx.send(true);
         let panicked = serve.await?;
+        let _ = served_tx.send(true);
         for t in [pusher_task, follower, internal, standings_task]
             .into_iter()
             .flatten()

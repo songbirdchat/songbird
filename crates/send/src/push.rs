@@ -23,6 +23,8 @@ use tokio::time::Instant;
 const BUFFER: usize = 65_536;
 /// Most jobs per pipelined batch.
 const BATCH: usize = 512;
+/// How long a stopping service waits for the queue to take what is left.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 /// Debounce entries are pruned when the map grows past this.
 const PRUNE_ABOVE: usize = 100_000;
 
@@ -64,6 +66,12 @@ impl Pusher {
             },
             rx,
         )
+    }
+
+    /// Whether wake-ups go anywhere.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.tx.is_some()
     }
 
     /// A stored envelope's device is offline. Never blocks.
@@ -180,7 +188,8 @@ impl<K: Copy + Eq + Ord + std::hash::Hash> Coalescer<K> {
     }
 }
 
-/// Coalesces and batches wake-ups into the job queue until `stop` ([`Coalescer`]).
+/// Coalesces and batches wake-ups into the job queue until `stop` ([`Coalescer`]). What waits
+/// then goes at once, so `stop` it after everything that uses the [`Pusher`].
 pub async fn run(
     queue: Arc<Queue>,
     mut rx: mpsc::Receiver<DeviceId>,
@@ -198,7 +207,7 @@ pub async fn run(
                 None => return,
             },
             () = sleep_until_or_never(c.next_due()) => None,
-            _ = stop.changed() => return,
+            _ = stop.changed() => break,
         };
         let now = Instant::now();
         sent.extend(c.take_due(now, BATCH));
@@ -221,23 +230,56 @@ pub async fn run(
             sent.iter()
                 .filter_map(|d| Job::new(Work::Push { device: *d }).ok()),
         );
-        if !batch.is_empty() {
-            let n = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-            match queue.enqueue(&batch).await {
-                Ok(()) => metrics.jobs.inc_by(n),
-                Err(e) => {
-                    metrics.dropped.inc_by(n);
-                    tracing::warn!(error = %e, "push jobs dropped: job queue unavailable");
-                    // Let these devices be tried again on their next message.
-                    for d in &sent {
-                        c.forget(d);
-                    }
-                }
+        if !enqueue(&queue, &batch, &metrics).await {
+            // Let these devices be tried again on their next message.
+            for d in &sent {
+                c.forget(d);
             }
         }
         batch.clear();
         sent.clear();
         c.prune(now);
+    }
+    rx.close();
+    let rest = remaining(&mut c, &mut rx);
+    let _ = tokio::time::timeout(STOP_GRACE, async {
+        for some in rest.chunks(BATCH) {
+            batch.clear();
+            batch.extend(
+                some.iter()
+                    .filter_map(|d| Job::new(Work::Push { device: *d }).ok()),
+            );
+            enqueue(&queue, &batch, &metrics).await;
+        }
+    })
+    .await;
+}
+
+/// Every device still to be woken when the service stops, once each.
+fn remaining(c: &mut Coalescer, rx: &mut mpsc::Receiver<DeviceId>) -> Vec<DeviceId> {
+    let mut rest: std::collections::BTreeSet<_> = c.take_waiting().into_iter().collect();
+    while let Ok(d) = rx.try_recv() {
+        rest.insert(d);
+    }
+    rest.into_iter().collect()
+}
+
+/// Whether the jobs are in the queue; dropped and counted otherwise.
+async fn enqueue(queue: &Queue, batch: &[Job], metrics: &PushMetrics) -> bool {
+    if batch.is_empty() {
+        return true;
+    }
+    let n = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    match queue.enqueue(batch).await {
+        Ok(()) => {
+            metrics.jobs.inc_by(n);
+            true
+        }
+        Err(e) => {
+            metrics.dropped.inc_by(n);
+            tracing::warn!(error = %e, "push jobs dropped: job queue unavailable");
+            false
+        }
     }
 }
 
@@ -274,6 +316,21 @@ mod tests {
         // A lone wake-up schedules nothing.
         assert!(c.offer(dev(3), t0 + Duration::from_secs(10)));
         assert_eq!(c.next_due(), None);
+    }
+
+    #[test]
+    fn a_stopping_service_leaves_no_wake_up_behind() {
+        let mut c = Coalescer::new(Duration::from_secs(1));
+        let (tx, mut rx) = mpsc::channel(8);
+        let t0 = Instant::now();
+        assert!(c.offer(dev(1), t0));
+        assert!(!c.offer(dev(1), t0), "it waits for the window's end");
+        for d in [dev(2), dev(1), dev(2)] {
+            tx.try_send(d).unwrap();
+        }
+        rx.close();
+        assert_eq!(remaining(&mut c, &mut rx), [dev(1), dev(2)]);
+        assert!(tx.try_send(dev(3)).is_err());
     }
 
     #[test]

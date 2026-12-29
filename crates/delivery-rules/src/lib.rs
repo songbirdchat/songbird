@@ -10,6 +10,7 @@
 //! | --- | --- |
 //! | [`ordering`] | `services/delivery` (re-exported as `songbird_delivery::ordering`) |
 //! | [`window`] | `services/delivery`'s session |
+//! | [`handover`] | `services/delivery`, after a session |
 //! | [`inbound`] | `crates/client` |
 //! | [`backoff`] | `crates/client` (which adds the OS's randomness) |
 //! | [`send_log`] | `crates/client` |
@@ -20,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backoff;
+pub mod handover;
 pub mod inbound;
 pub mod limits;
 pub mod ordering;

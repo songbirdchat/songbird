@@ -1,5 +1,5 @@
 //! The push service with a stand-in for Apple, for the app core's end-to-end tests
-//! (`crates/songbird-ffi/tests/group_notifications.rs`), which are a workspace of their own and
+//! (`group_notifications.rs` and `closed_phone.rs` in `crates/songbird-ffi/tests`), which are a workspace of their own and
 //! start it as they start the other servers. The consumer, the keys and the queue are the real
 //! ones; only the provider at the end isn't. Prints `ready`, then one line for each push the
 //! stand-in got: the device token it went to, and whether it was the constant wake-up.

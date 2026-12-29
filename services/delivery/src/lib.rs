@@ -7,6 +7,7 @@
 //! - [`server`]: listener, accept-rate limit and connection cap, TLS, HTTP upgrade, graceful
 //!   drain on shutdown.
 //! - [`session`]: one connection's protocol and the ordering algorithm.
+//! - `handover`: the wake-up for mail a device got but didn't confirm before it was gone.
 //! - [`ordering`]: the pure ordering rule (property-tested).
 //! - The send path itself (device-list check, idempotent store, routing, push on offline) is
 //!   the `songbird-send` library, shared with `api`; [`directory`] and [`push`] are
@@ -15,6 +16,7 @@
 
 pub mod bucket;
 pub mod config;
+mod handover;
 pub mod internal;
 pub mod metrics;
 pub mod ordering;
