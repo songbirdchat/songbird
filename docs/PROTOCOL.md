@@ -1197,14 +1197,12 @@ audience only, and is empty on deletion or when replies are disabled. The author
 full Close friends list stays local.
 
 Tag 23 (StoryResponse) is a silent, franked direct message to the author. Use a fresh
-outer message ID, the 16-byte story ID (1), and exactly one of an optional boolean
-like (2, true to set or false to remove) or nonblank text (3, at most 1024 UTF-8 bytes).
-Today's apps send only likes this way: an emoji or a typed answer goes to the chat, as
-below. Verify the stamp and authenticated sender, require
+outer message ID, the 16-byte story ID (1) and the boolean like (2, true to set or false
+to remove). A response without a like is refused. It carries nothing else: an emoji or a
+typed answer goes to the chat, as below. Verify the stamp and authenticated sender, require
 an accepted, unblocked contact, Stories enabled, a live own post and the recorded grant
-for that action. Reject send times over 60 seconds ahead. For likes apply only a newer
-send time. Retain up to 32 replies per contact per frame, deduplicated by message ID
-within that history. Remove responses with the frame. No chat row, view report or
+for likes. Reject send times over 60 seconds ahead, and apply only a newer send time.
+Remove likes with the frame. No chat row, view report or
 notification follows from a response. An open author's app is told that its stories
 changed and shows the new like or view at once, in one list of who saw and liked a post.
 
@@ -1220,8 +1218,8 @@ without a message quote or forwarding count. The field names a post by the recip
 It contains no story contents or audience data. The sending device checks the visible
 post and reply permission before queueing. Each receiving device verifies franking,
 an accepted unblocked sender, a live own post and its recorded reply grant before
-storing the message. These replies are sent as silent envelopes, so they wake no closed
-phone. An app that runs shows a local notice that says the message answers a story.
+storing the message. A reply is sent like any other message and wakes a closed phone as
+one does. The notice, decided on the device, says that the message answers a story.
 Clear the field when forwarding.
 
 Attachments, stickers, voice notes, polls, events and location shares use normal
@@ -2448,6 +2446,17 @@ The [push service](../services/push/src/lib.rs) consumes two independent queues.
   requests. Apple calls require a PushKit token. FCM and Web Push use the same
   wake-up payload for messages and calls.
 
+**Mail handed over as an app closes.** An envelope that went to a live session wakes nobody, and a
+closing app may never read it. So 5 seconds after a connection ends, `delivery` looks at the
+device's mailbox. If mail is there that carries the server's stamp (people see it), came during that
+connection and wasn't confirmed, the device is woken as if it had been offline. A device that is
+connected again gets the envelope once more on its session, at most every 5 seconds for a minute.
+Mail from before the connection had its wake-up already, so a device that never confirms isn't woken
+over and over. A node that crashes forgets its waits, and unstamped mail (keys, transcripts, a call's
+offer) isn't covered. See [the rule](../crates/delivery-rules/src/handover.rs).
+
+A service that stops still queues the wake-ups it was holding back, within its grace period.
+
 A missing registration ends the job. A provider response indicating an invalid
 registration removes it. Transient failures return to the queue with the
 provider's retry delay when available. Permanent failures go to the dead-letter
@@ -2467,8 +2476,9 @@ address with it, on the anonymous connection of §6, for one group at one revisi
 - **When.** After each change the device has verified, at a random moment within 30 seconds, or 8 in
   a notification pass. An app that is being put away reads its groups once more and registers at
   once, before it sends what it still has to say to them: receipts can wait for the next wake-up,
-  and without an address there is none. A repeat of the same bytes changes nothing. A muted, archived or left group registers
-  nothing. An address registered before the mute stays until the next change and shows nothing.
+  and without an address there is none. A repeat of the same bytes changes nothing. An archived or left group registers
+  nothing. A muted one registers like any other: the device decides by itself to stay quiet for its
+  messages and to ring for its calls, and the server can't tell that it is muted.
 - **A new entry** with the notice byte queues one job for each address, spread over 2 seconds. A
   burst is one wake-up at once and one at its end. The debounce of §9.2 is per opened address, so a
   phone in several busy groups isn't woken once for each. A job holds the sealed address and the
@@ -2486,6 +2496,14 @@ address with it, on the anonymous connection of §6, for one group at one revisi
 - **Refused addresses.** The push service remembers, hashed and in memory, an address the provider no
   longer knows. It can't delete the registry's copy, which goes with the next change or after 30 days
   at most. A wake-up that keeps failing is dropped, not kept as a dead letter.
+- **A look without a wake-up.** A phone whose one last wake-up was lost has no address left. So its
+  app asks iOS (`BGAppRefreshTask`) or Android (`JobScheduler`) for a moment, a random 4 to 8 hours
+  after the last one, reads its groups with the same anonymous reads, shows what it missed and
+  registers again. It makes no connection to `delivery` and sends nothing else. The system decides
+  whether and when it runs. A change of members whose keys still lie in the mailbox can't be followed
+  this way: that waits until the app is woken or opened.
+- **Computers** register nothing and get no pushes. While the app runs in the background it reads each
+  group at a random moment every 30 to 90 seconds; in front, the open group every 2 seconds.
 
 See [registration](../crates/app-core/src/mls/private/wake.rs), the [wake-up task](../services/api/src/group_wake.rs)
 and the [tests over real services](../crates/songbird-ffi/tests/group_notifications.rs).

@@ -120,9 +120,10 @@ The simulator shows these and the website says so. They are decisions for the ma
 Checked again on 2026-12-29 with the fixes: 36 of 36 scenarios, the same bytes natively and as
 WebAssembly, 10 of 10 planted mistakes caught, and 100,000 random runs without a failure. The page
 played all 36 to the end in Chromium on a Mac, 33 of them with the native digest; the other three are
-those named above. This is [the published run](../../apps/site/evidence/2026-12-29.json). What is
-left of the first point waits for a decision in
-[its proposal](../proposals/private-group-notifications.md).
+those named above. What was left of the first point was decided and built the same day
+([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
+scenarios and one more planted mistake. [The published run](../../apps/site/evidence/2026-12-29.json)
+includes them.
 
 ## Gates
 

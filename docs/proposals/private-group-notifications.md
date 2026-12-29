@@ -29,7 +29,7 @@ A release build stops until `config/testflight/push-public.hex` holds the push s
 1. **Register.** After each change it has verified, an app seals its push address to the push
    service's public key and registers it for the group's current revision, after a random delay of up
    to 30 seconds. The address is padded to one fixed length: unpadded, its length tells an iPhone from
-   an Android phone. A muted, archived or left chat registers nothing.
+   an Android phone. An archived or left chat registers nothing. (A muted one did too until B below.)
 2. **Wake.** A new entry that is worth a notice queues one job per address. A job holds the sealed
    address and the hash it is bound to, never the group ID. Jobs start at random times within 2
    seconds, and an address gets at most two pushes for a burst: one at once and one at its end.
@@ -70,32 +70,39 @@ No new dependency.
 
 ## What stays imperfect
 
-- If the last wake after a member change is lost, that phone stays silent for that group until its app
-  opens. Keeping addresses across changes would fix this, but the server would need a lasting
+- If the last wake after a member change is lost, that phone has no address left. It looks by itself a
+  few times a day (D below), but can't follow a change whose keys still lie in its mailbox. Keeping addresses across changes would fix this, but the server would need a lasting
   pseudonym for each member's device, and would see who is removed. Not recommended.
 - An iPhone cannot drop a push. A wake with nothing to show repeats the last notice without a sound,
   as muted chats do now. Apple's notification filtering entitlement solves it; Apple must grant it.
 - A group has at most 1,024 addresses. Devices past that are not notified.
-- A muted group's calls don't ring a closed phone, because a muted group registers nothing.
 - Reactions don't wake a closed phone.
 - A server of one's own has no push key in the app, so its groups don't wake closed phones.
 
-## Proposed next, waiting for a yes
+## Decided on 2026-12-29
 
-Three of the limits above remain: reactions and a muted group's calls, computers, and a lost last
-wake-up. Two more concern other mail: story replies, and what arrives as an app closes. None of them
-can be closed without someone seeing something new, so **nothing here is built**. Each can be approved
-by itself.
+Three limits remained after the first part: reactions and a muted group's calls, computers, and a lost
+last wake-up. Two more concerned other mail: story replies, and what arrives as an app closes. The
+maintainer approved **B to G**, which are built as described here, and declined **A**.
 
-| | What it would do | What would newly be seen, and by whom | Cost to the person | Advice |
+| | What it does | What is newly seen, and by whom | Cost to the person | Decision |
 | --- | --- | --- | --- | --- |
-| A | A reaction wakes phones | The api can't be told whose message it is without learning which address is the author's. So every reaction would wake **every** member's phone. The api, Apple and Google would see many more wake-ups, and through them when a group is lively | Battery on every phone, for something only one person wants to know | **No.** It shows at the next wake-up, as now |
-| B | A muted group's call rings a closed phone | A muted group leaves an address like any other, and the phone decides by itself to stay quiet. The api sees one more address per muted phone and the network address of that closed phone when it reads. In exchange it can no longer tell that someone muted the group | More wake-ups for muted groups. On an iPhone each repeats the last notice without a sound, as muted one-to-one chats do, until Apple grants the filtering entitlement | **Yes** |
-| C | A computer shows group notices while its app runs in the background | The app reads each group about once a minute, at random moments. The api sees these anonymous reads, and so that a computer at that network address is on and follows that group | Notices up to a minute late. A call may be over before it is seen. Nothing when the app is quit | **Yes** |
-| D | A phone whose last wake-up was lost recovers by itself | The phone looks at its groups a few times a day, when iOS or Android lets it. The api sees a closed phone's network address read a group without a wake-up before it | Little battery. iOS decides when, and may not run it for an app that is rarely used | **Yes** |
-| E | A reply to a story wakes a closed phone, like any message | The envelope is no longer marked silent. The api and the push service see one more ordinary wake-up. A story reply then looks like every other message, which hides more than it shows | One notice per reply | **Yes** |
-| F | The text field of `StoryResponse` goes away | Nothing. This is a change of the wire format: today's apps send no text there | None | **Yes**, before launch |
-| G | Mail handed to an app just as it closes still gives a notice | When a connection ends with mail it didn't confirm, and the device isn't back within a few seconds, delivery queues the ordinary wake-up. Delivery knows about that mail today. Apple, Google or the push service see one more ordinary wake-up, a few seconds after an app closed | None. Usually it is the notice the person expects | **Yes** |
+| A | A reaction wakes phones | The api can't be told whose message it is without learning which address is the author's. So every reaction would wake **every** member's phone. The api, Apple and Google would see many more wake-ups, and through them when a group is lively | Battery on every phone, for something only one person wants to know | **Declined.** It shows at the next wake-up |
+| B | A muted group's call rings a closed phone | A muted group leaves an address like any other, and the phone decides by itself to stay quiet. The api sees one more address per muted phone and the network address of that closed phone when it reads. In exchange it can no longer tell that someone muted the group | More wake-ups for muted groups. On an iPhone each repeats the last notice without a sound, as muted one-to-one chats do, until Apple grants the filtering entitlement | **Built** |
+| C | A computer shows group notices while its app runs in the background | The app reads each group about once a minute, at random moments. The api sees these anonymous reads, and so that a computer at that network address is on and follows that group | Notices up to a minute late. A call may be over before it is seen. Nothing when the app is quit | **Built** |
+| D | A phone whose last wake-up was lost recovers by itself | The phone looks at its groups a few times a day, when iOS or Android lets it. The api sees a closed phone's network address read a group without a wake-up before it | Little battery. iOS decides when, and may not run it for an app that is rarely used | **Built** |
+| E | A reply to a story wakes a closed phone, like any message | The envelope is no longer marked silent. The api and the push service see one more ordinary wake-up. A story reply then looks like every other message, which hides more than it shows | One notice per reply | **Built** |
+| F | The text field of `StoryResponse` goes away | Nothing. This is a change of the wire format: today's apps send no text there | None | **Built** |
+| G | Mail handed to an app just as it closes still gives a notice | When a connection ends with mail it didn't confirm, and the device isn't back within a few seconds, delivery queues the ordinary wake-up. Delivery knows about that mail today. Apple, Google or the push service see one more ordinary wake-up, a few seconds after an app closed | None. Usually it is the notice the person expects | **Built** |
+
+What building them showed:
+
+- D makes no connection to delivery, because that would show delivery a closed phone coming by itself.
+  So it can't fetch keys that wait there. Letting it connect would close that last gap and needs its own
+  yes.
+- G covers mail with the server's stamp. A call's offer, or keys, handed over as an app closes don't
+  bring a wake-up of their own, and a delivery node that crashes forgets its waits.
+- Services that were stopping dropped the wake-ups they still held back. They now queue them first.
 
 Not proposed, because each shows more than it is worth:
 

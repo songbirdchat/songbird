@@ -102,11 +102,16 @@ cargo xtask sim export --public --evidence target/sim/evidence.json \
 These are how the product works now. The website says so where a visitor would run into them.
 
 - Wake-ups for group messages go to the phones that left an address for the group's current members.
-  The rule `closed-phone-woken` says that a closed phone is woken for a message worth a notice. It
-  asks nothing of a phone whose own last wake-up was lost: that one stays silent for the group until
-  it is woken for something else or opened. Computers get no wake-ups.
-- A message that reaches an open connection just before the app closes, unread, wakes nobody. It shows
-  at the next wake-up or when the app is opened.
+  The rule `closed-phone-woken` says that a closed phone is woken for a message worth a notice, also
+  one that was on its way as the app closed. It asks nothing of a phone whose own last wake-up was
+  lost: that one looks by itself, and only the phone's system decides when. So a look is a command
+  (`look`), and nothing in a run counts on one.
+- Keys that reach an open connection just before the app closes, unread, wake nobody. They are read at
+  the next wake-up or when the app is opened. A delivery service that crashes forgets which mail it
+  had just handed over.
+- Computers get no wake-ups. One whose app is behind other windows (`background`) looks at each group
+  every 30 to 90 seconds.
+- Muting, stories and what a notice says are not modelled. The tests over real services cover them.
 - A device that was away for more than 30 days misses a group's entries that have been deleted. When
   that is certain, the chat says that messages are missing, and nothing newer is read or sent until
   someone adds the device again. When it can't be known, the chat says that they may be missing.
