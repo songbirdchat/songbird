@@ -92,7 +92,8 @@ def every_written_scenario_ends_as_it_does_elsewhere(d):
             assert o == "passed" and quiet, (s, o, quiet)
             assert re.fullmatch(r"[0-9a-f]{32}", str(digest)), digest
             ran[s] = digest
-    assert len(ran) == 30, len(ran)
+    written = {f.stem for f in (HERE.parents[2] / "tests/simulation/scenarios").glob("*.json")}
+    assert set(ran) == written, written ^ set(ran)
     out = os.environ.get("DIGESTS")
     if out:
         there = Path(out)
