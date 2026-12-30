@@ -25,13 +25,16 @@ public Git repository with these settings:
 | Build pack | Dockerfile, at `/deploy/site/Dockerfile`, base directory `/` |
 | Port | 8080 |
 | Domain | `https://songbird.chat` |
+| Advanced: container naming | One consistent name, so no rolling update |
 | Advanced: build arguments | Managed manually in Dockerfile |
 | Advanced: source commit availability | Available during build. The build stops without it: every page names its revision |
 
 The domain has one A record, the server's address, DNS only. `/pack` and the two files under
 `/.well-known/` still go to `api`: their route in `deploy/dev-vps/setup.sh` is the more exact one.
 
-A new deployment replaces the files at once, so a tab that is still open may have to be reloaded.
+With two versions side by side, a page of one asks the other for its scripts and stays empty. So the
+old container stops before the new one starts, and the site is away for a few seconds. A tab that was
+open may have to be reloaded.
 
 ## Publish elsewhere
 
