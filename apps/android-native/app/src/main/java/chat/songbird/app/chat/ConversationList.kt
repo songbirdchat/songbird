@@ -108,12 +108,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import chat.songbird.app.chats.StoryViewer
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
+import chat.songbird.app.core.firstWord
 import chat.songbird.app.you.SettingsIndex
 import chat.songbird.app.you.Shield
 import chat.songbird.app.calls.callDirection
@@ -127,6 +129,7 @@ import chat.songbird.core.PackKind
 import chat.songbird.core.SecurityLine
 import chat.songbird.core.SecurityLineKind
 import chat.songbird.core.SceneFrame
+import chat.songbird.core.Theme
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.Glyph
@@ -139,6 +142,7 @@ import chat.songbird.design.SBSheet
 import chat.songbird.design.SBText
 import chat.songbird.design.rememberOwnedText
 import chat.songbird.design.Spinner
+import chat.songbird.design.SongbirdTheme
 import chat.songbird.design.Tokens
 import chat.songbird.design.sb
 import chat.songbird.design.sbStyle
@@ -307,6 +311,12 @@ fun MessageList(
     // Opened at the end: once laid out with its rows, the list stands on the newest, then older
     // pages may load.
     var settled by remember { mutableStateOf(false) }
+    state.story?.let { story ->
+        val mine = story.author.contentEquals(AppModel.account?.id)
+        SongbirdTheme(Theme.DARK) {
+            StoryViewer(if (mine) "Your story" else AppModel.name(story.author), listOf(story), mine, refresh = {}, add = null) { state.story = null }
+        }
+    }
     LaunchedEffect(Unit) {
         list.scrollToItem(0)
         settled = true
@@ -579,6 +589,7 @@ private fun MessageRow(state: ConversationState, row: ListRow.Message, group: Bo
                 MessageBubble(
                     item, group, ink, row.latestMine,
                     onJump = { id -> scope.launch { state.reveal(id) } },
+                    onStory = { state.story = it },
                     bubbleModifier = state.sendMotion.bubble(motionKey, m.isTextBody).holdToOpen(canAct) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         menu = true
@@ -774,6 +785,11 @@ fun SecurityNotice(line: SecurityLine, chat: ByteArray, onVerify: (() -> Unit)?)
     when (kind) {
         is SecurityLineKind.TimerChanged -> Quiet(Icon.Timer, timerWords(kind.secs, if (kind.mine) null else line.who.ifEmpty { AppModel.name(chat) }))
         SecurityLineKind.NudgeSent -> Quiet(Icon.Zap, "You sent a nudge")
+        is SecurityLineKind.Missed -> Quiet(
+            Icon.Alert,
+            if (kind.certain) "Messages are missing here. Songbird keeps group messages for 30 days, and these were deleted before this phone could get them."
+            else "Messages may be missing here. This phone was away for more than 30 days, and Songbird keeps group messages for 30 days.",
+        )
         SecurityLineKind.NudgeReceived -> Quiet(Icon.Zap, "${AppModel.name(chat)} sent you a nudge")
         // A scene set for both people: theirs can be swapped for this account's own.
         is SecurityLineKind.SceneChanged -> {
@@ -945,7 +961,7 @@ fun TypingBubble(ink: BubbleInk, typists: List<ByteArray> = emptyList(), line: S
             val one = typists.singleOrNull()
             Text(
                 if (one != null) AppModel.name(one)
-                else shown.joinToString(", ") { AppModel.firstName(AppModel.name(it)) } + if (more > 0) " +$more" else "",
+                else shown.joinToString(", ") { firstWord(AppModel.name(it)) } + if (more > 0) " +$more" else "",
                 style = sbStyle(SBText.Caption, FontWeight.SemiBold),
                 color = if (one != null) Legible.sender(t.avatar(one), t.mutedFg, ink.canvas) else t.mutedFg,
                 maxLines = 1,

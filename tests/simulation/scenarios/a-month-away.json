@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "a-month-away",
+  "seed": "82",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "disconnect", "device": "lia.phone"},
+    {"at_ms": 1000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "platform-4", "id": "early"},
+    {"at_ms": 2592100000, "op": "send", "from": "sami.phone", "to": "platform-six", "fixture": "under-the-clock", "id": "late"},
+    {"at_ms": 2678402000, "op": "reconnect", "device": "lia.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "messages_on_lia": 0, "messages_on_noa_phone": 2, "gaps_told": 1}
+}

@@ -96,13 +96,14 @@ fn resolve(keys: &DirectoryKeys) -> impl Fn(&[u8; 16], &[u8]) -> Option<AccountI
 }
 
 fn registered(keys: &Grants, read: [u8; 16]) -> Keys {
-    let [post, edit, add, members, admin] = keys.public();
+    let [post, edit, add, members, ask, admin] = keys.public();
     Keys {
         read: Keys::read_hash(&read),
         post,
         edit,
         add,
         members,
+        ask,
         admin,
     }
 }
@@ -162,6 +163,7 @@ fn transfer(
     assert!(grants.countersign(b"rotate").is_err());
     assert!(grants.sign(Class::Members, b"remove").is_err());
     assert!(grants.sign(Class::Add, b"add").is_ok());
+    assert!(grants.sign(Class::Ask, b"ask").is_ok());
     grants
 }
 
@@ -575,6 +577,7 @@ async fn correct(
         resolve(dir),
     )
     .unwrap();
+    let body = sealed(&body);
     let new = Grants::generate().unwrap();
     let change = Change {
         class: Class::Members,
@@ -612,17 +615,13 @@ async fn post(
         .unwrap()
         .position;
     assert_eq!(p.seq, 4);
-    use songbird_accounts::{private_log::wake, push_token};
+    use songbird_accounts::push_token::{self, Registration};
     let (secret, public) = push_token::key_pair(&random::<32>().unwrap()).unwrap();
-    let ctx = wake::context(&G, p.rev);
-    let sealed = push_token::seal(
-        &public,
-        &ctx,
-        &push_token::Registration::Fcm {
-            token: "synthetic".into(),
-        },
-    )
-    .unwrap();
+    let ctx = push_token::wake_context(&G, p.rev);
+    let phone = Registration::Fcm {
+        token: "synthetic".into(),
+    };
+    let sealed = push_token::seal_wake(&public, &ctx, &phone).unwrap();
     r.private_wake(&G, p.rev, &read(&a.mls, ga), &sealed)
         .await
         .unwrap();
@@ -637,12 +636,11 @@ async fn post(
     r.private_post(&G, p, &wire, &retry.signature)
         .await
         .unwrap();
-    let handles = r.private_wakes(&G, p.rev).await.unwrap();
-    assert_eq!(handles.len(), 1);
+    let set = r.private_wakes(&G).await.unwrap().unwrap();
+    assert_eq!((set.bind, set.addresses.len()), (ctx, 1));
     assert_eq!(
-        songbird_push::private_wake::dispatch(&secret, &ctx, &handles[0], &Sink, &Sink, &Sink)
-            .await,
-        songbird_push_providers::Outcome::Delivered
+        push_token::open_wake(&secret, &set.bind, &set.addresses[0]).unwrap(),
+        phone
     );
     let record = r
         .private_record(&G, p.epoch, 5, &read(&a.mls, ga))
@@ -709,19 +707,6 @@ async fn post(
     );
     assert_eq!(receiver.edit(7).unwrap().unwrap().as_slice(), b"settings");
     assert_eq!(Checkpoint::load(G, &store).unwrap().checkpoint.seq, 7);
-}
-
-struct Sink;
-impl songbird_push_providers::Provider for Sink {
-    async fn send(&self, t: &songbird_push_providers::Target) -> songbird_push_providers::Outcome {
-        assert_eq!(
-            t,
-            &songbird_push_providers::Target::Fcm {
-                token: "synthetic".into()
-            }
-        );
-        songbird_push_providers::Outcome::Delivered
-    }
 }
 
 mod large {
@@ -1063,7 +1048,7 @@ async fn fresh_group_recovers_create_and_add_then_exchanges_posts() {
     ));
     assert!(!app.is_group(&G));
     let mut app = Messenger::open(app.store, large::Objects::default(), None).unwrap();
-    assert!(app.retry_private_invitations().unwrap().is_empty());
+    assert!(app.retry_private_invitations().await.unwrap().is_empty());
     assert!(!app.is_group(&G));
     app.store.pin_account(&c.local.account, &[12; 32]).unwrap();
     app.store
@@ -1073,8 +1058,8 @@ async fn fresh_group_recovers_create_and_add_then_exchanges_posts() {
             &[(c.local.device, c.local.identity.public())],
         )
         .unwrap();
-    assert_eq!(app.retry_private_invitations().unwrap(), vec![G]);
-    assert!(app.retry_private_invitations().unwrap().is_empty());
+    assert_eq!(app.retry_private_invitations().await.unwrap(), vec![G]);
+    assert!(app.retry_private_invitations().await.unwrap().is_empty());
     assert!(app.is_group(&G));
     assert!(matches!(
         app.receive(&frame).await.unwrap(),
@@ -1179,7 +1164,8 @@ mod native {
         #[default]
         Online,
         CompetingPost,
-        Maintenance,
+        /// Every invitation is answered.
+        Steady,
         BeforePost,
         AfterPost,
     }
@@ -1188,7 +1174,6 @@ mod native {
         race: &'a RefCell<Option<Vec<u8>>>,
         outage: &'a std::cell::Cell<Outage>,
         reg: &'a Registry,
-        sender: &'a Device,
         recipient: &'a Device,
         packages: Vec<u8>,
         list: Vec<u8>,
@@ -1256,22 +1241,11 @@ mod native {
                 return Ok((200, vec![]));
             }
             if f.kind == rpc::WELCOME {
-                if self.outage.get() == Outage::Maintenance {
-                    let dest = if f.target == self.sender.local.device {
-                        self.sender
-                    } else {
-                        self.recipient
-                    };
-                    assert_eq!(f.target, dest.local.device);
-                    let frame = mailbox(dest, f.payload.strip_prefix(&[0, 0]).unwrap()).await;
-                    self.sent.borrow_mut().push(frame);
-                    return Ok((204, vec![]));
-                }
                 assert_eq!(f.target, self.recipient.local.device);
                 let sealed = f.payload.strip_prefix(&[0, 0]).unwrap();
                 let delivered = mailbox(self.recipient, sealed).await;
                 self.sent.borrow_mut().push(delivered);
-                if matches!(self.sent.borrow().len(), 1 | 3 | 4) {
+                if self.sent.borrow().len() == 1 && self.outage.get() != Outage::Steady {
                     return Err(Error::Network);
                 }
                 return Ok((204, vec![]));
@@ -1346,7 +1320,7 @@ mod native {
         }
         .sign(&b.local.account, &key)
         .unwrap();
-        let outage = std::cell::Cell::new(Outage::Maintenance);
+        let outage = std::cell::Cell::new(Outage::Steady);
         let race = RefCell::new(None);
         let net = || {
             let package = package_for(&b);
@@ -1354,7 +1328,6 @@ mod native {
                 race: &race,
                 outage: &outage,
                 reg: &reg,
-                sender: &a,
                 recipient: &b,
                 sent: &sent,
                 list: list.clone(),
@@ -1442,7 +1415,6 @@ mod native {
             race: &race,
             outage: &outage,
             reg: &reg,
-            sender: &a,
             recipient: &b,
             sent: &sent,
             list: list.clone(),
@@ -1583,60 +1555,29 @@ mod native {
         }
         store.put_secret(&key, &ages).unwrap();
     }
+    /// Bob's keys are due. He asks in the group's log, nobody is written to for it, and he goes on
+    /// writing until Alice answers.
     async fn refresh_cycle<'a>(
         alice: &mut Messenger<Bridge<'a>>,
         mut bob: Messenger<Bridge<'a>>,
         net: Bridge<'a>,
         sent: &RefCell<Vec<Vec<u8>>>,
     ) -> Messenger<Bridge<'a>> {
-        let outage = net.outage;
-        let receive = || [WELCOME.as_slice(), &sent.borrow_mut().pop().unwrap()].concat();
         bob.refresh_private_group(G).await.unwrap();
         age_leaves(&bob.store, 30);
-        outage.set(Outage::Maintenance);
-        bob.refresh_private_group(G).await.unwrap();
-        assert_eq!(sent.borrow().len(), 3);
-        let probe = receive();
-        // An offline admin must not stop application sends.
-        outage.set(Outage::Online);
-        let id = bob.send_group_text(&G, "before readiness").await.unwrap();
-        alice.sync_private_group(G).await.unwrap();
-        assert!(
-            alice
-                .store
-                .message(&2u128.to_be_bytes(), &id)
-                .unwrap()
-                .is_some()
-        );
-        outage.set(Outage::Maintenance);
-        alice.receive(&probe).await.unwrap();
-        alice.refresh_private_group(G).await.unwrap();
-        bob.receive(&receive()).await.unwrap();
         assert!(bob.refresh_private_group(G).await.unwrap());
-        let proposal = receive();
-        outage.set(Outage::Online);
-        let pending = bob.send_group_text(&G, "after readiness").await.unwrap();
+        let waiting = bob.send_group_text(&G, "while it waits").await.unwrap();
         let mut bob = Messenger::open(bob.store, net, None).unwrap();
-        assert!(matches!(
-            bob.sync_private_group(G).await.unwrap(),
-            private::delivery::Next::WaitingForGrant
-        ));
-        outage.set(Outage::Maintenance);
-        alice.receive(&proposal).await.unwrap();
-        assert!(alice.refresh_private_group(G).await.unwrap());
-        bob.receive(&receive()).await.unwrap();
-        outage.set(Outage::Online);
         bob.sync_private_group(G).await.unwrap();
         alice.sync_private_group(G).await.unwrap();
-        assert_eq!(
-            alice
-                .store
-                .message(&2u128.to_be_bytes(), &pending)
-                .unwrap()
-                .unwrap()
-                .text,
-            "after readiness"
-        );
+        assert!(alice.refresh_private_group(G).await.unwrap());
+        bob.sync_private_group(G).await.unwrap();
+        let after = bob.send_group_text(&G, "with new keys").await.unwrap();
+        alice.sync_private_group(G).await.unwrap();
+        for (id, text) in [(waiting, "while it waits"), (after, "with new keys")] {
+            let row = alice.store.message(&2u128.to_be_bytes(), &id).unwrap();
+            assert_eq!(row.unwrap().text, text);
+        }
         assert_eq!(sent.borrow().len(), 2);
         bob
     }
@@ -1737,36 +1678,21 @@ mod native {
         net: Bridge<'a>,
     ) {
         use songbird_groups::roles::Role;
-        // The log accepted the change, but its mailbox acknowledgement was lost.
-        assert!(matches!(
-            alice.set_role(&G, &b.local.account, Role::Admin).await,
-            Err(Error::Network)
-        ));
+        // Bob's message takes the place in the log. The change is made at the next one.
+        alice
+            .set_role(&G, &b.local.account, Role::Admin)
+            .await
+            .unwrap();
         let mut alice = Messenger::open(alice.store, net, None).unwrap();
-        assert!(alice.outbox_waits().unwrap());
-        assert!(matches!(alice.flush_queued().await, Err(Error::Network)));
-        assert!(matches!(
-            bob.sync_private_group(G).await.unwrap(),
-            private::delivery::Next::WaitingForGrant
-        ));
-        assert_eq!(bob.group_kind(&G).unwrap().2, Role::Member);
-        // Reading the log must not be coupled to a failed mailbox.
         alice.sync_private_group(G).await.unwrap();
-        assert_eq!(sent.borrow().len(), 4);
-        alice.flush_queued().await.unwrap();
         assert!(!alice.outbox_waits().unwrap());
-        assert_eq!(sent.borrow().len(), 5);
-        assert!(sent.borrow()[2..].windows(2).all(|p| p[0] == p[1]));
-        let packet = [WELCOME.as_slice(), &sent.borrow()[4]].concat();
-        bob.receive(&packet).await.unwrap();
         bob.sync_private_group(G).await.unwrap();
         assert_eq!(bob.group_kind(&G).unwrap().2, Role::Admin);
         alice.refresh_private_group(G).await.unwrap();
         age_leaves(&alice.store, 30);
         assert!(alice.refresh_private_group(G).await.unwrap());
-        assert_eq!(sent.borrow().len(), 6);
-        let frame = [WELCOME.as_slice(), &sent.borrow()[5]].concat();
-        bob.receive(&frame).await.unwrap();
+        // Nothing was sent to him for any of it: each change carries what he needs.
+        assert_eq!(sent.borrow().len(), 2);
         bob.sync_private_group(G).await.unwrap();
         assert!(bob.in_group(&G).unwrap());
         alice.refresh_private_group(G).await.unwrap();

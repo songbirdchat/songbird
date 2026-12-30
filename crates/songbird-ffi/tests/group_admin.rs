@@ -392,3 +392,210 @@ async fn group_creation_limit_is_distinct_from_being_offline() {
     }
     phone.stop().await;
 }
+
+/// Cy hasn't accepted Ana when she makes a group with Cy in it. Everyone else has a group that
+/// works, and Cy joins it as it is by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_invitation_leaves_the_group_usable() {
+    let Some(stack) = servers().await else {
+        eprintln!("skipped: the compose stack's settings aren't in the environment");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
+    let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
+    let mut cy = Phone::start("cy", data.path().join("cy"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    let a = ana.register(&format!("ana{suffix}")).await;
+    let b = ben.register(&format!("ben{suffix}")).await;
+    let c = cy.register(&format!("cy{suffix}")).await;
+    // Everyone has found the others. Ana is Ben's contact, and nobody is Cy's.
+    for p in [&ana, &ben, &cy] {
+        p.core.set_app_focused(true);
+        p.core
+            .set_profile(p.name.to_owned(), String::new())
+            .await
+            .unwrap();
+        for who in ["ana", "ben", "cy"].iter().filter(|who| **who != p.name) {
+            p.core.find(format!("{who}{suffix}")).await.unwrap();
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    ana.core
+        .send_text(b.id, "hello".into(), None)
+        .await
+        .unwrap();
+    ben.receives(a.id).await;
+    ben.core.accept_request(a.id).await.unwrap();
+    ana.core
+        .send_text(c.id, "hello".into(), None)
+        .await
+        .unwrap();
+    cy.receives(a.id).await;
+
+    let g = ana
+        .core
+        .create_group("Trip".into(), vec![b.id, c.id])
+        .await
+        .unwrap();
+    ben.event(30, joined(g)).await;
+    let pending = async |p: &Phone| p.core.group_info(g).await.unwrap().invitations_pending;
+    assert!(pending(&ana).await);
+    ana.core
+        .create_group_link(g, false, 86_400, 0)
+        .await
+        .expect("a link, although Cy hasn't answered");
+    ana.core.set_role(g, b.id, Role::Admin).await.unwrap();
+    ana.core
+        .send_text(g, "while Cy thinks about it".into(), None)
+        .await
+        .unwrap();
+    ben.receives(a.id).await;
+    assert!(pending(&ana).await);
+
+    // The app is closed and opened, and only then does Cy accept Ana.
+    let ana = ana.restart(ep).await;
+    ana.core.set_app_focused(true);
+    cy.core.accept_request(a.id).await.unwrap();
+    cy.event(30, joined(g)).await;
+    cy.core.open_chat(g, 50).await.unwrap();
+    cy.conversation_until(|all| {
+        all.iter()
+            .any(|m| text(m) == "while Cy thinks about it")
+            .then_some(())
+    })
+    .await;
+    eventually("the invitation to be taken", 30, async || {
+        (!pending(&ana).await).then_some(())
+    })
+    .await;
+    assert_eq!(cy.core.group_info(g).await.unwrap().members.len(), 3);
+
+    for p in [ana, ben, cy] {
+        p.stop().await;
+    }
+}
+
+/// Cy knows Ana and not Ben, whom Ana made an administrator. The service hands Cy nothing that
+/// Ben sends him, and yet Cy follows what Ben changes, also with his app closed meanwhile, and
+/// can leave the group, also when only administrators write, with nobody but Ben there to see to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_administrator_nobody_knows_loses_nobody() {
+    let Some(stack) = servers().await else {
+        eprintln!("skipped: the compose stack's settings aren't in the environment");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
+    let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
+    let mut cy = Phone::start("cy", data.path().join("cy"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    let a = ana.register(&format!("ana{suffix}")).await;
+    let b = ben.register(&format!("ben{suffix}")).await;
+    let c = cy.register(&format!("cy{suffix}")).await;
+    for p in [&ana, &ben, &cy] {
+        p.core.set_app_focused(true);
+        p.core
+            .set_profile(p.name.to_owned(), String::new())
+            .await
+            .unwrap();
+    }
+    // Everyone has found the others. That makes nobody a contact.
+    for p in [&ana, &ben, &cy] {
+        for who in ["ana", "ben", "cy"].iter().filter(|who| **who != p.name) {
+            p.core.find(format!("{who}{suffix}")).await.unwrap();
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for (p, id) in [(&mut ben, b.id), (&mut cy, c.id)] {
+        ana.core.send_text(id, "hello".into(), None).await.unwrap();
+        p.receives(a.id).await;
+        p.core.accept_request(a.id).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let g = ana
+        .core
+        .create_group("Trip".into(), vec![b.id, c.id])
+        .await
+        .unwrap();
+    ben.event(30, joined(g)).await;
+    cy.event(30, joined(g)).await;
+    ana.core.set_role(g, b.id, Role::Admin).await.unwrap();
+    let role = async |p: &Phone, who: [u8; 16]| {
+        let info = p.core.group_info(g).await.unwrap();
+        let member = info.members.iter().find(|m| m.account == who);
+        member.map(|m| m.role)
+    };
+    eventually("Ben to be an administrator", 30, async || {
+        (role(&ben, b.id).await == Some(Role::Admin)).then_some(())
+    })
+    .await;
+
+    // Cy's app is open for one change, and closed for the next.
+    let rules = |admins_add| GroupPolicy {
+        admins_send: false,
+        admins_add,
+        admins_edit: true,
+        admins_call: false,
+        approval: false,
+    };
+    ben.core.set_group_policy(g, rules(true)).await.unwrap();
+    ben.core
+        .send_text(g, "I tidied up the rules".into(), None)
+        .await
+        .unwrap();
+    cy.receives(b.id).await;
+    let closed = cy.close().await;
+    ben.core.set_role(g, c.id, Role::Moderator).await.unwrap();
+    ben.core.set_group_policy(g, rules(false)).await.unwrap();
+    ben.core
+        .send_text(g, "and once more".into(), None)
+        .await
+        .unwrap();
+    let mut cy = closed.open(ep).await;
+    cy.receives(b.id).await;
+    assert_eq!(role(&cy, c.id).await, Some(Role::Moderator));
+    cy.core
+        .send_text(g, "I can write".into(), None)
+        .await
+        .unwrap();
+    ben.receives(c.id).await;
+    ana.receives(c.id).await;
+
+    // Cy may only read from now on, and Ana's app is closed: Ben alone sees to it that Cy is out.
+    let quiet = GroupPolicy {
+        admins_send: true,
+        ..rules(false)
+    };
+    ben.core.set_group_policy(g, quiet).await.unwrap();
+    eventually("Cy to see that only administrators write", 30, async || {
+        let info = cy.core.group_info(g).await.ok()?;
+        info.policy.admins_send.then_some(())
+    })
+    .await;
+    let ana = ana.close().await;
+    cy.core.leave_group(g).await.unwrap();
+    eventually("Cy to be out", 60, async || {
+        role(&ben, c.id).await.is_none().then_some(())
+    })
+    .await;
+    let mut ana = ana.open(ep).await;
+    ben.core
+        .send_text(g, "just the two of us".into(), None)
+        .await
+        .unwrap();
+    ana.receives(b.id).await;
+    assert_eq!(role(&ana, c.id).await, None);
+
+    for p in [ana, ben, cy] {
+        p.stop().await;
+    }
+}

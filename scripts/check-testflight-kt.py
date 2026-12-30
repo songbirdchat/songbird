@@ -23,6 +23,17 @@ TOKEN = PINS.with_name("token-1.hex").read_text().strip()
 TOKEN_HASH = "7a440337800356777500eb942684687ff384de272773cbf8af55f823665775b3"
 
 
+# The push service's public key. Phones seal their push addresses to it, one for each private
+# group. Without it a closed app is never told about a message in one, and nothing says so.
+PUSH = PINS.with_name("push-public.hex").read_text().strip()
+
+
+def verify_push(key):
+    if not re.fullmatch(r"[a-f0-9]{64}", key) or len(set(key)) == 1:
+        sys.exit("config/testflight/push-public.hex must hold the push service's public key: "
+                 "the push_public_key of the deployment, 64 hex digits (docs/RUNBOOKS/delivery.md)")
+
+
 def verify_token(key):
     if (not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key)
             or hashlib.sha256(bytes.fromhex(key)).hexdigest() != TOKEN_HASH):
@@ -134,6 +145,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="check the linked Songbird.app bundle")
     parser.add_argument("--aab", type=Path, help="check the Play internal testing bundle")
+    parser.add_argument("--push-key", action="store_true",
+                        help="also require the push service's key, as every release build does")
     parser.add_argument("--live", action="store_true", help="compare against the unsigned API")
     args = parser.parse_args()
     verify_token(TOKEN)
@@ -143,6 +156,9 @@ if __name__ == "__main__":
     if supplied != (None, None):
         verify(supplied)
     print("TestFlight public transparency and token pins verified")
+    if args.push_key or args.app or args.aab:
+        verify_push(PUSH)
+        print("Push service key present")
     if args.app:
         check_app(args.app, manifest)
         print("Reviewed manifest present in Songbird and SongbirdNotify")

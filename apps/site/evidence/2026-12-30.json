@@ -1,0 +1,768 @@
+{
+  "format": 1,
+  "id": "2026-12-30",
+  "date": "2026-12-30",
+  "build": {
+    "revision": "37214a51b26f2db95c3152e80d5156d8a61541af",
+    "modified": false,
+    "engine": 1,
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "machine": "one Mac with an Apple M5 Pro and 48 GB, with the services in containers",
+  "scenarios": [
+    {
+      "id": "a-busy-computer",
+      "seed": "32",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 92,
+      "virtual_ms": 9100,
+      "trace": "772997539778581edac76bac83490df9"
+    },
+    {
+      "id": "a-damaged-photo",
+      "seed": "72",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 48,
+      "virtual_ms": 18153,
+      "trace": "9fab98cf223d0b77ee50799b6d8015a9"
+    },
+    {
+      "id": "a-full-window",
+      "seed": "42",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 5226,
+      "virtual_ms": 59177,
+      "trace": "8cce4390694c3b4af0c25773a6ecce02"
+    },
+    {
+      "id": "a-month-away",
+      "seed": "82",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 146,
+      "virtual_ms": 2678431727,
+      "trace": "8bd514365b0a8162fb2a5a5081588a84"
+    },
+    {
+      "id": "a-new-face",
+      "seed": "52",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 165,
+      "virtual_ms": 44678,
+      "trace": "822d16a1ad6393055fa6e7a1e8636d85"
+    },
+    {
+      "id": "a-slow-phone",
+      "seed": "41",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 2560,
+      "virtual_ms": 60000,
+      "trace": "4b6242992851685eb5601f8712f40b76"
+    },
+    {
+      "id": "a-smaller-group",
+      "seed": "51",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 163,
+      "virtual_ms": 29520,
+      "trace": "0887e389a2140c679a1083f9d585a12f"
+    },
+    {
+      "id": "a-tap-on-the-shoulder",
+      "seed": "76",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 162,
+      "virtual_ms": 30396,
+      "trace": "ab5ffb3ef2036f9137e15baac79e3d17"
+    },
+    {
+      "id": "asleep-through-a-change",
+      "seed": "84",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 91,
+      "virtual_ms": 44551,
+      "trace": "47a60dabe29733cfa395e44862a74897"
+    },
+    {
+      "id": "away-and-back-at-once",
+      "seed": "161959",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 56,
+      "virtual_ms": 120000,
+      "trace": "a31ab5424e17828537247426ed938b0e"
+    },
+    {
+      "id": "back-after-a-month",
+      "seed": "83",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 392,
+      "virtual_ms": 2678464534,
+      "trace": "2e3fbbca9ff538f8c9adb6de3ea6bdb2"
+    },
+    {
+      "id": "behind-other-windows",
+      "seed": "93",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 102,
+      "virtual_ms": 128500,
+      "trace": "1156625962a16c2bac42d1b4eda97e74"
+    },
+    {
+      "id": "closed-as-it-catches-up",
+      "seed": "151854",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 258,
+      "virtual_ms": 29364,
+      "trace": "583582ef443395bbeccffd32843a77cc"
+    },
+    {
+      "id": "closed-too-soon",
+      "seed": "91",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 63,
+      "virtual_ms": 21800,
+      "trace": "afe897f305b62dbb339e78c51c77fd78"
+    },
+    {
+      "id": "did-it-send-after-the-window",
+      "seed": "22",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 52,
+      "virtual_ms": 21701666,
+      "trace": "80a96488d3006e8405055a58d116b1c5"
+    },
+    {
+      "id": "did-it-send",
+      "seed": "21",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 45,
+      "virtual_ms": 6073,
+      "trace": "59c8a5ba3129087aac301f71ba9aa20a"
+    },
+    {
+      "id": "four-weeks-asleep",
+      "seed": "86",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 109,
+      "virtual_ms": 2419204875,
+      "trace": "8028db7a601f43e14f0780f4040c8feb"
+    },
+    {
+      "id": "group-video",
+      "seed": "75",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 220,
+      "virtual_ms": 154000,
+      "trace": "3763c29f8dbb0d62010f276cf9e00878"
+    },
+    {
+      "id": "left-too-long",
+      "seed": "81",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 53,
+      "virtual_ms": 2678419500,
+      "trace": "d5acc46fba75475f0a6a7342304fe21e"
+    },
+    {
+      "id": "lost-ack-one-copy",
+      "seed": "4207",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 59,
+      "virtual_ms": 4133,
+      "trace": "9953cfaa0d9ef8487272554d4c1c8720"
+    },
+    {
+      "id": "lost-laptop",
+      "seed": "62",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 161,
+      "virtual_ms": 27611,
+      "trace": "813880d2855ccae42ceed3a3e8799e72"
+    },
+    {
+      "id": "lost-where-only-one-writes",
+      "seed": "91",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 68,
+      "virtual_ms": 119515,
+      "trace": "68656cc4e81237fb46aed19af619a785"
+    },
+    {
+      "id": "missed-call",
+      "seed": "73",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 34,
+      "virtual_ms": 120774,
+      "trace": "f4df22fd57beafed0ab8ba9de3197262"
+    },
+    {
+      "id": "new-laptop",
+      "seed": "61",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 403,
+      "virtual_ms": 47609,
+      "trace": "6c007de7b14d1b96ee584f51ebfbc5f1"
+    },
+    {
+      "id": "no-signal",
+      "seed": "61",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 147,
+      "virtual_ms": 26740,
+      "trace": "719c5a1e1d72483b49153164059b8f2a"
+    },
+    {
+      "id": "one-message-two-screens",
+      "seed": "11",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 87,
+      "virtual_ms": 12192,
+      "trace": "0bd4e683469607dc6971aab14eefc2cd"
+    },
+    {
+      "id": "out-of-order",
+      "seed": "31",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 84,
+      "virtual_ms": 4350,
+      "trace": "97c23e1cd3ef68cb564eb12ceb8e0f9b"
+    },
+    {
+      "id": "out-of-the-call",
+      "seed": "78",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 156,
+      "virtual_ms": 37811,
+      "trace": "08f8b082a85a08e3e46f79bcac67619b"
+    },
+    {
+      "id": "photo-on-a-weak-link",
+      "seed": "71",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 134,
+      "virtual_ms": 203045,
+      "trace": "6949b6b0f923345df9561da64af6a3e1"
+    },
+    {
+      "id": "platform-change",
+      "seed": "604",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 395,
+      "virtual_ms": 55853,
+      "trace": "11544e6a191197ae9b1d3b9aa00cafe3"
+    },
+    {
+      "id": "put-away-mid-change",
+      "seed": "85",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 91,
+      "virtual_ms": 26024,
+      "trace": "5fa5bee20d33a05ed31030244be91d19"
+    },
+    {
+      "id": "read-or-not",
+      "seed": "95",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 198,
+      "virtual_ms": 8756,
+      "trace": "493ead155fbb67e047d2f0d0fe2ee147"
+    },
+    {
+      "id": "removed-as-it-saves",
+      "seed": "144157",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 181,
+      "virtual_ms": 39085,
+      "trace": "0ab073a71331a5802c92120e18559c9f"
+    },
+    {
+      "id": "removed-while-closed",
+      "seed": "1053191",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 157,
+      "virtual_ms": 210733,
+      "trace": "fcad0615c497245088995ae6213de967"
+    },
+    {
+      "id": "rush-hour",
+      "seed": "91",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 3275,
+      "virtual_ms": 21947,
+      "trace": "69369cc80036c416ec47bbb868a2652b"
+    },
+    {
+      "id": "second-thoughts",
+      "seed": "77",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 208,
+      "virtual_ms": 23180,
+      "trace": "3345c9199c939d0980de4dc3c14129eb"
+    },
+    {
+      "id": "slow-to-save",
+      "seed": "82216",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 96,
+      "virtual_ms": 48025,
+      "trace": "6d0b050bc64f7a63bf22f4908f641b89"
+    },
+    {
+      "id": "start-again",
+      "seed": "71",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 85,
+      "virtual_ms": 14095,
+      "trace": "5adfc8c367d9f0c613fdbc5f72efe5ce"
+    },
+    {
+      "id": "switch-here",
+      "seed": "74",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 91,
+      "virtual_ms": 30154,
+      "trace": "1b521691dee519a338f1209a2574d599"
+    },
+    {
+      "id": "the-admin-leaves",
+      "seed": "53",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 63,
+      "virtual_ms": 29613,
+      "trace": "c5058eecc8bb1aa9297af7b1efd283f6"
+    },
+    {
+      "id": "the-last-wake-up-is-lost",
+      "seed": "92",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 187,
+      "virtual_ms": 2178065180,
+      "trace": "f4e6ad13fc27fba210abcc904208d77e"
+    },
+    {
+      "id": "the-store-is-out",
+      "seed": "62",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 158,
+      "virtual_ms": 31585,
+      "trace": "38f515fc302b39bf4c260a461b61e424"
+    },
+    {
+      "id": "two-at-once",
+      "seed": "33",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 209,
+      "virtual_ms": 5127,
+      "trace": "324b01196e1a22d358b4feb458aaed7a"
+    }
+  ],
+  "rehearsals": [
+    {
+      "mistake": "shows-copies",
+      "scenario": "lost-ack-one-copy",
+      "property": "one-copy",
+      "caught": true
+    },
+    {
+      "mistake": "acks-before-saving",
+      "scenario": "out-of-order",
+      "property": "ack-saved",
+      "caught": true
+    },
+    {
+      "mistake": "replies-before-storing",
+      "scenario": "did-it-send",
+      "property": "store-first",
+      "caught": true
+    },
+    {
+      "mistake": "takes-old-lists",
+      "scenario": "lost-laptop",
+      "property": "only-listed-devices",
+      "caught": true
+    },
+    {
+      "mistake": "opens-altered-files",
+      "scenario": "a-damaged-photo",
+      "property": "only-whole-files-open",
+      "caught": true
+    },
+    {
+      "mistake": "rings-whenever",
+      "scenario": "missed-call",
+      "property": "no-stale-ring",
+      "caught": true
+    },
+    {
+      "mistake": "keeps-old-rooms",
+      "scenario": "out-of-the-call",
+      "property": "media-only-in-the-room",
+      "caught": true
+    },
+    {
+      "mistake": "trusts-silence",
+      "scenario": "a-month-away",
+      "property": "no-silent-gap",
+      "caught": true
+    },
+    {
+      "mistake": "forgets-addresses",
+      "scenario": "four-weeks-asleep",
+      "property": "closed-phone-woken",
+      "caught": true
+    },
+    {
+      "mistake": "keys-come-after",
+      "scenario": "the-admin-leaves",
+      "property": "progress",
+      "caught": true
+    },
+    {
+      "mistake": "forgets-closing",
+      "scenario": "closed-too-soon",
+      "property": "closed-phone-woken",
+      "caught": true
+    }
+  ],
+  "campaign": {
+    "first_seed": 1,
+    "ran": 100000,
+    "passed": 100000,
+    "failed": 0,
+    "inconclusive": 0,
+    "other": 0,
+    "one_left_faulty": 32887,
+    "events": 63789965,
+    "virtual_hours": 9726,
+    "seeds_per_s": 5066,
+    "threads": 18,
+    "kinds": [
+      89,
+      93
+    ],
+    "kinds_missed": [
+      "approved",
+      "missed",
+      "lagged",
+      "ack_refused"
+    ],
+    "transitions": 263,
+    "faults": [
+      11,
+      11
+    ],
+    "checks": {
+      "ack-saved": [
+        1595430,
+        0
+      ],
+      "ack-within-sent": [
+        1578047,
+        0
+      ],
+      "bounded-in-flight": [
+        1860114,
+        0
+      ],
+      "closed-phone-woken": [
+        13334,
+        0
+      ],
+      "honest-status": [
+        1301715,
+        0
+      ],
+      "log-in-order": [
+        13727029,
+        0
+      ],
+      "media-only-in-the-room": [
+        83720,
+        0
+      ],
+      "newest-connection-wins": [
+        379884,
+        0
+      ],
+      "no-silent-gap": [
+        374114,
+        0
+      ],
+      "no-stale-ring": [
+        174887,
+        0
+      ],
+      "no-wider-audience": [
+        465354,
+        0
+      ],
+      "one-call-at-a-time": [
+        135513,
+        0
+      ],
+      "one-change-per-epoch": [
+        24074,
+        0
+      ],
+      "one-copy": [
+        4076529,
+        0
+      ],
+      "one-entry-per-slot": [
+        15820926,
+        0
+      ],
+      "only-listed-devices": [
+        916137,
+        0
+      ],
+      "only-whole-files-open": [
+        408098,
+        0
+      ],
+      "progress": [
+        975288,
+        0
+      ],
+      "read-receipts-off": [
+        228957,
+        0
+      ],
+      "retention": [
+        15587143,
+        0
+      ],
+      "right-audience": [
+        13727029,
+        0
+      ],
+      "saved-in-order": [
+        1728713,
+        0
+      ],
+      "seq-without-gaps": [
+        1790848,
+        0
+      ],
+      "shown-to-members": [
+        4076529,
+        0
+      ],
+      "status-forward": [
+        3578945,
+        0
+      ],
+      "store-first": [
+        4420334,
+        0
+      ]
+    },
+    "digest": "58000cba3676ab6865e9aa51cad3a707"
+  },
+  "native": [
+    {
+      "suite": "sim_parity",
+      "covers": "The simulator beside the real delivery service, client and store: the same actions, the same outcome.",
+      "command": "cargo test -p songbird-e2e --test sim_parity",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "invariants",
+      "covers": "Lost answers, repeats, reconnects, slow readers, forged confirmations and store outages, over real connections.",
+      "command": "cargo test -p songbird-e2e --test invariants",
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "restore",
+      "covers": "A mailbox store put back from a backup: senders send again what it lost.",
+      "command": "cargo test -p songbird-e2e --test restore",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "send_api",
+      "covers": "Sending over HTTP while the delivery connection is down.",
+      "command": "cargo test -p songbird-e2e --test send_api",
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "messaging",
+      "covers": "Message requests, blocking and who may write to whom.",
+      "command": "cargo test -p songbird-e2e --test messaging",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "registration",
+      "covers": "New accounts and devices that connect and write to each other.",
+      "command": "cargo test -p songbird-e2e --test registration",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "client_sessions",
+      "covers": "The app’s own core on several devices, with real encryption and its encrypted store: direct and group chats, linked and removed devices, photos, receipts and calls.",
+      "command": "cargo test -p songbird-e2e --test client_sessions",
+      "passed": 45,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "calls",
+      "covers": "Ringing, answering, handing over and leaving, with a real media server’s rooms.",
+      "command": "cargo test -p songbird-e2e --test calls",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "media",
+      "covers": "Files sealed, sent in parts, fetched, damaged on the way and deleted.",
+      "command": "cargo test -p songbird-e2e --test media",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 1,
+      "note": "What wasn’t run is a measurement of speed, kept out of ordinary runs."
+    },
+    {
+      "suite": "backups",
+      "covers": "A backup made, checked and restored on a new device.",
+      "command": "cargo test -p songbird-e2e --test backups",
+      "passed": 8,
+      "failed": 0,
+      "skipped": 1,
+      "note": "What wasn’t run is a measurement of speed, kept out of ordinary runs."
+    },
+    {
+      "suite": "identity",
+      "covers": "An account exported, and deleted from every store.",
+      "command": "cargo test -p songbird-e2e --test identity",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "app-core",
+      "covers": "Encryption, groups, the encrypted store and the outbox of the apps.",
+      "command": "cargo test -p songbird-app-core",
+      "passed": 218,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "session",
+      "covers": "What the apps do with what arrives: connections, retries, receipts and calls.",
+      "command": "cargo test -p songbird-session",
+      "passed": 232,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "mailbox",
+      "covers": "The mailbox against its real stores: order, repeats, deletion, compaction and restarts.",
+      "command": "cargo test -p songbird-mailbox",
+      "passed": 93,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "delivery",
+      "covers": "The delivery service’s rules, and its router with a real Valkey.",
+      "command": "cargo test -p songbird-delivery -p songbird-delivery-rules -p songbird-router",
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    },
+    {
+      "suite": "content",
+      "covers": "Message content, receipts and the formats on the wire.",
+      "command": "cargo test -p songbird-content -p songbird-chat-state -p songbird-proto",
+      "passed": 179,
+      "failed": 0,
+      "skipped": 1,
+      "note": "What wasn’t run is a measurement of speed, kept out of ordinary runs."
+    },
+    {
+      "suite": "calls-harness",
+      "covers": "Real encrypted video through a media server: who can decode which frames, with a wrong key and after a removal.",
+      "command": "calls-harness",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "note": ""
+    }
+  ],
+  "same_in_browser": 43,
+  "not_covered": [
+    "Real phones, mobile networks and notifications from Apple or Google.",
+    "Several machines, a rolling update, or a data centre that is cut off.",
+    "A run of 24 hours, and more than a few hundred connections at once.",
+    "Sound in calls. Only video frames were counted.",
+    "Attacks on the encryption itself. That is the subject of the libraries’ own reviews, not of these tests."
+  ],
+  "digest": "d0de1c8a07da4e8cfb2c0257b1a6f3b0"
+}

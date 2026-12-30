@@ -48,6 +48,11 @@ enum Notices {
     @MainActor static func show(_ notice: Notification) {
         // A ring shows through CallKit, not as a notification.
         if notice.kind == .call, AppModel.shared.call?.stage == .incoming { return }
+        Task { await add(notice) }
+    }
+
+    /// Draws `notice` and hands it to iOS; returns once iOS has it.
+    @MainActor static func add(_ notice: Notification) async {
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body
@@ -61,11 +66,9 @@ enum Notices {
             }
         }
         if notice.kind == .call { content.interruptionLevel = .timeSensitive }
-        Task {
-            let shown = await withSender(content, notice) ?? content
-            let request = UNNotificationRequest(identifier: "chat-\(notice.chat.hex)", content: shown, trigger: nil)
-            try? await UNUserNotificationCenter.current().add(request)
-        }
+        let shown = await withSender(content, notice) ?? content
+        let request = UNNotificationRequest(identifier: "chat-\(notice.chat.hex)", content: shown, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 
     /// Takes away what a read chat left in Notification Center: once a chat has nothing unread,
@@ -196,7 +199,10 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unc
         // The core already decided: an open, focused chat's notices never reach here.
         // UIKit's handler isn't marked Sendable, but it's made to be called on the main thread.
         nonisolated(unsafe) let done = completionHandler
-        DispatchQueue.main.async { done([.banner, .list, .sound]) }
+        // A push says nothing, and with the app in front it has nothing to add: a private
+        // group's comes although this phone is connected, and the app reads its groups itself.
+        let push = notification.request.trigger is UNPushNotificationTrigger
+        DispatchQueue.main.async { done(push ? [] : [.banner, .list, .sound]) }
     }
 
     func userNotificationCenter(

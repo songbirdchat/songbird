@@ -33,6 +33,7 @@ fn keys(s: &mut &[u8]) -> Result<Keys> {
         edit: field(s)?,
         add: field(s)?,
         members: field(s)?,
+        ask: field(s)?,
         admin: field(s)?,
     })
 }
@@ -148,7 +149,7 @@ impl Registry {
                 self.private_decline(g, number(&mut s)?, &admission(&mut s, true)?)
                     .await?;
             }
-            wire::POST | wire::EDIT | wire::ADD | wire::MEMBERS | wire::ADMIT => {
+            wire::POST | wire::EDIT | wire::ASK | wire::ADD | wire::MEMBERS | wire::ADMIT => {
                 self.submit_rpc(g, frame.kind, s, stamp).await?;
             }
             _ => return Err(RegistryError::Shape),
@@ -168,6 +169,10 @@ impl Registry {
             rev: number(&mut s)?,
             seq: number(&mut s)?,
         };
+        if matches!(kind, wire::POST | wire::EDIT) {
+            // Whether the entry wakes anyone is the wake dispatcher's business: never stored.
+            flag(&mut s)?;
+        }
         let sig = field(&mut s)?;
         match kind {
             wire::POST => {
@@ -180,6 +185,7 @@ impl Registry {
                     .await?
             }
             wire::EDIT => self.private_edit(g, pos, s, &sig).await?,
+            wire::ASK => self.private_ask(g, pos, s, &sig).await?,
             wire::ADD | wire::MEMBERS | wire::ADMIT => {
                 let next = keys(&mut s)?;
                 let admin = (kind == wire::MEMBERS).then(|| field(&mut s)).transpose()?;

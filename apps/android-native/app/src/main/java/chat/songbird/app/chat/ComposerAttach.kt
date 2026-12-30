@@ -155,7 +155,7 @@ private enum class AttachPage(val title: String) { Poll("Poll"), Event("Event"),
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ComposerAttachSheet(chatId: ByteArray, initial: Icon? = null, done: () -> Unit) {
+internal fun ComposerAttachSheet(chatId: ByteArray, done: () -> Unit) {
     val t = sb
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -224,21 +224,6 @@ internal fun ComposerAttachSheet(chatId: ByteArray, initial: Icon? = null, done:
     }
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) camera = true else toast("Allow Songbird to use the camera, then try again.")
-    }
-
-    LaunchedEffect(initial) {
-        when (initial) {
-            Icon.Image -> photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-            Icon.Camera -> if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera = true
-                else askCamera.launch(Manifest.permission.CAMERA)
-            Icon.File -> files.launch(arrayOf("*/*"))
-            Icon.MapPin -> page = AttachPage.Location
-            Icon.Contact -> page = AttachPage.Contact
-            Icon.Poll -> page = AttachPage.Poll
-            Icon.Calendar -> page = AttachPage.Event
-            Icon.Sticker -> page = AttachPage.Sticker
-            else -> Unit
-        }
     }
 
     review?.let { picked ->

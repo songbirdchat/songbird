@@ -48,7 +48,7 @@ ios)
   profile=${2:-$ios_default}
   if [ "$profile" = testflight ] || [ "$profile" = testflight-single ]; then
     # Both TestFlight variants embed the same reviewed public keys.
-    python3 "$root/scripts/check-testflight-kt.py"
+    python3 "$root/scripts/check-testflight-kt.py" --push-key
     if [ "$profile" = testflight ]; then
       features=(--features testflight)
       echo "iOS TestFlight core (four sealed slots)" >&2

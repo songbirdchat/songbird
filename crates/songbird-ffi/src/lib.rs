@@ -97,13 +97,25 @@ pub struct CoreConfig {
     /// The content relay link previews are fetched through (`content.<domain>`); `None`:
     /// no previews are fetched.
     pub content_relay: Option<String>,
+    /// The push service's public key (32 bytes) on another server than Songbird's own, whose key
+    /// the core ships; `None` there: a closed app isn't notified of private groups.
+    pub push_key: Option<Vec<u8>>,
     /// Calls can be joined in this process (the app); `false` without a screen (the
     /// notification extension), where calls ring but aren't joined.
     pub media: bool,
+    /// The core connects as soon as it is open. `false`: only at the first
+    /// [`SongbirdCore::reconnect`] or [`SongbirdCore::woken`], for a process the system may have
+    /// started only to look at the groups ([`SongbirdCore::look`]).
+    pub connect: bool,
     /// A development machine's CA (PEM or DER), pinned to this endpoint's private addresses.
     /// Only a core built with `dev-tls` takes one; [`SongbirdCore::dev_config`]
     /// gives it. `None` in every other build.
     pub dev_ca: Option<Vec<u8>>,
+}
+
+/// A push key as the core takes it; one of another length is none.
+pub(crate) fn push_key(key: Option<Vec<u8>>) -> Option<[u8; 32]> {
+    key?.try_into().ok()
 }
 
 /// Why the core couldn't start.
@@ -725,6 +737,8 @@ pub enum CoreEvent {
     ChatChanged { chat: Vec<u8> },
     /// A fetched profile is ready to read.
     ProfileRefreshed { account: Vec<u8> },
+    /// A story came or went, or someone saw or liked one of this account's.
+    StoriesChanged,
     /// Something else changed: read the chats again.
     Changed,
     /// This device's keys are on the server: others can write to it.
@@ -877,6 +891,7 @@ impl From<songbird_session::CoreEvent> for CoreEvent {
                     account: account.to_vec(),
                 },
                 Received::RequestAnswered { account, .. } => chat(account),
+                Received::StoriesChanged => Self::StoriesChanged,
                 _ => Self::Changed,
             },
         }
@@ -1135,7 +1150,9 @@ impl SongbirdCore {
             billing: e.billing,
             proxy: e.proxy,
             content_relay: e.content_relay,
+            push_key: e.push_key.map(|k| k.to_vec()),
             media,
+            connect: true,
             dev_ca: e.dev_ca,
         })
     }
@@ -1184,10 +1201,12 @@ impl SongbirdCore {
                     billing: config.billing,
                     proxy: config.proxy,
                     content_relay: config.content_relay,
+                    push_key: push_key(config.push_key),
                     dev_ca: config.dev_ca,
                 },
                 media,
-                headless: false,
+                runs: songbird_session::Runs::Phone,
+                connect: config.connect,
             },
         );
         let core = match started {
@@ -1528,6 +1547,30 @@ impl SongbirdCore {
         Ok(self.core()?.reconnect()?)
     }
 
+    /// A push came while the core runs: reads what waits, in chats and in private groups. A call
+    /// going on isn't disturbed.
+    pub fn woken(&self) -> Result<(), CoreFailure> {
+        Ok(self.core()?.woken()?)
+    }
+
+    /// The system gives the app a moment in the background, and nothing woke it: reads the
+    /// private groups without connecting, and leaves this phone's address again where that was
+    /// lost. What deserves a notice comes as an event. Answers whether the groups were read, or
+    /// there was nothing to do.
+    pub async fn look(&self, budget_ms: u32) -> bool {
+        let budget = Duration::from_millis(u64::from(budget_ms));
+        let never = tokio::sync::watch::Sender::new(false);
+        self.on_core(|core| async move { Ok(core.look(budget, never.subscribe()).await.is_ok()) })
+            .await
+            .unwrap_or(false)
+    }
+
+    /// How long until the app should ask the system for its next look, at random.
+    #[must_use]
+    pub fn next_look_ms() -> u64 {
+        u64::try_from(songbird_session::next_look().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Closes the delivery connection until `reconnect` (the app was put away): the server
     /// then wakes this device with a push rather than writing to a frozen connection.
     pub fn go_offline(&self) -> Result<(), CoreFailure> {
@@ -1594,6 +1637,14 @@ mod tests {
         assert_eq!(addr("songbird://proxy#"), None);
     }
 
+    #[test]
+    fn a_story_change_is_announced_as_one() {
+        let event = CoreEvent::from(songbird_session::CoreEvent::Received(
+            Received::StoriesChanged,
+        ));
+        assert!(matches!(event, CoreEvent::StoriesChanged));
+    }
+
     struct Answer(KeyAnswer);
 
     impl PlatformHost for Answer {
@@ -1619,7 +1670,9 @@ mod tests {
             billing: "https://billing.songbird.chat".into(),
             proxy: None,
             content_relay: None,
+            push_key: None,
             media: false,
+            connect: true,
             dev_ca: None,
         }
     }

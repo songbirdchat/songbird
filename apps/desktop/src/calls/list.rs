@@ -73,7 +73,7 @@ fn title_of(record: &CallRecord, cx: &mut App) -> String {
             if record.group {
                 "Group call"
             } else {
-                "Call link"
+                songbird_session::NO_NAME
             }
             .to_owned()
         })

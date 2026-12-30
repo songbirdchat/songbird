@@ -528,7 +528,7 @@ pub struct Messenger<N> {
     /// The store.
     pub store: Store,
     pub(crate) local: Local,
-    prekeys: Prekeys,
+    pub(crate) prekeys: Prekeys,
     pub(crate) sessions: Sessions,
     pub(crate) net: N,
     /// The server's system-notice key (PROTOCOL §3.9), when pinned.
@@ -542,6 +542,9 @@ pub struct Messenger<N> {
     /// How many times the server refused the access key a waiting message was sent with, by
     /// its idempotency key: kept in memory, a restart only gives it its tries again.
     access_refused: std::collections::HashMap<[u8; 16], u32>,
+    /// Accounts whose messages brought a profile key this device didn't hold, until the host
+    /// takes them ([`Self::take_new_profile_keys`]).
+    new_profile_keys: Vec<[u8; 16]>,
     /// "Only send sealed": nothing that would name this account to a recipient goes
     /// identified. Set by the host from the synced setting.
     pub sealed_only: bool,
@@ -781,6 +784,7 @@ impl<N: Net> Messenger<N> {
             waiting: OutboxWaiting::default(),
             private_events: PrivateEvents::default(),
             access_refused: std::collections::HashMap::new(),
+            new_profile_keys: Vec::new(),
             sealed_only: false,
             linked_device: false,
             read_receipts: true,
@@ -951,6 +955,12 @@ impl<N: Net> Messenger<N> {
         Ok(*account != self.local.account
             && !self.store.is_accepted(account)?
             && !self.store.is_blocked(account)?)
+    }
+
+    /// The accounts that shared a new profile key since the last call: their profile can be
+    /// fetched and opened now. Any content brings a key, so no [`Received`] names it.
+    pub fn take_new_profile_keys(&mut self) -> Vec<[u8; 16]> {
+        std::mem::take(&mut self.new_profile_keys)
     }
 
     /// Deletes one message from this device only (a failed send before it is sent again, or
@@ -2458,7 +2468,7 @@ impl<N: Net> Messenger<N> {
     /// # Errors
     /// The store's.
     pub fn outbox_waits(&self) -> Result<bool> {
-        if !self.private_work()?.is_empty() {
+        if !self.private_work()?.is_empty() || self.late_soon()? || self.invited_lately()? {
             return Ok(true);
         }
         Ok(!self.store.outbox()?.is_empty())
@@ -2472,8 +2482,11 @@ impl<N: Net> Messenger<N> {
     }
 
     /// [`Self::flush_outbox`] without the photos still to upload (a host uploads those itself,
-    /// without holding this `Messenger`): the 1:1 outbox, then the group outbox.
+    /// without holding this `Messenger`): the 1:1 outbox, then the group outbox. A message that
+    /// can't go (its recipient's device list is gone or doesn't verify) stays in the outbox and
+    /// holds up nobody else's; without a network nothing goes, so the rest isn't tried.
     pub async fn flush_queued(&mut self) -> Result<()> {
+        let mut failed = None;
         for (idem, chat, id, bytes) in self.store.outbox()? {
             let content = Content::decode(bytes.as_slice()).map_err(|_| Error::Malformed)?;
             // Recover an edit interrupted between queuing it and updating its
@@ -2487,9 +2500,17 @@ impl<N: Net> Messenger<N> {
                     content.sent_at_ms,
                 )?;
             }
-            self.deliver(idem, &chat, &id, &content).await?;
+            match self.deliver(idem, &chat, &id, &content).await {
+                Ok(()) => {}
+                Err(Error::Network) => return Err(Error::Network),
+                Err(e) => {
+                    log::info!("a queued message can't go now: {e}");
+                    failed.get_or_insert(e);
+                }
+            }
         }
-        self.flush_private().await
+        self.flush_private().await?;
+        failed.map_or(Ok(()), Err)
     }
 
     /// [`Self::ensure_sessions`] for a message: `false` when a device of `to` linked moments ago
@@ -2576,9 +2597,6 @@ impl<N: Net> Messenger<N> {
             access,
             request: access.is_none(),
             commitment,
-            silent: matches!(&content.body, Some(Body::Data(DataMessage {
-                kind: Some(data_message::Kind::Message(msg)), ..
-            })) if !msg.story_id.is_empty()),
             ..SendHints::default()
         };
         let mut devices = self.devices_of(to, false).await?;
@@ -2764,8 +2782,19 @@ impl<N: Net> Messenger<N> {
         }
     }
 
+    /// Forgets the sessions with the devices the server named as changed or unknown.
+    ///
+    /// A server that reads the directory a moment late calls a device linked just now unknown
+    /// too. Only the signed list says that a device is gone, and reading it forgets the session
+    /// ([`Self::devices_of`]). Until then the session stays: what that device sends on it could
+    /// never be opened without.
     pub(crate) fn on_mismatch(&mut self, to: &[u8; 16], m: &DeviceMismatch) -> Result<()> {
-        for d in m.stale.iter().chain(&m.extra) {
+        let listed = self.store.devices(to)?;
+        let gone = m
+            .extra
+            .iter()
+            .filter(|d| !listed.iter().any(|(id, _)| id == d.as_slice()));
+        for d in m.stale.iter().chain(gone) {
             if let Ok(d) = <[u8; 16]>::try_from(d.as_slice()) {
                 self.sessions.remove(&(*to, d));
                 self.store.save_sessions(&self.sessions, &(*to, d))?;
@@ -3062,40 +3091,27 @@ impl<N: Net> Messenger<N> {
         self.store.mark_story_seen(author, id)
     }
 
-    /// Respond privately to a live, visible frame with its author's explicit grant.
+    /// Like a live, visible frame, or take the like back, with its author's explicit grant.
     /// # Errors
-    /// Unavailable post, disallowed response, storage or delivery failure.
-    pub async fn respond_story(
-        &mut self,
-        author: &[u8; 16],
-        id: &[u8; 16],
-        like: Option<bool>,
-        text: String,
-    ) -> Result<()> {
-        if !self.store.stories(now_ms())?.iter().any(|f| {
-            f.id == *id
-                && f.author == *author
-                && if like.is_some() {
-                    f.post.allow_likes
-                } else {
-                    f.post.allow_replies
-                }
-        }) {
+    /// Unavailable post, likes not allowed, storage or delivery failure.
+    pub async fn like_story(&mut self, author: &[u8; 16], id: &[u8; 16], like: bool) -> Result<()> {
+        if !self
+            .store
+            .stories(now_ms())?
+            .iter()
+            .any(|f| f.id == *id && f.author == *author && f.post.allow_likes)
+        {
             return Err(Error::Malformed);
         }
         self.send_story_control(
             author,
             Body::StoryResponse(schema::StoryResponse {
                 id: id.to_vec(),
-                like,
-                text,
+                like: Some(like),
             }),
         )
         .await?;
-        if let Some(value) = like {
-            self.store.set_story_like(author, id, value)?;
-        }
-        Ok(())
+        self.store.set_story_like(author, id, like)
     }
 
     /// Retract a post for one member of its original audience.
@@ -3210,13 +3226,7 @@ impl<N: Net> Messenger<N> {
                     }
                     refreshed = Some(fresh);
                 }
-                SendStatus::DeviceMismatch(mut m) => {
-                    // A sending replica can temporarily report a current device as
-                    // extra. For receipts, let the signed list refresh remove actual
-                    // departures. Discarding a current session loses replies in flight.
-                    if matches!(&content.body, Some(Body::Receipt(_))) {
-                        m.extra.clear();
-                    }
+                SendStatus::DeviceMismatch(m) => {
                     if !accepting {
                         self.on_mismatch(to, &m)?;
                     }
@@ -4446,8 +4456,12 @@ impl<N: Net> Messenger<N> {
         };
         if let Some(pk) = opened.profile_key
             && account != self.local.account
+            && self.store.set_profile_key(&account, &pk)?
         {
-            self.store.set_profile_key(&account, &pk)?;
+            self.new_profile_keys.push(account);
+            if self.late_due(&account)? {
+                self.left_waiting(KEYS_RETRY_MS);
+            }
         }
         let content = opened.content.clone();
         match &content.body {
@@ -4556,17 +4570,9 @@ impl<N: Net> Messenger<N> {
                 if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
                     return Ok(Received::Nothing);
                 }
-                let changed = self.store.receive_story_response(
-                    &account,
-                    r,
-                    content
-                        .message_id
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| Error::Malformed)?,
-                    content.sent_at_ms,
-                    now_ms(),
-                )?;
+                let changed =
+                    self.store
+                        .receive_story_like(&account, r, content.sent_at_ms, now_ms())?;
                 Ok(Received::story_update(changed))
             }
             Some(Body::StoryView(id)) if account != self.local.account => {
@@ -5291,28 +5297,17 @@ impl<N: Net> Messenger<N> {
         };
         // A newly linked device may not yet have cached its own account's
         // signed list. Only that account can be fetched without a key review.
-        let group = if msg.plaintext.starts_with(b"PG1U") {
-            crate::mls::private::admin::receive_control(
-                &self.store,
-                &msg,
-                &identity,
-                self.local.device,
-                persist,
-            )?;
-            None
-        } else {
-            let me = self.local.account;
-            if self.store.devices(&me)?.is_empty() {
-                self.devices_of(&me, true).await?;
+        let me = self.local.account;
+        if self.store.devices(&me)?.is_empty() {
+            self.devices_of(&me, true).await?;
+        }
+        let group = match self.admit_private(&msg, persist).await {
+            Ok(group) => Some(group),
+            Err(Error::KeysPending) => {
+                deferred::hold(&self.store, &msg, identity, persist)?;
+                None
             }
-            match self.admit_private(&msg, persist) {
-                Ok(group) => Some(group),
-                Err(Error::KeysPending) => {
-                    deferred::hold(&self.store, &msg, identity, persist)?;
-                    None
-                }
-                Err(e) => return Err(e),
-            }
+            Err(e) => return Err(e),
         };
         self.sessions = sessions;
         self.prekeys = prekeys;

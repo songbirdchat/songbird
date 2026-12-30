@@ -734,7 +734,7 @@ private struct NotificationsStep: View {
     @State private var denied = false
 
     var body: some View {
-        StepPage(title: "Turn on notifications", message: "So you know when someone messages or calls. Notifications never include your messages unless you allow it.") {
+        StepPage(title: "Turn on notifications", message: "Notifications tell you when someone messages or calls. They show who wrote and what. You can hide that in You → Notifications.") {
             if denied {
                 Banner(tone: .info, icon: .bellOff, text: "Notifications are off. You can turn them on later in your device's settings.")
             }

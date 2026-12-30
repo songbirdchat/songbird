@@ -13,10 +13,14 @@ mod receipts;
 /// A member's role in a group (§6).
 pub use songbird_groups::roles::{FLAG_APPROVAL, Policy, Role, Roles};
 
+use openmls::prelude::tls_codec::VLBytes;
 use openmls_memory_storage::MemoryStorage;
-use openmls_traits::OpenMlsProvider;
+use openmls_traits::{OpenMlsProvider, types::HpkePrivateKey};
 
 use crate::{Error, Result};
+
+/// The label under which `openmls_memory_storage` has the keys of a group's tree.
+const TREE_KEYS: &[u8] = b"EpochKeyPairs";
 
 /// The OpenMLS provider of this device.
 #[derive(Debug, Default)]
@@ -45,6 +49,30 @@ impl OpenMlsProvider for DeviceProvider {
 }
 
 impl DeviceProvider {
+    /// The private half of a key that this device has in a group's tree now. `OpenMLS` keeps it
+    /// and has no way to ask for it.
+    pub(crate) fn tree_key(&self, public: &[u8]) -> Result<HpkePrivateKey> {
+        let half = |pair: &mut serde_json::Value, name: &str| {
+            pair.pointer_mut(name)
+                .map(serde_json::Value::take)
+                .ok_or(Error::Storage)
+        };
+        let values = self.storage.values.read().map_err(|_| Error::Storage)?;
+        for (_, pairs) in values.iter().filter(|(k, _)| k.starts_with(TREE_KEYS)) {
+            let pairs: Vec<serde_json::Value> =
+                serde_json::from_slice(pairs).map_err(|_| Error::Storage)?;
+            for mut pair in pairs {
+                let key: VLBytes = serde_json::from_value(half(&mut pair, "/public_key/key")?)
+                    .map_err(|_| Error::Storage)?;
+                if key.as_slice() == public {
+                    return serde_json::from_value(half(&mut pair, "/private_key/key")?)
+                        .map_err(|_| Error::Storage);
+                }
+            }
+        }
+        Err(Error::Storage)
+    }
+
     /// Every key and value OpenMLS stored (group state, own leaf keys, KeyPackages' private
     /// halves), for the encrypted store.
     pub fn snapshot(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {

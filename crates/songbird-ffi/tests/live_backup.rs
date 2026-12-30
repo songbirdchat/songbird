@@ -188,7 +188,8 @@ fn start(root: &Path, label: &str) -> Check<Core> {
             data_dir: root.join(label),
             endpoint: endpoint()?,
             media: None,
-            headless: false,
+            runs: songbird_session::Runs::Phone,
+            connect: true,
         },
     )
     .map_err(|_| "cannot start core")

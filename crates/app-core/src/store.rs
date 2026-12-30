@@ -210,6 +210,9 @@ impl SentAs {
 
 /// The chat notice code for "the server refused sealed delivery here".
 pub const NOTICE_SEALED_REFUSED: u8 = 6;
+/// The notice kind for messages deleted before this device read them (count 1), or that may
+/// have been (count 0).
+pub const NOTICE_MISSED: u8 = 8;
 /// Unexplained refusals in one chat before the user is told.
 const REFUSALS_TO_TELL: i64 = 3;
 /// …within this long (a day).
@@ -789,15 +792,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS story_grants(
                 id BLOB NOT NULL, peer BLOB NOT NULL, likes INTEGER NOT NULL, replies INTEGER NOT NULL,
                 liked INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(id,peer));
-            CREATE TABLE IF NOT EXISTS story_replies(
-                id BLOB NOT NULL, peer BLOB NOT NULL, mid BLOB NOT NULL, body TEXT NOT NULL, PRIMARY KEY(id,peer,mid));
-            CREATE TRIGGER IF NOT EXISTS story_reply_limit AFTER INSERT ON story_replies BEGIN
-                DELETE FROM story_replies WHERE rowid IN (SELECT rowid FROM story_replies
-                    WHERE id=NEW.id AND peer=NEW.peer ORDER BY rowid DESC LIMIT -1 OFFSET 32);
-            END;
             CREATE TRIGGER IF NOT EXISTS story_grant_cleanup AFTER DELETE ON story_audience BEGIN
                 DELETE FROM story_grants WHERE id=OLD.id AND peer=OLD.peer;
-                DELETE FROM story_replies WHERE id=OLD.id AND peer=OLD.peer;
             END;
             CREATE TABLE IF NOT EXISTS story_delivery(author BLOB PRIMARY KEY, mode INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS story_local(author BLOB NOT NULL, id BLOB NOT NULL, liked INTEGER NOT NULL DEFAULT 0,
@@ -810,6 +806,7 @@ impl Store {
                     EXISTS(SELECT 1 FROM story_delivery WHERE author=NEW.author AND mode=1));
             END;
         "))?;
+        db(self.db.execute_batch(stories::PICTURES))?;
         // Local playback is independent of the existing outgoing receipt marker.
         // Old clients name their columns and can still use the same store.
         if !db(self.db.query_row(
@@ -1801,6 +1798,15 @@ impl Store {
         Ok(())
     }
 
+    /// Takes back the line of `kind` placed in `chat` at `at_ms`.
+    pub fn remove_chat_notice(&self, chat: &[u8; 16], at_ms: u64, kind: u8) -> Result<()> {
+        db(self.db.execute(
+            "DELETE FROM chat_notices WHERE chat = ?1 AND at_ms = ?2 AND kind = ?3",
+            params![&chat[..], i64::try_from(at_ms).unwrap_or(i64::MAX), kind],
+        ))?;
+        Ok(())
+    }
+
     /// `chat`'s security lines since `since_ms`, oldest first: (`at_ms`, kind, count, who).
     pub fn chat_notices(&self, chat: &[u8; 16], since_ms: u64) -> Result<Vec<ChatNoticeRow>> {
         let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
@@ -2441,13 +2447,14 @@ impl Store {
         .collect()
     }
 
-    /// Stores a contact's profile key (from their messages).
-    pub fn set_profile_key(&self, account: &[u8; 16], key: &[u8; 32]) -> Result<()> {
-        db(self.db.execute(
-            "UPDATE accounts SET profile_key = ?2 WHERE account = ?1",
+    /// Stores a contact's profile key (from their messages). Answers whether it is another key
+    /// than the one held.
+    pub fn set_profile_key(&self, account: &[u8; 16], key: &[u8; 32]) -> Result<bool> {
+        let n = db(self.db.execute(
+            "UPDATE accounts SET profile_key = ?2 WHERE account = ?1 AND profile_key IS NOT ?2",
             params![&account[..], &key[..]],
-        ))
-        .map(|_| ())
+        ))?;
+        Ok(n > 0)
     }
 
     /// Every account whose profile key this device holds, with the key (a backup carries them,
@@ -2910,8 +2917,8 @@ impl Store {
 
     /// A group message's status from its receipts (PROTOCOL §5.6): the lowest level of
     /// everyone it went to who is still in the group (`members` now); while one of them hasn't
-    /// answered, it stays where it is. A message sent before its audience was kept waits for
-    /// every member.
+    /// answered, it stays where it is, but for one the server is now known to have taken, which
+    /// becomes Sent. A message sent before its audience was kept waits for every member.
     pub fn settle_group_message(
         &self,
         author: &[u8; 16],
@@ -2923,14 +2930,6 @@ impl Store {
             author,
             id,
         )?;
-        let waited: Vec<[u8; 16]> = members
-            .iter()
-            .filter(|m| *m != author && (audience.is_empty() || audience.contains(m)))
-            .copied()
-            .collect();
-        if waited.is_empty() {
-            return Ok(());
-        }
         let mut st = db(self
             .db
             .prepare("SELECT account, level FROM receipts WHERE author = ?1 AND id = ?2"))?;
@@ -2942,6 +2941,16 @@ impl Store {
             Ok((arr16(&a)?, l))
         })
         .collect::<Result<HashMap<[u8; 16], i64>>>()?;
+        let sent_to = |m: &[u8; 16]| m != author && (audience.is_empty() || audience.contains(m));
+        // Any one receipt proves the server stored it (PROTOCOL §5.6): it lifts a message still
+        // sending, or marked failed, without waiting for the others.
+        if levels.keys().any(sent_to) {
+            self.advance(author, id, Status::Sent)?;
+        }
+        let waited: Vec<[u8; 16]> = members.iter().filter(|m| sent_to(m)).copied().collect();
+        if waited.is_empty() {
+            return Ok(());
+        }
         let lowest = waited
             .iter()
             .map(|m| levels.get(m).copied())
@@ -3448,6 +3457,16 @@ mod tests {
         assert_eq!(s.live_location(&[2; 16], &[3; 16]).unwrap(), None);
         s.clear_chat(&[1; 16]).unwrap();
         assert_eq!(s.live_location(&[2; 16], &[6; 16]).unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_new_profile_key_asks_for_a_new_profile() {
+        let s = Store::memory(&[1; 32]).unwrap();
+        s.set_accepted(&[7; 16]).unwrap();
+        assert!(s.set_profile_key(&[7; 16], &[1; 32]).unwrap());
+        assert!(!s.set_profile_key(&[7; 16], &[1; 32]).unwrap());
+        assert!(s.set_profile_key(&[7; 16], &[2; 32]).unwrap());
+        assert_eq!(*s.profile_key(&[7; 16]).unwrap().unwrap(), [2; 32]);
     }
 
     #[test]

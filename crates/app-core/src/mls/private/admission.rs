@@ -11,11 +11,13 @@ use crate::{
     store::Store,
 };
 use openmls::prelude::{
-    KeyPackageIn, OpenMlsProvider as _, ProtocolVersion, tls_codec::Deserialize as _,
+    KeyPackage, KeyPackageIn, OpenMlsProvider as _, ProtocolVersion, tls_codec::Deserialize as _,
 };
 use songbird_proto::{group_link::GroupLink, private_group::rpc};
 
 type Id = [u8; 16];
+/// The length of an encoded [`Offer`].
+pub(super) const OFFER: usize = 4 + 16 + 32 + 1 + 8 + 4;
 const YEAR: u64 = 365 * 86400;
 fn now() -> u64 {
     now_ms() / 1000
@@ -38,7 +40,7 @@ impl Drop for Offer {
     }
 }
 impl Offer {
-    fn encode(&self) -> Zeroizing<Vec<u8>> {
+    pub(super) fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut b = Zeroizing::new(b"PG1L".to_vec());
         b.extend(self.link.handle);
         b.extend(self.link.secret);
@@ -81,7 +83,17 @@ impl Offer {
         r.finish()?;
         Ok(Some(offer))
     }
-    fn eligible(&self, grant: &Grant<'_>) -> Result<bool> {
+    /// A link that `grant` may have.
+    pub(super) fn decode(data: &[u8], grant: &Grant<'_>) -> Result<Self> {
+        let mut r = Reader::new(data);
+        let offer = Self::parse(&mut r)?;
+        r.finish()?;
+        if !offer.eligible(grant)? {
+            return Err(Error::Verify);
+        }
+        Ok(offer)
+    }
+    pub(super) fn eligible(&self, grant: &Grant<'_>) -> Result<bool> {
         let role = grant.roles.role(&grant.account);
         Ok(grant.roles.links.get(&self.link.handle)
             == Some(&joins::proof(&self.link, self.approval)?)
@@ -120,17 +132,19 @@ pub(super) fn wrap(
     Ok(b)
 }
 pub(super) fn unpack(grant: &Grant<'_>, data: &[u8]) -> Result<(Capabilities, Option<Offer>)> {
-    let mut r = Reader::new(data);
     let offer = if data.starts_with(b"PG1L") {
-        let o = Offer::parse(&mut r)?;
-        if !o.eligible(grant)? {
-            return Err(Error::Verify);
-        }
-        Some(o)
+        Some(Offer::decode(
+            data.get(..OFFER).ok_or(Error::Malformed)?,
+            grant,
+        )?)
     } else {
         None
     };
-    Ok((Capabilities::decode(grant, r.rest())?, offer))
+    let rest = data.get(if offer.is_some() { OFFER } else { 0 }..);
+    Ok((
+        Capabilities::decode(grant, rest.ok_or(Error::Malformed)?)?,
+        offer,
+    ))
 }
 
 pub(super) fn save(store: &Store, grant: &Grant<'_>, offer: Option<&Offer>) -> Result<()> {
@@ -165,6 +179,7 @@ pub(super) fn save(store: &Store, grant: &Grant<'_>, offer: Option<&Offer>) -> R
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct Applicant {
     pub account: Id,
     pub device: Id,
@@ -250,6 +265,36 @@ impl<N: Net> Messenger<N> {
     }
 }
 
+/// The Add for one applicant and their other devices, on the copy in `state`.
+pub(super) fn stage_packages(
+    state: &mut Advance,
+    signer: &super::DeviceSigner,
+    dir: &Directory,
+    o: &Offer,
+    a: &Applicant,
+    companions: &[KeyPackage],
+) -> Result<joins::StagedJoin> {
+    let staged = joins::stage_next(
+        &mut state.group,
+        &state.provider,
+        signer,
+        &o.link,
+        &[&a.wire],
+        now(),
+        o.approval.then_some(a.digest),
+        companions,
+        |d, k| dir.resolve(d, k),
+    )?
+    .ok_or(Error::Verify)?;
+    if staged.request != a.digest
+        || staged.account.as_bytes() != &a.account
+        || staged.device != a.device
+    {
+        return Err(Error::Verify);
+    }
+    Ok(staged)
+}
+
 impl<N: Net> Messenger<N> {
     fn applicant_key(&self, account: Id, device: Id) -> Result<Option<[u8; 32]>> {
         Ok(self
@@ -266,7 +311,7 @@ impl<N: Net> Messenger<N> {
         dir: &mut Directory,
         o: &Offer,
         a: &Applicant,
-    ) -> Result<joins::StagedJoin> {
+    ) -> Result<(joins::StagedJoin, Vec<KeyPackage>)> {
         if self.store.is_blocked(&a.account)? || self.store.profile_key(&a.account)?.is_none() {
             return Err(Error::KeysPending);
         }
@@ -296,25 +341,8 @@ impl<N: Net> Messenger<N> {
                 }
             }
         }
-        let staged = joins::stage_next(
-            &mut state.group,
-            &state.provider,
-            &self.mls_signer,
-            &o.link,
-            &[&a.wire],
-            now(),
-            o.approval.then_some(a.digest),
-            &companions,
-            |d, k| dir.resolve(d, k),
-        )?
-        .ok_or(Error::Verify)?;
-        if staged.request != a.digest
-            || staged.account.as_bytes() != &account
-            || staged.device != a.device
-        {
-            return Err(Error::Verify);
-        }
-        Ok(staged)
+        let staged = stage_packages(state, &self.mls_signer, dir, o, a, &companions)?;
+        Ok((staged, companions))
     }
 
     async fn applicants(&self, g: Id, offer: &Offer) -> Result<Vec<Applicant>> {

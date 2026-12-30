@@ -9,7 +9,7 @@ license.workspace = true
 
 [features]
 # The private group v1 log and startup checks.
-private-groups = ["dep:songbird-keys"]
+private-groups = []
 
 [dependencies]
 songbird-types.workspace = true
@@ -17,7 +17,7 @@ songbird-surreal.workspace = true
 songbird-jobs.workspace = true
 # The record store's wire types.
 songbird-proto.workspace = true
-songbird-keys = { workspace = true, optional = true }
+songbird-keys.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 getrandom.workspace = true

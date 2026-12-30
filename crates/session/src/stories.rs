@@ -1,15 +1,47 @@
 //! Private, opt-out Stories. Only successful recipients accompany an own-device copy.
 use crate::{Core, CoreError, actor::Core as Messenger, chats::locked, kv, wire};
-use songbird_app_core::{
-    attachments::{self, FileMeta},
-    store::Frame,
-};
+use songbird_app_core::attachments::{self, FileMeta};
+pub use songbird_app_core::store::Frame;
 use songbird_content::{schema::Story, validate};
 use std::collections::HashSet;
 
 const FRIENDS: &str = "app.story_friends";
 
 const INTERACTIONS: &str = "app.story_interactions";
+
+/// Who liked which live post, as the author last saw it.
+const LOOKED: &str = "app.story_looked";
+
+type Looked = Vec<([u8; 16], Vec<[u8; 16]>)>;
+
+/// Someone who opened or liked a post of this account.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoryPerson {
+    pub peer: [u8; 16],
+    pub liked: bool,
+    /// They share read receipts, so it is known that they opened it.
+    pub seen: bool,
+}
+
+impl std::fmt::Debug for StoryPerson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoryPerson(..)")
+    }
+}
+
+/// One row per person: who liked it first, then who only opened it.
+fn people(likes: &[[u8; 16]], viewers: &[[u8; 16]]) -> Vec<StoryPerson> {
+    let only_seen = viewers.iter().filter(|peer| !likes.contains(peer));
+    likes
+        .iter()
+        .chain(only_seen)
+        .map(|peer| StoryPerson {
+            peer: *peer,
+            liked: likes.contains(peer),
+            seen: viewers.contains(peer),
+        })
+        .collect()
+}
 
 // Only a fresh installation defaults to the chosen audience. Refuse an unreadable policy.
 fn policy(m: &Messenger) -> Result<u8, CoreError> {
@@ -64,11 +96,46 @@ fn audience(m: &Messenger, peers: &[[u8; 16]]) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// The most a kept picture of a post may take ([`Core::keep_story_picture`]).
+const PICTURE_BYTES: usize = 64 * 1024;
+
 fn frames(m: &Messenger) -> Result<Vec<Frame>, CoreError> {
     let hidden = locked(m)?;
     let mut list = m.store.stories(wire::now_ms())?;
     list.retain(|f| !hidden.contains(&wire::hex(&f.author)));
     list.extend(m.store.my_stories(m.local().account, wire::now_ms())?);
+    Ok(list)
+}
+
+/// What this device can show of a live post without asking anyone.
+#[derive(Debug)]
+pub struct Preview {
+    /// The post.
+    pub frame: Frame,
+    /// The small picture kept of it, or empty: it was never opened here.
+    pub picture: Vec<u8>,
+    /// This account's own photo or clip while no picture of it is kept, or empty: the app makes
+    /// one of it and keeps that ([`Core::keep_story_picture`]).
+    pub media: Vec<u8>,
+}
+
+/// The posts that can be shown now, by author and id.
+pub(crate) fn live(m: &Messenger) -> HashSet<([u8; 16], [u8; 16])> {
+    let posts = frames(m).unwrap_or_default();
+    posts.into_iter().map(|f| (f.author, f.id)).collect()
+}
+
+fn likes(m: &Messenger, id: &[u8; 16]) -> Result<Vec<[u8; 16]>, CoreError> {
+    let hidden = locked(m)?;
+    let mut list = m.store.story_likes(id, wire::now_ms())?;
+    list.retain(|p| available(m, p, &hidden).unwrap_or(false));
+    Ok(list)
+}
+
+fn viewers(m: &Messenger, id: &[u8; 16]) -> Result<Vec<[u8; 16]>, CoreError> {
+    let hidden = locked(m)?;
+    let mut list = m.store.story_viewers(id, wire::now_ms())?;
+    list.retain(|p| available(m, p, &hidden).unwrap_or(false));
     Ok(list)
 }
 
@@ -207,25 +274,15 @@ impl Core {
             .await?
     }
 
-    /// A like (true/false) or a short private response for this frame.
+    /// Likes this frame, or takes the like back.
     /// # Errors
-    /// Unavailable contact, closed response, delivery or storage failure.
-    pub async fn respond_story(
+    /// Unavailable contact, likes not allowed, delivery or storage failure.
+    pub async fn like_story(
         &self,
         author: [u8; 16],
         id: [u8; 16],
-        like: Option<bool>,
-        text: String,
+        liked: bool,
     ) -> Result<(), CoreError> {
-        if text.len() > 1024
-            || if like.is_some() {
-                !text.is_empty()
-            } else {
-                text.trim().is_empty()
-            }
-        {
-            return Err(CoreError::Invalid("check your reply (1024 bytes maximum)"));
-        }
         self.session()?
             .actor
             .run(move |m| {
@@ -233,29 +290,57 @@ impl Core {
                     if !available(m, &author, &locked(m)?)? {
                         return Err(CoreError::Invalid("contact unavailable"));
                     }
-                    m.respond_story(&author, &id, like, text).await?;
+                    m.like_story(&author, &id, liked).await?;
                     Ok(())
                 })
             })
             .await?
     }
 
-    /// Explicit responses on a live post. These do not imply a read receipt.
+    /// Everyone who liked or, with read receipts on, opened a live post of this
+    /// account. Its likes count as looked at from now on.
     /// # Errors
     /// Device storage failure.
-    pub async fn story_responses(
-        &self,
-        id: [u8; 16],
-    ) -> Result<Vec<([u8; 16], String)>, CoreError> {
+    pub async fn story_activity(&self, id: [u8; 16]) -> Result<Vec<StoryPerson>, CoreError> {
+        let receipts = self.shared().views.settings.get().read_receipts;
         self.session()?
             .actor
             .with(move |m| {
-                let hidden = locked(m)?;
-                let mut list = m.store.story_responses(&id, wire::now_ms())?;
-                let mut allowed: HashSet<_> = list.iter().map(|(p, _)| *p).collect();
-                allowed.retain(|p| available(m, p, &hidden).unwrap_or(false));
-                list.retain(|(p, _)| allowed.contains(p));
+                let viewers = if receipts { viewers(m, &id)? } else { vec![] };
+                let likes = likes(m, &id)?;
+                let list = people(&likes, &viewers);
+                let live = m.store.my_stories(m.local().account, wire::now_ms())?;
+                let before: Looked = kv::get_or_default(&m.store, LOOKED);
+                let mut looked = before.clone();
+                looked.retain(|(post, _)| *post != id && live.iter().any(|f| f.id == *post));
+                if !likes.is_empty() {
+                    looked.push((id, likes));
+                }
+                if looked != before {
+                    kv::put(&m.store, LOOKED, &looked)?;
+                }
                 Ok(list)
+            })
+            .await?
+    }
+
+    /// How many likes on this account's live posts it hasn't looked at yet.
+    /// # Errors
+    /// Device storage failure.
+    pub async fn new_story_likes(&self) -> Result<u32, CoreError> {
+        self.session()?
+            .actor
+            .with(|m| {
+                let looked: Looked = kv::get_or_default(&m.store, LOOKED);
+                let mut new = 0;
+                for post in m.store.my_stories(m.local().account, wire::now_ms())? {
+                    let known = looked.iter().find(|(id, _)| *id == post.id);
+                    new += likes(m, &post.id)?
+                        .iter()
+                        .filter(|peer| known.is_none_or(|(_, seen)| !seen.contains(peer)))
+                        .count();
+                }
+                Ok(u32::try_from(new).unwrap_or(u32::MAX))
             })
             .await?
     }
@@ -298,10 +383,7 @@ impl Core {
                 if !views.settings.get().read_receipts {
                     return Ok(vec![]);
                 }
-                let hidden = locked(m)?;
-                let mut list = m.store.story_viewers(&id, wire::now_ms())?;
-                list.retain(|p| available(m, p, &hidden).unwrap_or(false));
-                Ok(list)
+                viewers(m, &id)
             })
             .await?
     }
@@ -319,6 +401,7 @@ impl Core {
                 m.store.remove_my_story(&me, &id, wire::now_ms())
             })
             .await??;
+        self.own_stories_changed();
         let _ = s
             .actor
             .run(move |m| Box::pin(async move { m.sync_own_story(id, true).await }))
@@ -401,6 +484,64 @@ impl Core {
         attachments::confirm_download(&s.net, &pointer).await;
         Ok(media)
     }
+    /// Keeps a small picture of a post this device just showed, for the line above answers to it.
+    /// It stays on this device and goes with the post.
+    /// # Errors
+    /// Not a small JPEG, or a session or storage failure.
+    pub async fn keep_story_picture(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+        jpeg: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        if !jpeg.starts_with(&[0xff, 0xd8, 0xff]) || jpeg.len() > PICTURE_BYTES {
+            return Err(CoreError::Invalid("a story's picture is a small JPEG"));
+        }
+        self.session()?
+            .actor
+            .with(move |m| {
+                let theirs = (author != m.local().account).then_some(&author);
+                m.store
+                    .keep_story_picture(theirs, &id, &jpeg, wire::now_ms())
+            })
+            .await??;
+        Ok(())
+    }
+
+    /// A live post an answer is about, as this device can show it. Asks nobody: one that is gone
+    /// or hidden is `None`.
+    /// # Errors
+    /// Session or storage failure.
+    pub async fn story_preview(
+        &self,
+        author: [u8; 16],
+        id: [u8; 16],
+    ) -> Result<Option<Preview>, CoreError> {
+        self.session()?
+            .actor
+            .with(move |m| {
+                let Some(frame) = frames(m)?
+                    .into_iter()
+                    .find(|f| f.author == author && f.id == id)
+                else {
+                    return Ok(None);
+                };
+                let mine = author == m.local().account;
+                let picture = m.store.story_picture((!mine).then_some(&author), &id)?;
+                let media = if picture.is_none() && mine {
+                    m.store.my_story_media(&id, wire::now_ms())?
+                } else {
+                    Vec::new()
+                };
+                Ok(Some(Preview {
+                    frame,
+                    picture: picture.unwrap_or_default(),
+                    media,
+                }))
+            })
+            .await?
+    }
+
     /// Post privately to an explicit snapshot. Return the number of successful
     /// submissions so a partial send is never reported as a complete one.
     ///
@@ -455,7 +596,19 @@ impl Core {
                 p.object_id = object.to_vec();
             }
         }
-        Self::publish_story(&s, peers, post, bytes, mode, friends).await
+        let reached = Self::publish_story(&s, peers, post, bytes, mode, friends).await?;
+        self.own_stories_changed();
+        Ok(reached)
+    }
+
+    /// The screens that show stories read them again, as they do when one arrives.
+    fn own_stories_changed(&self) {
+        self.shared().views.touch(); // answers in an open chat show their story
+        let changed = songbird_app_core::messenger::Received::StoriesChanged;
+        let _ = self
+            .shared()
+            .events
+            .send(crate::CoreEvent::Received(changed));
     }
 
     async fn publish_story(
@@ -531,5 +684,21 @@ impl Core {
                 .await;
         }
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everyone_has_one_row_and_who_liked_it_comes_first() {
+        let (one, two, three) = ([1; 16], [2; 16], [3; 16]);
+        let list = people(&[two, three], &[one, three]);
+        let short: Vec<_> = list.iter().map(|p| (p.peer, p.liked, p.seen)).collect();
+        assert_eq!(
+            short,
+            [(two, true, false), (three, true, true), (one, false, true)]
+        );
     }
 }

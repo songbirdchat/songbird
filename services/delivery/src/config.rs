@@ -790,7 +790,7 @@ pub struct IggySettings {
     /// sooner after delivery on a quiet node.
     #[serde(default = "default_segment_mib")]
     pub segment_mib: u64,
-    /// Log records cached in memory per partition for reads, in MiB.
+    /// Most memory for undelivered log records kept for reads, over all partitions, in MiB.
     #[serde(default = "default_cache_mib")]
     pub cache_mib: usize,
 }

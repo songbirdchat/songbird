@@ -193,6 +193,20 @@ impl Conversation {
                 ink,
             )
             .into_any_element(),
+            ChatNoticeKind::Missed { certain } => notice_line(
+                ("notice", index),
+                Icon::Alert,
+                if certain {
+                    "Messages are missing here. Songbird keeps group messages for 30 days, and \
+                     these were deleted before this device could get them."
+                } else {
+                    "Messages may be missing here. This device was away for more than 30 days, \
+                     and Songbird keeps group messages for 30 days."
+                }
+                .to_owned(),
+                ink,
+            )
+            .into_any_element(),
             ChatNoticeKind::NudgeReceived => notice_line(
                 ("notice", index),
                 Icon::Zap,
@@ -773,13 +787,36 @@ impl Conversation {
         });
         let quote = m.reply_to.as_ref().filter(|_| !deleted).map(|quote| {
             if quote.story {
+                let post = (quote.author, quote.id);
+                let small = quote
+                    .live
+                    .then(|| crate::you::stories::preview::thumbnail(post, cx))
+                    .flatten();
                 return div()
                     .id(SharedString::from(format!("story-ref-{hex}")))
                     .flex()
-                    .gap_1()
-                    .items_center()
-                    .child(icon(Icon::Reply, 14., quiet))
-                    .child(text(quote.text.clone(), dt::font::CAPTION, 18., quiet));
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(icon(Icon::Reply, 14., quiet))
+                            .child(text(quote.text.clone(), dt::font::CAPTION, 18., quiet)),
+                    )
+                    .children(small.map(|picture| {
+                        div()
+                            .id(SharedString::from(format!("story-open-{hex}")))
+                            .role(Role::Button)
+                            .aria_label("Open the story")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                cx.stop_propagation();
+                                crate::you::stories::open_on(Some(post), window, cx);
+                            }))
+                            .child(picture)
+                    }));
             }
             let who = self.author_name(quote.author, cx);
             let to = (quote.author, quote.id);

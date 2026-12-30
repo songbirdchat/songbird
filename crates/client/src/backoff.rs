@@ -1,70 +1,39 @@
-//! Reconnect backoff: exponential with full jitter, never shorter than the server's retry hint.
+//! Reconnect backoff with the OS's randomness: the rule is `songbird-delivery-rules`'.
 
 use std::time::Duration;
 
-/// Backoff settings.
-#[derive(Debug, Clone, Copy)]
-pub struct BackoffConfig {
-    /// Ceiling of the first wait.
-    pub initial: Duration,
-    /// Largest ceiling.
-    pub max: Duration,
-}
+use songbird_delivery_rules::backoff as rules;
 
-impl Default for BackoffConfig {
-    fn default() -> Self {
-        Self {
-            initial: Duration::from_millis(250),
-            max: Duration::from_secs(30),
-        }
-    }
-}
+pub use rules::BackoffConfig;
 
 /// Backoff state across reconnect attempts.
 #[derive(Debug, Clone)]
-pub struct Backoff {
-    cfg: BackoffConfig,
-    attempt: u32,
-}
+pub struct Backoff(rules::Backoff);
 
 impl Backoff {
     /// Fresh state.
     #[must_use]
     pub const fn new(cfg: BackoffConfig) -> Self {
-        Self { cfg, attempt: 0 }
+        Self(rules::Backoff::new(cfg))
     }
 
     /// Call after a successful connection.
     pub const fn reset(&mut self) {
-        self.attempt = 0;
+        self.0.reset();
     }
 
     /// The next wait: uniform in `[0, min(max, initial · 2^attempt)]` ("full jitter", so a fleet
     /// of clients disconnected together spreads out), then at least `hint` plus up to 10 % of it.
     pub fn next(&mut self, hint: Option<Duration>) -> Duration {
-        let ceiling = self
-            .cfg
-            .initial
-            .saturating_mul(1u32.checked_shl(self.attempt.min(20)).unwrap_or(u32::MAX))
-            .min(self.cfg.max);
-        self.attempt = self.attempt.saturating_add(1);
-        let jittered = scale(ceiling, unit());
-        match hint {
-            Some(h) => jittered.max(h.saturating_add(scale(h, unit() / 10.0))),
-            None => jittered,
-        }
+        self.0.next(hint, unit)
     }
 
     /// Wait for a "reconnect now" close: a small jitter so a drained node's clients do not all
     /// arrive in the same millisecond.
     #[must_use]
     pub fn now_jitter() -> Duration {
-        scale(Duration::from_millis(500), unit())
+        rules::Backoff::now_jitter(unit())
     }
-}
-
-fn scale(d: Duration, f: f64) -> Duration {
-    Duration::try_from_secs_f64(d.as_secs_f64() * f).unwrap_or(d)
 }
 
 /// Uniform in `[0, 1)` from the OS random source (jitter only; not security sensitive, but the

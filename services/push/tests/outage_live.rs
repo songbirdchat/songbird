@@ -41,6 +41,9 @@ use songbird_types::DeviceId;
 const INDEX_SECRET: [u8; 32] = [0x1d; 32];
 const PUSH_KEY: [u8; 32] = [0x2e; 32];
 
+/// One test at a time: they share the push stream, and each starts by emptying it.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Env {
     valkey: String,
     store: Arc<PushStore>,
@@ -259,6 +262,7 @@ fn breaker() -> BreakerConfig {
 /// backoff, and once FCM is back every device is woken; nothing is dead-lettered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_provider_outage_ends_with_every_device_woken() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let r = rig(
         &env,
@@ -303,6 +307,7 @@ async fn a_provider_outage_ends_with_every_device_woken() {
 /// until the breaker opens; after recovery every device is woken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_black_holed_provider_ends_with_every_device_woken() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let r = rig(
         &env,
@@ -336,6 +341,7 @@ async fn a_black_holed_provider_ends_with_every_device_woken() {
 /// FCM rate-limits with `retry-after: 1`: the retry waits at least that long, then delivers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rate_limiting_is_honoured_then_delivered() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let r = rig(
         &env,
@@ -376,6 +382,7 @@ fn a_crashed_push_service_loses_no_wake_up() {
         .enable_all()
         .build()
         .unwrap();
+    let _turn = main.block_on(SERIAL.lock());
     let Some(env) = main.block_on(env()) else {
         return;
     };
@@ -440,6 +447,7 @@ fn a_crashed_push_service_loses_no_wake_up() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "benchmark: run in release, see the doc comment"]
 async fn push_throughput() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let n: usize = std::env::var("SONGBIRD_BENCH_PUSHES")
         .ok()

@@ -94,24 +94,124 @@ pub struct Known {
     /// Their photo's object and key.
     #[serde(default)]
     pub avatar: Option<(Vec<u8>, Vec<u8>)>,
+    /// The name the user saved for them: it comes before their own.
+    #[serde(skip)]
+    pub saved: String,
+    /// Which profile key opened the profile kept (its digest's first bytes): another key since
+    /// means there is another profile to fetch.
+    #[serde(default)]
+    pub(crate) opened_with: Option<[u8; 8]>,
+    /// The version they said they have, until it or a later one is kept.
+    #[serde(default)]
+    pub(crate) told: Option<u64>,
 }
+
+impl Known {
+    /// The name to show for them: the one the user saved, else their profile's, else their
+    /// username; `None` when this device has none of these.
+    #[must_use]
+    pub fn shown(&self) -> Option<&str> {
+        [&self.saved, &self.name, &self.username]
+            .into_iter()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+    }
+}
+
+/// Shown for someone with no name on this device. Never part of their account ID: it says
+/// nothing to the person reading it, and a lock screen isn't the place for it.
+pub const NO_NAME: &str = "Songbird user";
 
 /// Everyone this device knows, by account (hex).
 pub(crate) type Names = HashMap<String, Known>;
 
-/// The name to show for `account`: their profile's, else the username typed, else a stand-in.
+/// The name to show for `account` ([`Known::shown`]), else [`NO_NAME`].
 #[must_use]
 pub(crate) fn display_name(names: &Names, account: &[u8; 16]) -> String {
-    let hex = wire::hex(account);
     names
-        .get(&hex)
-        .and_then(|k| {
-            [&k.name, &k.username]
-                .into_iter()
-                .find(|s| !s.trim().is_empty())
-                .cloned()
+        .get(&wire::hex(account))
+        .and_then(Known::shown)
+        .unwrap_or(NO_NAME)
+        .to_owned()
+}
+
+/// The first word of a name ("Elena Rădulescu" → "Elena"); [`NO_NAME`] stays whole, or everyone
+/// without a name would be "Songbird".
+#[must_use]
+pub fn first_word(name: &str) -> &str {
+    if name == NO_NAME {
+        return name;
+    }
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+/// Everyone this device knows, with the names the user saved: what every screen and notice
+/// reads names from.
+pub(crate) fn people(m: &Messenger) -> Names {
+    let mut names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let saved: HashMap<String, String> = kv::get_or_default(&m.store, kv::key::SAVED_NAMES);
+    if !saved.is_empty() {
+        for known in names.values_mut().filter(|k| !k.username.is_empty()) {
+            if let Some(name) = saved.get(&known.username.to_lowercase()) {
+                known.saved.clone_from(name);
+            }
+        }
+    }
+    names
+}
+
+/// Whether this device has a name for `account`.
+pub(crate) fn is_named(m: &Messenger, account: &[u8; 16]) -> bool {
+    people(m)
+        .get(&wire::hex(account))
+        .is_some_and(|k| k.shown().is_some())
+}
+
+/// The first bytes of a profile key's digest.
+fn mark(key: &[u8; 32]) -> [u8; 8] {
+    let mut out = [0; 8];
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, key);
+    for (to, from) in out.iter_mut().zip(digest.as_ref()) {
+        *to = *from;
+    }
+    out
+}
+
+/// The accounts whose key this device holds and whose profile it still has to fetch: none was
+/// opened, another key came since, or they said there is a newer one.
+pub(crate) fn owed(m: &Messenger) -> Vec<[u8; 16]> {
+    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let keys = m.store.profile_keys().unwrap_or_default();
+    keys.into_iter()
+        .filter(|(account, key)| {
+            names.get(&wire::hex(account)).is_none_or(|k| {
+                k.told.is_some()
+                    || match k.opened_with {
+                        Some(with) => with != mark(key),
+                        // A name that came with a backup or the phone's history.
+                        None => k.name.trim().is_empty(),
+                    }
+            })
         })
-        .unwrap_or_else(|| format!("Songbird user {}", hex.get(..6).unwrap_or_default()))
+        .filter(|(account, _)| !m.store.is_blocked(account).unwrap_or(true))
+        .map(|(account, _)| account)
+        .collect()
+}
+
+/// Remembers that `account` said their profile is at `version` (0: they didn't say which).
+pub(crate) fn told(m: &Messenger, account: &[u8; 16], version: u64) {
+    let mut names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    // Nothing kept yet: the lookup is owed without a note.
+    let Some(entry) = names.get_mut(&wire::hex(account)) else {
+        return;
+    };
+    if version != 0 && version <= entry.version {
+        return;
+    }
+    entry.told = Some(entry.told.unwrap_or_default().max(version));
+    if let Err(e) = kv::put(&m.store, kv::key::NAMES, &names) {
+        log::warn!("a contact's profile notice wasn't kept: {e}");
+    }
 }
 
 /// Remembers the username typed to reach `account`.
@@ -324,45 +424,65 @@ async fn server_version(net: &CoreNet, account: &[u8; 16]) -> Option<u64> {
         .as_u64()
 }
 
+/// How a lookup went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    /// The profile opened and is kept.
+    Opened,
+    /// It can't open yet: no key, one it isn't sealed under, or they have none.
+    NotYet,
+    /// The request failed: it may go through later.
+    Failed,
+}
+
 /// Fetches `account`'s profile and opens it with the key they shared: (name, about, status,
-/// photo). `None` when it can't be fetched or opened (no key yet, an older key).
-pub(crate) async fn fetch(
+/// photo).
+async fn fetch(
     net: &CoreNet,
     account: &[u8; 16],
     key: &[u8; 32],
-) -> Option<(u64, ProfilePlain)> {
+) -> Result<(u64, ProfilePlain), Lookup> {
     let body = serde_json::json!({ "account": wire::hex(account) })
         .to_string()
         .into_bytes();
     let r = net
         .signed("POST", "/v1/profile/fetch", Some(body))
         .await
-        .ok()?;
+        .map_err(|_| Lookup::Failed)?;
+    if r.status == 404 {
+        return Err(Lookup::NotYet);
+    }
     if r.status != 200 {
         log::info!("a contact's profile wasn't fetched: {}", r.status);
-        return None;
+        return Err(Lookup::Failed);
     }
-    let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
-    let version = v.get("version").and_then(serde_json::Value::as_u64)?;
-    let blob = v
-        .get("profile")
-        .and_then(serde_json::Value::as_str)
-        .and_then(wire::unhex)?;
-    let opened = content::open(key, version, &blob).ok();
-    if opened.is_none() {
-        log::info!("a contact's profile doesn't open with the key they shared");
-    }
-    opened.map(|p| (version, p))
+    let answer = serde_json::from_slice::<serde_json::Value>(&r.body)
+        .ok()
+        .and_then(|v| {
+            let version = v.get("version")?.as_u64()?;
+            Some((version, wire::unhex(v.get("profile")?.as_str()?)?))
+        });
+    let Some((version, blob)) = answer else {
+        return Err(Lookup::Failed);
+    };
+    content::open(key, version, &blob)
+        .map(|p| (version, p))
+        .map_err(|_| {
+            log::info!("a contact's profile doesn't open with the key they shared");
+            Lookup::NotYet
+        })
 }
 
-/// Keeps what `p` says about `account`.
-pub(crate) fn keep(m: &Messenger, account: &[u8; 16], version: u64, p: &ProfilePlain) {
+/// Keeps what `p` says about `account`, opened with `key`.
+fn keep(m: &Messenger, account: &[u8; 16], key: &[u8; 32], version: u64, p: &ProfilePlain) {
     let mut names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
     let entry = names.entry(wire::hex(account)).or_default();
     if version < entry.version {
         return;
     }
     entry.version = version;
+    entry.opened_with = Some(mark(key));
+    entry.told = entry.told.filter(|told| *told > version);
     let name = p.name.trim();
     if !name.is_empty() {
         name.clone_into(&mut entry.name);
@@ -540,7 +660,7 @@ impl Core {
         let s = self.session()?;
         Ok(s.actor
             .with(move |m| {
-                let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+                let names = people(m);
                 let mut known = names.get(&wire::hex(&account)).cloned().unwrap_or_default();
                 known.status = known.status.filter(|line| line.live_at(wire::now_ms()));
                 known
@@ -561,27 +681,38 @@ impl Core {
 }
 
 /// Fetches and keeps `account`'s profile, when they shared a key.
-pub(crate) async fn refresh(actor: &crate::actor::Actor, net: &CoreNet, account: [u8; 16]) {
+pub(crate) async fn refresh(
+    actor: &crate::actor::Actor,
+    net: &CoreNet,
+    account: [u8; 16],
+) -> Lookup {
     let key = actor
         .with(move |m| m.store.profile_key(&account).ok().flatten())
         .await
         .ok()
         .flatten();
-    let Some(key) = key else { return };
-    let key: [u8; 32] = *key;
-    if let Some((version, p)) = fetch(net, &account, &key).await {
-        let _ = actor
-            .with(move |m| {
-                if m.store
-                    .profile_key(&account)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|current| *current == key)
-                {
-                    keep(m, &account, version, &p);
-                }
-            })
-            .await;
+    let Some(key) = key else {
+        return Lookup::NotYet;
+    };
+    let (version, p) = match fetch(net, &account, &key).await {
+        Ok(found) => found,
+        Err(outcome) => return outcome,
+    };
+    let kept = actor
+        .with(move |m| {
+            let current = m.store.profile_key(&account).ok().flatten();
+            let same = current.is_some_and(|c| *c == *key);
+            if same {
+                keep(m, &account, &key, version, &p);
+            }
+            same
+        })
+        .await;
+    match kept {
+        Ok(true) => Lookup::Opened,
+        // Another key came meanwhile, and with it another lookup.
+        Ok(false) => Lookup::NotYet,
+        Err(_) => Lookup::Failed,
     }
 }
 
@@ -743,10 +874,10 @@ mod tests {
     }
 
     #[test]
-    fn names_fall_back_to_the_username_then_a_stand_in() {
+    fn a_saved_name_comes_first_then_theirs_the_username_and_a_plain_stand_in() {
         let mut names = Names::new();
         let a = [0xab; 16];
-        assert_eq!(display_name(&names, &a), "Songbird user ababab");
+        assert_eq!(display_name(&names, &a), NO_NAME);
         names.insert(
             wire::hex(&a),
             Known {
@@ -757,6 +888,10 @@ mod tests {
         assert_eq!(display_name(&names, &a), "ana");
         names.get_mut(&wire::hex(&a)).unwrap().name = "Ana P".into();
         assert_eq!(display_name(&names, &a), "Ana P");
+        names.get_mut(&wire::hex(&a)).unwrap().saved = "Sis".into();
+        assert_eq!(display_name(&names, &a), "Sis");
+        assert_eq!(first_word("Elena Rădulescu"), "Elena");
+        assert_eq!(first_word(NO_NAME), NO_NAME);
     }
 
     #[test]

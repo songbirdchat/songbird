@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!--#head-->
+<title>Privacy · Songbird</title>
+<meta name="description" content="What Songbird’s services can see, for how long, and what they can’t. And what this website does: next to nothing.">
+<link rel="stylesheet" href="/src/styles/site.css">
+</head>
+<body>
+<!--#header-->
+<main id="main" class="read"><div class="wrap">
+<article>
+<h1>Privacy</h1>
+<p class="lead">The words, pictures and names in your chats are sealed before they leave your device. The services still see some things, because they have to. Here they are, with how long they are kept.</p>
+
+<h2 id="sees">What the services see</h2>
+<p>This is a summary. The <a href="https://github.com/songbirdchat/songbird/blob/main/docs/THREAT_MODEL.md#1-what-the-server-may-see">complete list</a> is part of the source code, and a check fails when a service stores a field that isn’t on it.</p>
+<div class="scroll"><table><thead><tr><th>What</th><th>Why</th><th>How long</th></tr></thead><tbody>
+<tr><td><span data-claim="p-address">Your network address and when you are connected</span></td><td>To talk to your device at all, and to hold off floods</td><td>In memory, while you are connected. Not logged</td></tr>
+<tr><td><span data-claim="p-envelope">For each sealed copy of a direct message: which device it is for, its number, its size and when it was stored</span></td><td>To hand it over in order</td><td>Until the device has it, 30 days at most</td></tr>
+<tr><td><span data-claim="p-sender">Which device sends</span></td><td>To check that it may, and how often</td><td>In memory, for that request. Not stored with the message</td></tr>
+<tr><td><span data-claim="p-list">Which devices belong to an account, and the day each was added</span></td><td>So that others write to all of them</td><td>As long as the device</td></tr>
+<tr><td><span data-claim="p-group">For a group: its log’s sealed entries, their order, size and time</span></td><td>To let members read it</td><td>Entries 30 days at most, the log’s head as long as the group</td></tr>
+<tr><td><span data-claim="p-file">For a file: its padded size and how many downloads are due</span></td><td>To delete it after the last one</td><td>30 days at most. Before the upload, which device asked for it</td></tr>
+<tr><td><span data-claim="p-call">For a call between two people: both accounts, and whether it has video</span></td><td>To let only those two in</td><td>While the call lasts, 24 hours at most</td></tr>
+<tr><td><span data-claim="p-relay">In a call: each participant’s network address and how much they send</span></td><td>To pass sound and pictures on</td><td>While the call lasts</td></tr>
+<tr><td><span data-claim="p-push">The address at which Apple or Google reach your phone, sealed for the one service that uses it</span></td><td>To wake the app</td><td>Until it is replaced or you remove the device</td></tr>
+<tr><td><span data-claim="p-username">If you choose a username: a scrambled form of it</span></td><td>So that people can find you by it</td><td>Until you change it, and 30 days after</td></tr>
+</tbody></table></div>
+<h2 id="not">What they don’t get</h2>
+<ul>
+<li><span data-claim="n-content">The words, photos, voice notes, reactions and names in your chats</span></li>
+<li><span data-claim="n-members">Who is in a group. The service has no list, and members read the log without saying who they are</span></li>
+<li><span data-claim="n-receipts">Whether something was delivered or read</span></li>
+</ul>
+<h2 id="infer">What could still be worked out</h2>
+<p>Sealed isn’t invisible. Someone who watches the services, or your network, for a long time sees when a device is connected, how much it sends, and when. Two devices that are always busy at the same moment probably belong to people who talk to each other. Songbird keeps little and mixes some of it up, and that makes such guesses harder. It doesn’t make them impossible.</p>
+<h2 id="report">When someone reports a message</h2>
+<p><span data-claim="r-report">If you report a message, you choose to show it. The report holds that message and who wrote it, sealed for the moderators, and not who reported it.</span> <span data-claim="r-time">It is deleted after 30 days, or 90 at most.</span></p>
+<h2 id="others">Others on the way</h2>
+<ul>
+<li><span data-claim="o-apple">Apple and Google learn that your phone gets a wake-up, and when. The message isn’t in it.</span></li>
+<li><span data-claim="o-gif">If you search for a GIF, the search goes through Songbird. GIPHY sees the words, and Songbird’s address instead of yours.</span></li>
+<li>If you put a backup in a cloud of your own, that provider sees a folder, how big it is, and when it changes.</li>
+</ul>
+<h2 id="ends">What no messenger can do</h2>
+<p>Songbird can’t protect a phone that someone else controls, and can’t take back what another person has already read. A person you trust can take a photo of the screen.</p>
+<h2 id="website">This website</h2>
+<p><span data-claim="w-static">These pages are files. They set no cookies, load nothing from anyone else, and have no analytics.</span> The server that sends them sees your network address, as every web server does.</p>
+<p><span data-claim="w-sim">The simulator runs in your browser. What you type or do in it isn’t sent anywhere, and is gone when you close the page.</span> A link you copy from it holds the commands you gave, and leaves out the words you typed. That part of a link isn’t sent to the server either: browsers keep everything after the # to themselves.</p>
+<h2 id="check">Check it</h2>
+<p>The <a href="/sim/#platform-change">simulator</a> shows a message from every side, with the service’s own view next to the people’s. The <a href="/reliability/">test results</a> say what was tested on the real programs, and what wasn’t. If something here is wrong, please <a href="/security/">tell us</a>.</p>
+</article>
+<nav class="toc" aria-label="On this page"><b>On this page</b>
+<a href="#sees">What the services see</a>
+<a href="#not">What they don’t get</a>
+<a href="#infer">What could be worked out</a>
+<a href="#report">Reports</a>
+<a href="#others">Others on the way</a>
+<a href="#ends">What no messenger can do</a>
+<a href="#website">This website</a>
+<a href="#check">Check it</a></nav>
+</div></main>
+<!--#footer-->
+</body>
+</html>

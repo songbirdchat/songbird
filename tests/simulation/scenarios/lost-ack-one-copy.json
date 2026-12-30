@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "lost-ack-one-copy",
+  "seed": "4207",
+  "world": "two-connected-phones",
+  "actions": [
+    {"at_ms": 0, "op": "disconnect", "device": "lia.phone"},
+    {"at_ms": 50, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "m1"},
+    {"at_ms": 100, "op": "arm", "hook": "before_mailbox_ack_apply", "device": "lia.phone", "covers": "m1", "times": 1, "effect": "drop_and_disconnect"},
+    {"at_ms": 2500, "op": "reconnect", "device": "lia.phone"}
+  ],
+  "finish": {"heal_after_hook": true, "drain_budget_ms": 120000, "max_events": 50000},
+  "expect": {"hook_hits": 1, "visible_copies_on_lia": 1, "accepted_logical_sends": 1, "eligible_pending_after_drain": 0}
+}

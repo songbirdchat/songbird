@@ -11,7 +11,7 @@ mod common;
 
 use common::phone::Phone;
 use common::{random_key, servers, until};
-use songbird_session::{CoreEvent, HistoryState, LinkStep, Received};
+use songbird_session::{CoreEvent, HistoryState, LinkStep, Received, SendTarget};
 
 fn feed_changed(event: &CoreEvent) -> Option<()> {
     matches!(event, CoreEvent::Received(Received::StoriesChanged)).then_some(())
@@ -117,17 +117,48 @@ async fn own_stories_follow_the_account_across_devices() {
         Vec::<u8>::new()
     );
     // A linked author enforces the post's delivery grants without copying Close friends.
-    ben.core
-        .respond_story(a.id, first.id, None, "👏".into())
-        .await
-        .unwrap();
+    ben.core.like_story(a.id, first.id, true).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        while tab.core.story_responses(first.id).await.unwrap() != vec![(b.id, "👏".into())] {
+        while tab
+            .core
+            .story_activity(first.id)
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| !p.liked)
+        {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     })
     .await
-    .expect("private response missing on linked author");
+    .expect("like missing on linked author");
+    // The answer in the chat shows its story while that is up, on both sides.
+    let story = SendTarget::Story {
+        author: a.id,
+        id: first.id,
+    };
+    ben.core
+        .send_text(story, "Such light".into(), None)
+        .await
+        .unwrap();
+    for (phone, chat) in [(&ben, a.id), (&ana, b.id)] {
+        phone.core.open_chat(chat, 50).await.unwrap();
+        phone
+            .conversation_until(|rows| {
+                let quote = rows.iter().find_map(|r| r.reply_to.as_ref())?;
+                (quote.live && (quote.author, quote.id) == (a.id, first.id)).then_some(())
+            })
+            .await;
+    }
+    ana.core.delete_story(first.id).await.unwrap();
+    for phone in [&ben, &ana] {
+        phone
+            .conversation_until(|rows| {
+                let quote = rows.iter().find_map(|r| r.reply_to.as_ref())?;
+                (quote.story && !quote.live).then_some(())
+            })
+            .await;
+    }
     tab.stop().await;
     ana.core.set_close_friends(vec![]).await.unwrap();
     let post = "A shared sunset";
@@ -154,9 +185,29 @@ async fn own_stories_follow_the_account_across_devices() {
         .unwrap()
         .id;
     ben.event(12, feed_changed).await;
+    // The line above an answer shows the post from what is on the device: words always, the
+    // photo once it was opened here, and on its author's phone from the start.
+    let seen = async |p: &Phone| p.core.story_preview(a.id, id).await.unwrap();
+    let theirs = seen(&ben).await.unwrap();
+    assert_eq!(theirs.frame.post.text, post);
+    assert!(theirs.picture.is_empty() && theirs.media.is_empty());
+    assert_eq!(seen(&ana).await.unwrap().media, PHOTO);
+    let keep = async |jpeg: Vec<u8>| ben.core.keep_story_picture(a.id, id, jpeg).await;
+    assert!(keep(b"not a jpeg".to_vec()).await.is_err());
+    assert!(
+        keep([PHOTO.to_vec(), vec![0; 1 << 16]].concat())
+            .await
+            .is_err()
+    );
+    keep(PHOTO.to_vec()).await.unwrap();
+    assert_eq!(seen(&ben).await.unwrap().picture, PHOTO);
     assert!(
         ben.core
-            .respond_story(a.id, id, None, "no grant".into())
+            .send_text(
+                SendTarget::Story { author: a.id, id },
+                "no grant".into(),
+                None
+            )
             .await
             .is_err()
     );
@@ -194,6 +245,9 @@ async fn own_stories_follow_the_account_across_devices() {
     })
     .await
     .expect("deletion should reach the phone and original audience");
+    for p in [&ana, &ben] {
+        assert!(p.core.story_preview(a.id, id).await.unwrap().is_none());
+    }
     tab.stop().await;
     ana.stop().await;
     ben.stop().await;

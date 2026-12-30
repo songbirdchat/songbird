@@ -65,7 +65,8 @@ impl Device {
                 data_dir: dir.clone(),
                 endpoint: endpoint.clone(),
                 media: Some(media.clone()),
-                headless: false,
+                runs: songbird_session::Runs::Phone,
+                connect: true,
             },
         )
         .unwrap();

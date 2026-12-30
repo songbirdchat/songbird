@@ -3,8 +3,7 @@
 //! messages go), the records synced while connected, and the inbox's hooks (an archived chat
 //! comes back, a contact's new profile is fetched, verified private logs catch up).
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use songbird_app_core::messenger::{Received, attachments_of};
@@ -14,10 +13,13 @@ use crate::actor::Actor;
 use crate::core::Shared;
 use crate::core::{CoreError, CoreEvent};
 use crate::delivery::Link;
+use crate::lookup::{self, Asker, Why};
 use crate::net::CoreNet;
 use crate::records::{self, Records};
 use crate::views::Views;
-use crate::{chats, contacts, conversation, groups, kv, notify, prefs, profile, security};
+use crate::{
+    chats, contacts, conversation, group_wakes, groups, kv, notify, prefs, profile, security,
+};
 
 /// How often the views are rebuilt with nothing else happening.
 const TICK: Duration = Duration::from_secs(60);
@@ -99,11 +101,14 @@ pub(crate) async fn start(
     if shared.headless {
         // A headless pass: its notices and calls only. No views kept current, no
         // records sync and no presence (the phone isn't "online" for a pass).
-        watch_calls(shared, actor, records, &views);
+        watch_calls(shared, actor, net, records, &views);
         return;
     }
 
     follow_private_groups(shared, actor);
+    if shared.computer {
+        group_wakes::look_away(shared, actor);
+    }
 
     // The views, rebuilt after changes (coalesced) and every minute, with the security
     // notices app-core queued meanwhile.
@@ -144,12 +149,17 @@ pub(crate) async fn start(
                 security::announce(&events, alerts);
                 chats::refresh(&actor, &records, &views.chats).await;
                 conversation::refresh(&actor, &records, &views.conversation).await;
+                // A chat may have been muted, joined, left or changed.
+                views.wakes.changed();
             }
         });
     }
+    if let Some(key) = group_wakes::push_key(net.endpoint()) {
+        group_wakes::follow(shared, actor, records, key);
+    }
 
     follow_records(shared, actor, net, records);
-    watch_calls(shared, actor, records, &views);
+    watch_calls(shared, actor, net, records, &views);
     views
         .presence
         .start(actor, net, &views.settings, views.focus.get())
@@ -203,7 +213,10 @@ fn adopt_scenes(
     let weak_actor = actor.downgrade();
     let weak_records = Arc::downgrade(records);
     let views = Arc::clone(views);
+    let shared2 = Arc::clone(shared);
     shared.handle.spawn(async move {
+        shared2.asked().await; // a pack may have to be fetched
+        drop(shared2);
         if let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade()) {
             crate::scenes::adopt(&actor, &records, &net).await;
             let deferred = actor.with(|m| m.take_deferred_scenes()).await;
@@ -215,19 +228,67 @@ fn adopt_scenes(
     });
 }
 
+/// A call ringing here, and the notice it rang with.
+struct Ringing {
+    call: [u8; 16],
+    chat: [u8; 16],
+    /// Who calls, in a 1:1 call.
+    peer: Option<[u8; 16]>,
+    video: bool,
+    title: String,
+}
+
 /// An incoming call rings as a notice (the desktop shows it; the phones' call screens
-/// come from CallKit and the Android call style).
-fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, views: &Arc<Views>) {
+/// come from CallKit and the Android call style). It rings at once with the name this device
+/// has; a caller without one is asked for meanwhile, and the notice shown again, silently,
+/// when the name comes while it still rings.
+fn watch_calls(
+    shared: &Arc<Shared>,
+    actor: &Actor,
+    net: &CoreNet,
+    records: &Arc<Records>,
+    views: &Arc<Views>,
+) {
     let mut calls = shared.call.changes();
     let events = shared.events.clone();
+    // A headless pass asks for no profile (the app does).
+    let asker = (!shared.headless).then(|| Asker::new(actor, net, views, &shared.events));
+    let mut news = shared.events.subscribe();
     let collected = shared.collected.clone();
     let weak_actor = actor.downgrade();
     let weak_records = Arc::downgrade(records);
     let views = Arc::clone(views);
     shared.handle.spawn(async move {
-        let mut rang: Option<[u8; 16]> = None;
+        let mut ringing: Option<Ringing> = None;
         let mut recorder = crate::calls_log::Recorder::default();
-        while let Some(state) = calls.next().await {
+        loop {
+            let state = tokio::select! {
+                state = calls.next() => match state {
+                    Some(state) => state,
+                    None => return,
+                },
+                event = news.recv(), if ringing.is_some() => {
+                    use tokio::sync::broadcast::error::RecvError;
+                    let peer = ringing.as_ref().and_then(|r| r.peer);
+                    let named = match event {
+                        Ok(CoreEvent::ProfileRefreshed(account)) => peer == Some(account),
+                        // One of those missed may be the caller's.
+                        Err(RecvError::Lagged(_)) => peer.is_some(),
+                        Ok(_) => false,
+                        Err(RecvError::Closed) => return,
+                    };
+                    if !named {
+                        continue;
+                    }
+                    let (Some(actor), Some(records), Some(ring)) =
+                        (weak_actor.upgrade(), weak_records.upgrade(), ringing.as_mut())
+                    else {
+                        return;
+                    };
+                    rename(&actor, &records, &views, ring, &events).await;
+                    continue;
+                }
+            };
             if let Some(record) = recorder.see(state.as_ref(), chats::now_ms())
                 && let Some(actor) = weak_actor.upgrade()
             {
@@ -246,13 +307,12 @@ fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, view
             }
             let incoming = state.filter(|c| c.phase == crate::calls::CallPhase::Incoming);
             let Some(call) = incoming else {
-                rang = None;
+                ringing = None;
                 continue;
             };
-            if rang == Some(call.id) {
+            if ringing.as_ref().is_some_and(|r| r.call == call.id) {
                 continue;
             }
-            rang = Some(call.id);
             let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
             else {
                 return;
@@ -260,16 +320,53 @@ fn watch_calls(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>, view
             let Some(chat) = call.group.or(call.peer) else {
                 continue;
             };
+            // What was said before this call isn't about it.
+            news = news.resubscribe();
+            let ring = ringing.insert(Ringing {
+                call: call.id,
+                chat,
+                peer: call.peer.filter(|_| call.group.is_none()),
+                video: call.video,
+                title: String::new(),
+            });
             if let Some(n) =
                 notify::for_call(&actor, &records, &views, &views.focus, chat, call.video).await
             {
                 if let Some(c) = &collected {
                     c.keep(n.clone());
                 }
+                ring.title.clone_from(&n.title);
                 let _ = events.send(CoreEvent::Notice(n));
+            }
+            // After the ring, never before it: the lookup only adds a name.
+            if let (Some(asker), Some(peer)) = (&asker, ring.peer)
+                && !actor
+                    .with(move |m| profile::is_named(m, &peer))
+                    .await
+                    .unwrap_or(true)
+            {
+                lookup::ask(asker, peer, Why::Rings);
             }
         }
     });
+}
+
+/// Shows a ringing call's notice again, silently, if who calls has another name by now.
+async fn rename(
+    actor: &Actor,
+    records: &Arc<Records>,
+    views: &Arc<Views>,
+    ring: &mut Ringing,
+    events: &tokio::sync::broadcast::Sender<CoreEvent>,
+) {
+    if let Some(mut n) =
+        notify::for_call(actor, records, views, &views.focus, ring.chat, ring.video).await
+        && n.title != ring.title
+    {
+        n.silent = true;
+        ring.title.clone_from(&n.title);
+        let _ = events.send(CoreEvent::Notice(n));
+    }
 }
 
 /// What the inbox does besides storing and passing events on.
@@ -288,17 +385,6 @@ pub(crate) struct Hooks {
     pub(crate) events: tokio::sync::broadcast::Sender<CoreEvent>,
 }
 
-/// Accounts whose profile this process fetched already (once each, then on their notice).
-static PROFILED: Mutex<Option<HashSet<[u8; 16]>>> = Mutex::new(None);
-
-fn first_sight(account: [u8; 16]) -> bool {
-    PROFILED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashSet::new)
-        .insert(account)
-}
-
 impl Hooks {
     /// Starts the pending file messages' uploads again (after a connect).
     pub(crate) async fn resume_uploads(&self, actor: &Actor) {
@@ -310,12 +396,28 @@ impl Hooks {
     pub(crate) fn connected(&self) {
         self.records.schedule();
         self.views.presence.connected(self.views.focus.get());
+        // The names still missing: of who wrote while the app was closed, and of lookups that
+        // failed.
+        let asker = self.asker();
+        tokio::spawn(async move { lookup::ask_owed(&asker).await });
         let (actor, views) = (self.actor.clone(), Arc::clone(&self.views));
-        tokio::spawn(async move {
-            if groups::sync(&actor).await {
-                views.touch();
-            }
-        });
+        tokio::spawn(async move { group_wakes::read(&actor, &views).await });
+    }
+
+    fn asker(&self) -> Asker {
+        Asker::new(&self.actor, &self.net, &self.views, &self.events)
+    }
+
+    /// Something from `accounts` brought a profile key this device didn't hold: their profile
+    /// opens now.
+    pub(crate) fn new_profile_keys(&self, accounts: Vec<[u8; 16]>) {
+        if self.headless || accounts.is_empty() {
+            return;
+        }
+        let asker = self.asker();
+        for account in accounts {
+            lookup::ask(&asker, account, Why::News);
+        }
     }
 
     /// Fetches the files of `row` the auto-download settings allow on this link, off
@@ -372,6 +474,37 @@ impl Hooks {
         });
     }
 
+    /// The other person set `chat`'s scene for both.
+    fn scene_changed(
+        &self,
+        chat: [u8; 16],
+        by: [u8; 16],
+        scene: Option<songbird_app_core::messenger::SharedScene>,
+    ) {
+        let (actor, records, views) = (
+            self.actor.clone(),
+            Arc::clone(&self.records),
+            Arc::clone(&self.views),
+        );
+        if self.headless {
+            // A notification pass installs no pack (a live scene's video could pass its
+            // memory): the app applies it when it next runs.
+            tokio::spawn(async move {
+                let kept = actor
+                    .with(move |m| m.defer_scene(&chat, &by, scene.as_ref()))
+                    .await;
+                if !matches!(kept, Ok(Ok(()))) {
+                    log::info!("a scene set for both wasn't kept for the app");
+                }
+            });
+        } else {
+            tokio::spawn(async move {
+                crate::scenes::take_shared(&actor, &records, chat, by, scene).await;
+                views.touch();
+            });
+        }
+    }
+
     /// After something arrived and was stored.
     pub(crate) fn received(&self, r: &Received) {
         match r {
@@ -383,8 +516,8 @@ impl Hooks {
             Received::Message(row) => {
                 let keep = self.views.settings.get().keep_archived;
                 chats::on_message(&self.records, keep, &row.chat);
-                if !self.headless && first_sight(row.author) {
-                    self.refresh_profile(row.author);
+                if !self.headless && self.views.lookups.meets(row.author) {
+                    lookup::ask(&self.asker(), row.author, Why::Wrote);
                     // A chat with a new contact: presence may reach them once they share
                     // their profile key.
                     let presence = Arc::clone(&self.views.presence);
@@ -394,8 +527,15 @@ impl Hooks {
                     self.auto_download(row);
                 }
             }
-            Received::ProfileChanged { account, .. } if !self.headless => {
-                self.refresh_profile(*account);
+            // Noted first, so it is still owed if the lookup fails or a notification pass took
+            // the notice.
+            Received::ProfileChanged { account, version } => {
+                let (account, version) = (*account, *version);
+                self.actor
+                    .post(move |m| profile::told(m, &account, version));
+                if !self.headless {
+                    lookup::ask(&self.asker(), account, Why::News);
+                }
             }
             // "X set messages to disappear …" in the chat.
             Received::TimerChanged { chat, by, secs } => {
@@ -415,31 +555,7 @@ impl Hooks {
             }
             // The other person set this chat's scene for both.
             Received::SceneChanged { chat, by, scene } => {
-                let (actor, records, views, chat, by, scene) = (
-                    self.actor.clone(),
-                    Arc::clone(&self.records),
-                    Arc::clone(&self.views),
-                    *chat,
-                    *by,
-                    scene.clone(),
-                );
-                if self.headless {
-                    // A notification pass installs no pack (a live scene's video could pass its
-                    // memory): the app applies it when it next runs.
-                    tokio::spawn(async move {
-                        let kept = actor
-                            .with(move |m| m.defer_scene(&chat, &by, scene.as_ref()))
-                            .await;
-                        if !matches!(kept, Ok(Ok(()))) {
-                            log::info!("a scene set for both wasn't kept for the app");
-                        }
-                    });
-                } else {
-                    tokio::spawn(async move {
-                        crate::scenes::take_shared(&actor, &records, chat, by, scene).await;
-                        views.touch();
-                    });
-                }
+                self.scene_changed(*chat, *by, scene.clone());
             }
             // "They sent you a nudge" in the chat (the caller dropped it if nudges are off).
             Received::Nudge { account } => {
@@ -480,20 +596,6 @@ impl Hooks {
             });
         }
         self.views.touch();
-    }
-
-    fn refresh_profile(&self, account: [u8; 16]) {
-        let (actor, net, views) = (
-            self.actor.clone(),
-            self.net.clone(),
-            Arc::clone(&self.views),
-        );
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            profile::refresh(&actor, &net, account).await;
-            let _ = events.send(CoreEvent::ProfileRefreshed(account));
-            views.touch();
-        });
     }
 }
 
@@ -567,7 +669,7 @@ fn follow_private_groups(shared: &Arc<Shared>, actor: &Actor) {
                 && ids.contains(&chat)
             {
                 ids.retain(|&g| g != chat);
-                if groups::catch_up(&actor, chat).await {
+                if groups::catch_up(&actor, chat, &groups::Limit::none()).await {
                     views.touch();
                 }
             }
@@ -583,7 +685,7 @@ fn follow_private_groups(shared: &Arc<Shared>, actor: &Actor) {
                 && link.get() == Link::Connected
             {
                 previous = Some(g);
-                if groups::catch_up(&actor, g).await {
+                if groups::catch_up(&actor, g, &groups::Limit::none()).await {
                     views.touch();
                 }
             }

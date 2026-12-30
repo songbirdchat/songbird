@@ -341,8 +341,18 @@ impl Center {
                 this.ring_softly(cx);
             }),
             cx.subscribe(&model, |this, _, event: &CoreEvent, cx| {
+                // A name came for someone with no chat here: read again at the next draw, a
+                // call that rings included.
+                if let CoreEvent::ProfileRefreshed(account) = event
+                    && this.asked.remove(account)
+                {
+                    this.names.remove(account);
+                    cx.notify();
+                }
                 if let CoreEvent::Notice(notice) = event
                     && notice.kind == NoticeKind::Call
+                    // The same ring again with the caller's name: it goes on as it is.
+                    && this.ring.is_none()
                 {
                     this.tone = (!notice.silent).then(|| notice.tone.clone());
                     this.ring(cx);
@@ -447,16 +457,11 @@ impl Center {
                 cx,
                 move |core| async move { core.known(id).await },
                 move |this: &mut Self, known, cx| {
-                    if let Ok(known) = known {
-                        let name = if known.name.is_empty() {
-                            known.username
-                        } else {
-                            known.name
-                        };
-                        if !name.is_empty() {
-                            this.names.insert(id, name);
-                            cx.notify();
-                        }
+                    if let Ok(known) = known
+                        && let Some(name) = known.shown()
+                    {
+                        this.names.insert(id, name.to_owned());
+                        cx.notify();
                     }
                 },
             );

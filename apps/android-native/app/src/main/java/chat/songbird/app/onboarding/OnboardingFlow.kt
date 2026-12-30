@@ -821,7 +821,7 @@ private fun NotificationsStep(flow: Onboarding) {
 
     StepPage(
         "Turn on notifications",
-        "So you know when someone messages or calls. Notifications never include your messages unless you allow it.",
+        "Notifications tell you when someone messages or calls. They show who wrote and what. You can hide that in You → Notifications.",
         actions = {
             if (denied) {
                 SBButton("Continue", { flow.go(OnboardingStep.Connect) })

@@ -173,6 +173,11 @@ pub struct CoreNet {
 }
 
 impl CoreNet {
+    /// The backend this account is on.
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        self.api.endpoint()
+    }
+
     /// Over `api`, signed by `signer`, sending through `delivery`.
     #[must_use]
     pub fn new(api: Api, signer: Arc<Signer>, delivery: Delivery) -> Self {

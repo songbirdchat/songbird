@@ -30,6 +30,9 @@ use songbird_push_providers::test_support::{
 use songbird_push_providers::webpush::{PLAINTEXT, WebPush, WebPushConfig};
 use songbird_types::DeviceId;
 
+/// One test at a time: they share the push stream.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Env {
     valkey: String,
     registry: Arc<PushStore>,
@@ -136,6 +139,7 @@ fn for_token<'a>(reqs: &'a [RecordedRequest], token: &str) -> Vec<&'a RecordedRe
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines, reason = "one end-to-end scenario, in phases")]
 async fn offline_devices_get_one_constant_wake_up() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     wipe(&env.valkey).await;
 
@@ -440,6 +444,7 @@ async fn offline_devices_get_one_constant_wake_up() {
 
 #[tokio::test]
 async fn provider_rejection_cannot_delete_a_replacement_from_another_node() {
+    let _turn = SERIAL.lock().await;
     let Some(env) = env().await else { return };
     let api = &env.registry;
     let push = PushStore::connect(Db::connect(api.db().config_clone().unwrap()).await.unwrap())
@@ -474,4 +479,185 @@ async fn provider_rejection_cannot_delete_a_replacement_from_another_node() {
     push.delete_if_current(&index, &next).await.unwrap();
     push.delete_if_current(&index, &next).await.unwrap();
     assert!(api.get(&index).await.unwrap().is_none());
+}
+
+/// Everything a group's wake-ups go through, on a queue database of its own.
+struct GroupPush {
+    queue: Arc<Queue>,
+    apns: MockServer,
+    fcm: MockServer,
+    metrics: PushMetrics,
+    public: [u8; 32],
+    running: songbird_push::Running,
+}
+
+const GROUP: [u8; 16] = [0xb7; 16];
+
+impl GroupPush {
+    async fn start(env: &Env) -> Self {
+        let url = format!("{}/7", env.valkey.trim_end_matches('/'));
+        let client = redis::Client::open(url).unwrap();
+        let mut c = client.get_multiplexed_async_connection().await.unwrap();
+        let _: () = redis::cmd("FLUSHDB").query_async(&mut c).await.unwrap();
+        let ca = TestCa::new();
+        let (apns, fcm) = (MockServer::apns(&ca).await, MockServer::fcm(&ca).await);
+        let mut apple = ApnsConfig::new("TEAM123456", "KEYID12345", "eu.songbird.app");
+        apple.base_url = apns.url();
+        apple.http = ca.http_config();
+        let account = ServiceAccount::with_pkcs8_der(
+            "songbird-test",
+            "push@songbird-test.iam.gserviceaccount.com",
+            &format!("{}/token", fcm.url()),
+            &rsa_pkcs8(),
+        )
+        .unwrap();
+        let google = FcmConfig {
+            base_url: fcm.url(),
+            http: ca.http_config(),
+            ..FcmConfig::default()
+        };
+        let metrics = PushMetrics::default();
+        let handler = Handler::new(
+            Arc::clone(&env.registry),
+            &[1; 32],
+            &[0x42; 32],
+            Providers {
+                apns: Some(Apns::with_pkcs8_der(apple, &p256_pkcs8()).unwrap()),
+                fcm: Some(Fcm::new(&google, account).unwrap()),
+                webpush: None,
+            },
+            Duration::from_secs(1),
+            metrics.clone(),
+        )
+        .unwrap();
+        let mut cfg = QueueConfig::new("push-groups".into());
+        cfg.backoff_base = Duration::from_millis(50);
+        cfg.backoff_max = Duration::from_millis(200);
+        cfg.max_attempts = 4;
+        let queue = Arc::new(Queue::connect(client, &[9; 32], cfg).await.unwrap());
+        queue
+            .ensure_groups(&[Stream::Push, Stream::Ring])
+            .await
+            .unwrap();
+        let running = songbird_push::spawn(
+            Arc::clone(&queue),
+            Arc::new(handler),
+            fast_consumer(),
+            fast_consumer(),
+        );
+        let (_, public) = push_token::key_pair(&[0x42; 32]).unwrap();
+        Self {
+            queue,
+            apns,
+            fcm,
+            metrics,
+            public,
+            running,
+        }
+    }
+
+    /// A wake-up for `reg`, sealed by its phone for `rev`, in a job that says `said`.
+    async fn wake(&self, reg: &Registration, rev: u64, said: u64) {
+        let sealed =
+            push_token::seal_wake(&self.public, &push_token::wake_context(&GROUP, rev), reg)
+                .unwrap();
+        let job = Job::new(Work::Wake {
+            bind: push_token::wake_context(&GROUP, said),
+            address: songbird_jobs::WakeAddress::new(&sealed).unwrap(),
+        })
+        .unwrap();
+        self.queue.enqueue(&[job]).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_wakes_its_phones_with_the_constant_push_and_forgets_dead_addresses() {
+    let _turn = SERIAL.lock().await;
+    let Some(env) = env().await else { return };
+    let p = GroupPush::start(&env).await;
+    let iphone = Registration::Apns {
+        token: vec![0xa1; 32],
+        voip: Some(vec![0xb2; 32]),
+    };
+    let android = Registration::Fcm {
+        token: "fcm-registration:token_G-1".into(),
+    };
+    // A burst in two groups the phone is in: one push now, one at the end.
+    for rev in 1..=4 {
+        p.wake(&iphone, rev, rev).await;
+        p.wake(&android, rev, rev).await;
+    }
+    eventually("two pushes each", async || {
+        p.apns.requests().len() == 2 && p.fcm.requests().len() == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let (a, f) = (p.apns.requests(), p.fcm.requests());
+    assert_eq!((a.len(), f.len()), (2, 2));
+    // Exactly what a direct message sends: Apple and Google cannot tell, and it never rings.
+    assert_eq!(a[0].path, format!("/3/device/{}", hex::encode([0xa1; 32])));
+    assert_eq!(a[0].header("apns-push-type"), Some("alert"));
+    assert_eq!(
+        a[0].body,
+        br#"{"aps":{"alert":{"body":"New message","title":"Songbird"},"mutable-content":1}}"#
+    );
+    assert_eq!(
+        f[0].body,
+        br#"{"message":{"android":{"collapse_key":"sb","priority":"HIGH","ttl":"86400s"},"token":"fcm-registration:token_G-1"}}"#
+    );
+    for r in a.iter().chain(&f) {
+        let sent = format!("{} {:?} {:?}", r.path, r.headers, r.body);
+        assert!(!sent.contains(&hex::encode(GROUP)));
+    }
+
+    // Sealed for another revision: nothing is sent, and nothing is kept.
+    p.wake(&iphone, 1, 2).await;
+    eventually("the wrong address dropped", async || {
+        p.metrics.unopenable.get() == 1
+    })
+    .await;
+
+    // The app is gone from this phone: Apple says so once and is not asked again.
+    let gone = Registration::Apns {
+        token: vec![0xc3; 32],
+        voip: None,
+    };
+    p.apns.push(Behaviour::Unregistered);
+    p.wake(&gone, 5, 5).await;
+    eventually("refused once", async || {
+        p.metrics.count(Kind::Apns, "unregistered") == 1
+    })
+    .await;
+    p.wake(&gone, 6, 6).await;
+    eventually("not asked again", async || {
+        p.metrics.count(Kind::Apns, "refused_before") == 1
+    })
+    .await;
+    assert_eq!(p.apns.requests().len(), 3);
+
+    // Google is down for a moment: the push arrives when it is back.
+    p.fcm.push(Behaviour::Unavailable);
+    let other = Registration::Fcm {
+        token: "fcm-registration:token_G-2".into(),
+    };
+    p.wake(&other, 7, 7).await;
+    eventually("the retried push", async || {
+        for_token(&p.fcm.requests(), "token_G-2").len() == 2
+    })
+    .await;
+    // Down for longer than the attempts: no address stays behind.
+    for _ in 0..8 {
+        p.fcm.push(Behaviour::Unavailable);
+    }
+    let last = Registration::Fcm {
+        token: "fcm-registration:token_G-3".into(),
+    };
+    p.wake(&last, 8, 8).await;
+    eventually("given up", async || {
+        for_token(&p.fcm.requests(), "token_G-3").len() == 4
+            && p.queue.depth(Stream::Push).await.unwrap() == 0
+    })
+    .await;
+    assert_eq!(p.queue.dead_letters().await.unwrap(), 0);
+    p.running.stop().await;
 }

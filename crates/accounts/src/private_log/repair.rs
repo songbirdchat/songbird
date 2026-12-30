@@ -3,12 +3,14 @@
 //! branch stays readable under its own keys until the original expiry.
 use super::{
     Change, Class, Keys, Position, Registry, RegistryError, Result, ResultOfWrite, bytes, hash,
-    int, stale, var, verify,
+    int, stale, var, verify, wake,
 };
 use bytes::Bytes;
 use songbird_proto::private_group::REPAIR;
 
-use songbird_proto::private_group::{ADD_RECORD as ADD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD};
+use songbird_proto::private_group::{
+    ADD_RECORD as ADD, ASK_RECORD, EDIT_RECORD, KEYS_LEN, MEMBERS_RECORD, POST_RECORD,
+};
 const HEADER: usize = 4 + 8 + 32 + 64;
 
 // Retain the signed add, including its proposed read hash, so a dispute can
@@ -45,8 +47,11 @@ pub(super) fn payload(entry: Bytes) -> Result<Bytes> {
     let n = if entry.starts_with(ADD) {
         HEADER
     } else if entry.starts_with(MEMBERS_RECORD) {
-        HEADER + 64 + 160
-    } else if entry.starts_with(POST_RECORD) || entry.starts_with(EDIT_RECORD) {
+        HEADER + 64 + KEYS_LEN
+    } else if [POST_RECORD, EDIT_RECORD, ASK_RECORD]
+        .iter()
+        .any(|tag| entry.starts_with(*tag))
+    {
         4 + 64
     } else {
         return Ok(entry);
@@ -199,19 +204,23 @@ impl Registry {
         let revoked = change.revoked()?;
         record.extend(members);
         record.extend(admin);
-        let sql="BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
             LET $h = (SELECT epoch,rev,seq,last FROM ONLY pg1_head:[$g]);
             IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $s OR $h.last != $w { THROW 'songbird:stale' };
             LET $ent = (SELECT access,epoch,at FROM ONLY pg1_entry:[$g,$slot]);
             IF $ent = NONE OR $ent.access != $a OR $ent.epoch != $old OR $ent.at <= time::now() - 30d { THROW 'songbird:stale' };
             UPDATE pg1_entry:[$g,$slot] SET body=$b RETURN NONE;
-            DELETE pg1_wake:[$g] RETURN NONE;
+            ",
+            wake::last_wake!(),
+            "
             IF array::len($revoked) > 0 {
                 DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
                 DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
             };
             UPDATE pg1_head:[$g] SET epoch=$old+1, rev+=1, access=$next, roles=$roles, last=$winner RETURN NONE;
-            COMMIT TRANSACTION;";
+            COMMIT TRANSACTION;"
+        );
         self.retry(
             sql,
             || {
@@ -229,6 +238,7 @@ impl Registry {
                     var("next", bytes(&change.next.read)),
                     var("roles", bytes(&change.next.roles())),
                     var("winner", bytes(&winner)),
+                    var("bind", wake::bind(g, target.head.rev)),
                 ]
             },
             stale,

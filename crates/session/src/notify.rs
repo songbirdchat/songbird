@@ -17,11 +17,11 @@ use songbird_app_core::messenger::Received;
 use crate::actor::Core as Messenger;
 
 use crate::chats::{self, ChatKind};
-use crate::profile::{self, Names};
+use crate::profile;
 use crate::records::Records;
 use crate::settings::Settings;
 use crate::views::Views;
-use crate::{kv, wire};
+use crate::wire;
 
 /// What a notice is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,10 +206,11 @@ fn facts(
     chat: &[u8; 16],
     sender: &[u8; 16],
 ) -> Option<(ChatFacts, String)> {
-    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let names = profile::people(m);
     let locked = chats::locked(m).ok()?;
-    let row = m.store.chats().ok()?.into_iter().find(|c| c.id == *chat)?;
-    let title = if row.group {
+    // Someone can call with no chat here: it was deleted, or nobody wrote yet.
+    let group = m.is_group(chat);
+    let title = if group {
         let t = m.group_title(chat).unwrap_or_default();
         if t.trim().is_empty() {
             "Group".to_owned()
@@ -222,7 +223,7 @@ fn facts(
     Some((
         ChatFacts {
             id: *chat,
-            group: row.group,
+            group,
             title,
             tone: String::new(),
             ringtone: String::new(),
@@ -257,20 +258,15 @@ pub(crate) async fn for_received(
     let me = actor.with(|m| m.local().account).await.ok()?;
     let (chat, sender, event) = match r {
         Received::Message(row) if row.author != me => {
-            if crate::conversation::message_in(&row.content).is_some_and(|m| !m.story_id.is_empty())
-            {
-                return None;
-            }
             if caught_up(focus.get(), row.sent_ms, wire::now_ms()) {
                 return None;
             }
-            let body = crate::conversation::body_of(row, false);
             (
                 row.chat,
                 row.author,
                 Event::Message {
                     sender: String::new(),
-                    preview: crate::conversation::preview(&body),
+                    preview: crate::conversation::notice(row),
                 },
             )
         }
@@ -404,6 +400,7 @@ impl crate::core::Core {
             return;
         }
         views.focus.set(focused);
+        views.wakes.moved(focused);
         // Gone away: the sealed sends' burst connection ends.
         if !focused {
             crate::http::end_bursts(&self.shared().bursts);
@@ -691,6 +688,7 @@ mod tests {
             id: [1; 16],
             kind: ChatKind::Direct,
             left_group: false,
+            missed: false,
             title: "Ana".into(),
             last_ms: 0,
             preview: String::new(),

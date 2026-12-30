@@ -18,7 +18,7 @@ use crate::actor::Core as Messenger;
 use crate::core::{Core, CoreError};
 use crate::kv;
 use crate::observable::Observable;
-use crate::profile::{self, Names};
+use crate::profile;
 use crate::records::Records;
 use crate::wire;
 
@@ -318,6 +318,22 @@ pub(crate) fn states(records: &Records) -> HashMap<[u8; 16], ChatState> {
     out
 }
 
+/// Keeps `chat`'s unsent draft; an empty one goes.
+pub(crate) fn save_draft(
+    m: &crate::actor::Core,
+    chat: [u8; 16],
+    draft: String,
+) -> songbird_app_core::Result<()> {
+    let mut all: HashMap<String, String> = kv::get_or_default(&m.store, kv::key::DRAFTS);
+    let hex = wire::hex(&chat);
+    if draft.trim().is_empty() {
+        all.remove(&hex);
+    } else {
+        all.insert(hex, draft);
+    }
+    kv::put(&m.store, kv::key::DRAFTS, &all)
+}
+
 /// A chat as the list shows it.
 #[allow(
     clippy::struct_excessive_bools,
@@ -329,8 +345,12 @@ pub struct ChatItem {
     pub id: [u8; 16],
     /// What it is.
     pub kind: ChatKind,
-    /// This device has confirmed departure, even though chat history remains.
+    /// Read-only: this device has confirmed departure, even though chat history remains, or
+    /// it can't follow the group any more ([`Self::missed`]).
     pub left_group: bool,
+    /// This device was away so long that messages of the group are gone. It is still listed as
+    /// a member, and needs to be added again ([`Core::ask_to_return`]).
+    pub missed: bool,
     /// Its title: the contact's name, or the group's.
     pub title: String,
     /// When its last message came (ms).
@@ -368,11 +388,6 @@ pub struct ChatItem {
     pub last_voice: bool,
 }
 
-/// The first word of a name ("Elena Rădulescu" → "Elena"), as the NSH app's chat rows show it.
-fn first_name(name: &str) -> String {
-    name.split_whitespace().next().unwrap_or(name).to_owned()
-}
-
 /// Whether `text` mentions `handle` (`@name`, lowercase): case aside, and not inside a longer
 /// name (`@ana` isn't in `@anabel`).
 fn mentions(text: &str, handle: &str) -> bool {
@@ -385,6 +400,33 @@ fn mentions(text: &str, handle: &str) -> bool {
     })
 }
 
+/// How many of a group's unread messages mention `handle`. Only the unread ones are read again,
+/// at most 99.
+fn mentioned(
+    m: &Messenger,
+    chat: &[u8; 16],
+    unread: u32,
+    me: &[u8; 16],
+    handle: &str,
+) -> songbird_app_core::Result<u32> {
+    if unread == 0 {
+        return Ok(0);
+    }
+    let hits = m
+        .store
+        .messages(chat, None, unread.min(99))?
+        .iter()
+        .filter(|r| r.author != *me)
+        .filter(|r| {
+            matches!(
+                crate::conversation::body_of(r, false),
+                crate::conversation::MessageBody::Text { text, .. } if mentions(&text, handle)
+            )
+        })
+        .count();
+    Ok(u32::try_from(hits).unwrap_or(u32::MAX))
+}
+
 /// Builds the chat list on the actor: pinned first, then most recent.
 pub(crate) fn build(
     m: &Messenger,
@@ -392,7 +434,7 @@ pub(crate) fn build(
     now_ms: u64,
 ) -> songbird_app_core::Result<Vec<ChatItem>> {
     let me = m.local().account;
-    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let names = profile::people(m);
     let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
     let drafts: HashMap<String, String> = kv::get_or_default(&m.store, kv::key::DRAFTS);
     let mine: profile::MyProfile = kv::get_or_default(&m.store, kv::key::PROFILE);
@@ -430,40 +472,33 @@ pub(crate) fn build(
         );
         let last_author = match &last {
             Some(l) if !last_mine && matches!(kind, ChatKind::Group | ChatKind::Announcement) => {
-                first_name(&profile::display_name(&names, &l.author))
+                profile::first_word(&profile::display_name(&names, &l.author)).to_owned()
             }
             _ => String::new(),
         };
         let state = states.get(&row.id).cloned().unwrap_or_default();
-        // Only the unread ones are read again, at most 99.
         let mentioned = match &handle {
-            Some(h) if row.group && row.unread > 0 => {
-                let n = row.unread.min(99);
-                let hits = m
-                    .store
-                    .messages(&row.id, None, n)?
-                    .iter()
-                    .filter(|r| r.author != me)
-                    .filter(|r| {
-                        matches!(
-                            crate::conversation::body_of(r, false),
-                            crate::conversation::MessageBody::Text { text, .. } if mentions(&text, h)
-                        )
-                    })
-                    .count();
-                u32::try_from(hits).unwrap_or(u32::MAX)
-            }
+            Some(h) if row.group => mentioned(m, &row.id, row.unread, &me, h)?,
             _ => 0,
         };
+        let missed = row.group && crate::conversation::missed(m, row.id)?;
+        // The last message this device has isn't the group's last: the list says that instead.
+        let last = last.filter(|_| !missed);
+        let last_mine = last_mine && !missed;
         out.push(ChatItem {
             id: row.id,
             kind,
-            left_group: row.group && m.private_left(row.id)?,
+            left_group: missed || (row.group && m.private_left(row.id)?),
+            missed,
             title,
             last_ms: row.last_ms,
-            preview: last_body
-                .as_ref()
-                .map_or_else(|| row.preview.clone(), crate::conversation::preview),
+            preview: if missed {
+                "Messages are missing".to_owned()
+            } else {
+                last_body
+                    .as_ref()
+                    .map_or_else(|| row.preview.clone(), crate::conversation::preview)
+            },
             last_mine,
             last_status: last
                 .filter(|_| last_mine)
@@ -478,8 +513,8 @@ pub(crate) fn build(
             timer_secs: m.timer(&row.id).unwrap_or(0),
             verified: !row.group && m.store.is_verified(&row.id).unwrap_or(false),
             mentions: mentioned,
-            last_author,
-            last_voice,
+            last_author: if missed { String::new() } else { last_author },
+            last_voice: last_voice && !missed,
         });
     }
     out.sort_by(|a, b| {
@@ -751,19 +786,7 @@ impl Core {
             return Err(CoreError::Invalid("that draft is too long"));
         }
         let s = self.session()?;
-        s.actor
-            .with(move |m| {
-                let mut all: HashMap<String, String> =
-                    kv::get_or_default(&m.store, kv::key::DRAFTS);
-                let hex = wire::hex(&chat);
-                if draft.trim().is_empty() {
-                    all.remove(&hex);
-                } else {
-                    all.insert(hex, draft);
-                }
-                kv::put(&m.store, kv::key::DRAFTS, &all)
-            })
-            .await??;
+        s.actor.with(move |m| save_draft(m, chat, draft)).await??;
         self.shared().views.touch();
         Ok(())
     }
@@ -899,7 +922,7 @@ impl Core {
                     return Ok(Err(CoreError::Invalid("a locked chat can't be exported")));
                 }
                 let me = m.local().account;
-                let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+                let names = profile::people(m);
                 let group = m.store.chats()?.iter().any(|r| r.id == chat && r.group);
                 let title = if group {
                     m.group_title(&chat).unwrap_or_default()
@@ -1078,10 +1101,10 @@ mod tests {
 
     #[test]
     fn a_group_row_names_the_sender_by_first_name() {
-        assert_eq!(first_name("Elena Rădulescu"), "Elena");
-        assert_eq!(first_name("  Ana  "), "Ana");
-        assert_eq!(first_name("@ben"), "@ben");
-        assert_eq!(first_name(""), "");
+        assert_eq!(profile::first_word("Elena Rădulescu"), "Elena");
+        assert_eq!(profile::first_word("  Ana  "), "Ana");
+        assert_eq!(profile::first_word("@ben"), "@ben");
+        assert_eq!(profile::first_word(""), "");
     }
 
     #[test]

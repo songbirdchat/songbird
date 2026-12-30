@@ -170,11 +170,11 @@ struct ChatsTab: View {
         .navigationTitle("Chats")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats and messages")
         // A List may recycle its rows while a cover or the keyboard is up.
-        .fullScreenCover(isPresented: $creatingStory) { StoryStudio() }
+        .fullScreenCover(isPresented: $creatingStory) { StoryStudio().darkStage() }
         .fullScreenCover(item: $playlist, onDismiss: {
             if addingStory { addingStory = false; creatingStory = true }
         }) { item in
-            StoryViewer(title: item.title, frames: item.frames) { addingStory = true }
+            StoryViewer(title: item.title, frames: item.frames) { addingStory = true }.darkStage()
         }
         .onReceive(NotificationCenter.default.publisher(for: StoryPreference.changed)) { _ in
             addingStory = false
@@ -514,10 +514,8 @@ func letters(_ name: String) -> String {
     return kept.isEmpty ? name : kept.joined(separator: " ")
 }
 
-/// The first word of a name, skipping a lone emoji ("Familia 🏡" → "Familia").
-func firstWord(_ name: String) -> String {
-    name.split(separator: " ").first { $0.contains(where: { $0.isLetter || $0.isNumber }) }.map(String.init) ?? name
-}
+/// The first word of a name (`Names.first`).
+func firstWord(_ name: String) -> String { Names.first(name) }
 
 /// Search's answers: chats and contacts whose names match, then messages.
 struct SearchResults: View {

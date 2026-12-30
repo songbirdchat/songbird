@@ -42,7 +42,7 @@ WAVES = {
 }
 
 STAGES = """install rejoin interrupted-filter harbor-four connect-picker call-race before-removal read-only preview-check contrast quota quota-recheck quote deferred keyboard-return wake repair-scene harbor removed channel community seed initial tablet-rail filters proxy live defaults relaunch reinstall studio denied layout lock-pair seed-lock keypad seed-ring ring-author ring-legacy
-            ring-board ring-open ring-replay ring-owner ring-share ring-media ring-repair ring-studio ring-after ring-hidden ring-short batch seed-read receipt-history receipt-home receipt-bottom receipt-jump receipt-covered receipt-reconnect
+            ring-board ring-open ring-replay ring-owner ring-share ring-media ring-repair ring-studio ring-after ring-hidden ring-short ring-picture ring-answer batch seed-read receipt-history receipt-home receipt-bottom receipt-jump receipt-covered receipt-reconnect
             request accept conversation outgoing paired block blocked inspect more frames pending pending-recheck reconnect""".split() + ["wave-" + mode for mode in WAVES]
 
 

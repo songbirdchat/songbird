@@ -149,7 +149,7 @@ private struct KeyboardThread: View {
                 mine: i.isMultiple(of: 2), sentMs: time, storedMs: time, status: .read,
                 body: .text(text: prefix + "Morning light · \(i)", linkUrl: nil, linkTitle: "",
                             linkDescription: "", pictures: [], packLink: nil),
-                replyAuthor: nil, replyId: nil, replyText: "", reactions: [], reacted: [], starred: false,
+                replyAuthor: nil, replyId: nil, replyStory: nil, replyText: "", reactions: [], reacted: [], starred: false,
                 pinned: false, forwarded: false, downloaded: true, removed: false, edited: false,
                 album: nil, albumIndex: 0, albumCount: 0, files: 0)
         }

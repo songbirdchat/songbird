@@ -182,8 +182,23 @@ impl Delivery {
     /// connection then lives, reconnecting, until [`Self::stop`].
     ///
     /// # Errors
-    /// [`EndpointError`] when the endpoint can't be reached safely (a bad proxy, no TLS).
+    /// As [`Self::prepare`].
     pub fn start(
+        &self,
+        device: [u8; 16],
+        seed: &[u8; 32],
+        inbox: Arc<dyn Inbox>,
+    ) -> Result<(), EndpointError> {
+        self.prepare(device, seed, inbox)?;
+        self.reconnect();
+        Ok(())
+    }
+
+    /// Everything [`Self::start`] does but connecting, which [`Self::reconnect`] then does.
+    ///
+    /// # Errors
+    /// [`EndpointError`] when the endpoint can't be reached safely (a bad proxy, no TLS).
+    pub fn prepare(
         &self,
         device: [u8; 16],
         seed: &[u8; 32],
@@ -202,7 +217,6 @@ impl Delivery {
             }),
             inbox,
         ));
-        self.reconnect();
         Ok(())
     }
 

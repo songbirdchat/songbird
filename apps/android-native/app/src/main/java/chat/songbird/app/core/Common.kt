@@ -45,15 +45,11 @@ fun letters(name: String): String {
     return if (kept.isEmpty()) name else kept.joinToString(" ")
 }
 
-/** The first word of a name, skipping a lone emoji ("Familia 🏡" → "Familia"). */
-fun firstWord(name: String): String =
-    name.split(' ').firstOrNull { w -> w.any { it.isLetterOrDigit() } } ?: name
-
 // MARK: - Chats
 
 val ChatEntry.isGroup: Boolean get() = kind != ChatKind.DIRECT
 val ChatEntry.hasUnread: Boolean get() = unread > 0u || markedUnread
-val ChatEntry.displayTitle: String get() = title.ifEmpty { if (isGroup) "Group" else "Someone" }
+val ChatEntry.displayTitle: String get() = title.ifEmpty { if (isGroup) "Group" else NO_NAME }
 
 /** The photo its avatar shows: a person's profile photo, or the group's. */
 val ChatEntry.avatarPhoto: Bitmap? get() = if (isGroup) GroupPhotos.image(id) else AppModel.photoOf(id)

@@ -23,7 +23,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::bucket::Bucket;
 use crate::config::TlsSettings;
 use crate::ws::{self, Socket, UpgradeError};
-use crate::{Shared, session};
+use crate::{Shared, handover, session};
 
 /// TLS setup failed.
 #[derive(Debug, thiserror::Error)]
@@ -226,8 +226,11 @@ pub(crate) async fn connected<S: Socket, M: Mailbox, R: Router>(
     }
     shared.metrics.connections.inc();
     shared.metrics.connections_open.inc();
-    session::run(ws, Arc::clone(&shared), drain, binding).await;
+    let left = session::run(ws, Arc::clone(&shared), drain.clone(), binding).await;
     shared.metrics.connections_open.dec();
+    if let Some(left) = left {
+        handover::settle(&shared, left, drain).await;
+    }
 }
 
 pub(crate) fn accept_bucket(s: &crate::config::SessionConfig, count: usize) -> Bucket {

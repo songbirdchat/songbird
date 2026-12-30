@@ -356,6 +356,168 @@ async fn compaction_relocates_and_keeps_counters_across_restart() {
     );
 }
 
+/// Runs a compaction pass on every partition and waits for all of them.
+async fn compact(m: &IggyMailbox, partitions: u32) {
+    let done = || {
+        m.stats()
+            .compactions
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let want = done() + u64::from(partitions);
+    m.expire_older_than(Duration::from_hours(30 * 24))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while done() < want {
+        assert!(Instant::now() < deadline, "compaction did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A delivered message must not stay in memory: only records somebody still waits for do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delivered_messages_leave_memory() {
+    let Some(cfg) = config("memory") else { return };
+    let m = IggyMailbox::connect(cfg).await.unwrap();
+    let ds = devices(8);
+    let items: Vec<(DeviceId, &'static str)> = ds.iter().map(|d| (*d, "hello")).collect();
+    for _ in 0..50 {
+        m.store(per(&items)).await.unwrap();
+    }
+    assert!(
+        m.memory().record_bytes > 0,
+        "undelivered messages are read from memory"
+    );
+    for d in &ds {
+        m.ack_up_to(d, 50).await.unwrap();
+    }
+    for d in &ds {
+        wait_pending(&m, d, 0).await;
+    }
+    assert_eq!(m.memory().record_bytes, 0, "all delivered");
+}
+
+/// The node crashes before the last sends reached the idempotency topic, starts again, moves its
+/// low-water offset past them and restarts once more: a retry is still recognised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retry_is_recognised_after_a_crash_and_two_restarts() {
+    let Some(mut cfg) = config("crashretry") else {
+        return;
+    };
+    cfg.relocate_after = Duration::ZERO;
+    let mut unsaved = cfg.clone();
+    unsaved.idem_flush = Duration::from_hours(1);
+    let ds = devices(6);
+    let mut req = per(&ds.iter().map(|d| (*d, "once")).collect::<Vec<_>>());
+    req.idempotency_key = Some([9; 16]);
+
+    let first = IggyMailbox::connect(unsaved).await.unwrap();
+    // The flusher's first tick comes at once: let it pass before the send.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    first.store(req.clone()).await.unwrap();
+    drop(first);
+
+    let second = IggyMailbox::connect(cfg.clone()).await.unwrap();
+    for d in &ds {
+        second.ack_up_to(d, 1).await.unwrap();
+    }
+    for d in &ds {
+        wait_pending(&second, d, 0).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    compact(&second, cfg.partitions).await;
+    // Twice: the first pass may still find entries on their way to the topic.
+    compact(&second, cfg.partitions).await;
+    drop(second);
+
+    let third = IggyMailbox::connect(cfg).await.unwrap();
+    let again = third.store(req).await.unwrap();
+    assert!(again.replayed, "a retry, not a new send");
+    for d in &ds {
+        assert_eq!(third.count_pending(d).await.unwrap(), 0, "delivered once");
+    }
+}
+
+/// A send too old to be kept whole is still recognised from the idempotency topic: pending,
+/// after a restart, delivered, and for another recipient set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_send_is_recognised_from_the_topic() {
+    let Some(mut cfg) = config("olderidem") else {
+        return;
+    };
+    cfg.idem_whole = Duration::ZERO;
+    cfg.relocate_after = Duration::ZERO;
+    let ds = devices(6);
+    let send = |key: u8| {
+        let mut r = per(&ds.iter().map(|d| (*d, "once")).collect::<Vec<_>>());
+        r.idempotency_key = Some([key; 16]);
+        r
+    };
+    let mut m = IggyMailbox::connect(cfg.clone()).await.unwrap();
+    for key in 0..40 {
+        m.store(send(key)).await.unwrap();
+    }
+    let whole = m.memory();
+    // The topic takes them in the background, and only what it holds can be folded.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        compact(&m, cfg.partitions).await;
+        let folded = m.memory();
+        assert_eq!(folded.sends, whole.sends, "none forgotten");
+        if folded.indexed_sends == folded.sends {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not all folded: {folded:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for restart in [false, true] {
+        if restart {
+            drop(m);
+            m = IggyMailbox::connect(cfg.clone()).await.unwrap();
+        }
+        for key in [0, 17, 39] {
+            assert!(m.store(send(key)).await.unwrap().replayed, "key {key}");
+        }
+        let mut other = per(&[(ds[0], "once")]);
+        other.idempotency_key = Some([17; 16]);
+        assert_eq!(
+            m.store(other).await.unwrap_err(),
+            MailboxError::IdempotencyConflict
+        );
+        for d in &ds {
+            assert_eq!(m.count_pending(d).await.unwrap(), 40, "stored once");
+        }
+    }
+    for d in &ds {
+        m.ack_up_to(d, 40).await.unwrap();
+    }
+    for d in &ds {
+        wait_pending(&m, d, 0).await;
+    }
+    assert!(m.store(send(17)).await.unwrap().replayed, "delivered");
+    assert!(!m.store(send(99)).await.unwrap().replayed, "a new send");
+}
+
+/// Past its share of memory a record is read from the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undelivered_messages_are_read_with_no_room_in_memory() {
+    let Some(mut cfg) = config("noroom") else {
+        return;
+    };
+    cfg.cache_bytes = 0;
+    let m = IggyMailbox::connect(cfg).await.unwrap();
+    let ds = devices(4);
+    let items: Vec<(DeviceId, &'static str)> = ds.iter().map(|d| (*d, "hello")).collect();
+    m.store(per(&items)).await.unwrap();
+    assert_eq!(m.memory().record_bytes, 0);
+    for d in &ds {
+        assert_eq!(
+            &m.fetch_after(d, 0, 10).await.unwrap()[0].envelope[..],
+            b"hello"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn expiry_drops_old_entries() {
     let Some(cfg) = config("expiry") else { return };

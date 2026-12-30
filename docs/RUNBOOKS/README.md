@@ -21,6 +21,8 @@ identifiers. The evidence column distinguishes local tests from deployment drill
 | Calls: a LiveKit node or its Valkey down, TURN over TLS failing, webhooks failing, rotating the LiveKit secret | [Calls](calls.md) | live tests (`calls`), the E2EE harness (`tools/calls-harness`) |
 | Registry loss or corruption, mailbox loss, backups or verification failing, compromise | [Backup and restore](backup-and-restore.md) | 2026-11-13: restore under load on compose ([Drills](drills.md)); off-site restore unverified |
 | Billing: provider outages, notifications failing, refunds, the token secret | [Billing](billing.md) | live tests only (`billing_live`) |
+| Publishing or rolling back the website | [Website](website.md) | Built and tested on one machine; never deployed |
+| Working with simulated campaigns | [Simulator lab](sim-lab.md) | Local use and tests (`tools/sim-lab`) |
 | Abuse: floods, spam, standings, moderation, appeals | [Abuse](abuse.md) | live tests only (`abuse_controls`) |
 | Legal requests, transparency reports, support tickets | [Legal requests](legal-requests.md) | live tests only (`support_live`, `plans_live`); the process awaits counsel |
 | Android builds to testers (Play internal testing, App Distribution), the release and upload keys, pushes not arriving | [Android testers](android-testers.md) | first build 2026-12-12 |

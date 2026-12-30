@@ -7,7 +7,7 @@ pub mod wake;
 use crate::{Registry, RegistryError, bytes, id32, int, u64_of, var};
 use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
-use songbird_proto::private_group::{Class, statement};
+use songbird_proto::private_group::{ASK_RECORD, Class, EDIT_RECORD, KEYS, POST_RECORD, statement};
 use songbird_surreal::Value;
 
 type Result<T> = std::result::Result<T, RegistryError>;
@@ -27,6 +27,8 @@ pub struct Keys {
     pub edit: [u8; 32],
     pub add: [u8; 32],
     pub members: [u8; 32],
+    /// Everyone in the group has this one: it can only ask the admins for something.
+    pub ask: [u8; 32],
     pub admin: [u8; 32],
 }
 
@@ -42,26 +44,28 @@ impl Keys {
         hash(key)
     }
 
-    fn roles(&self) -> Vec<u8> {
-        [self.post, self.edit, self.add, self.members, self.admin].concat()
-    }
-
-    fn validate(&self) -> Result<()> {
-        let keys = [
-            self.read,
+    const fn public(&self) -> [[u8; 32]; KEYS] {
+        [
             self.post,
             self.edit,
             self.add,
             self.members,
+            self.ask,
             self.admin,
-        ];
-        for key in keys.iter().skip(1) {
-            if !songbird_keys::ed25519_public_key_ok(key) {
-                return Err(RegistryError::Shape);
-            }
+        ]
+    }
+
+    fn roles(&self) -> Vec<u8> {
+        self.public().concat()
+    }
+
+    fn validate(&self) -> Result<()> {
+        let keys = self.public();
+        if self.read == [0; 32] || keys.contains(&self.read) {
+            return Err(RegistryError::Shape);
         }
         for (i, key) in keys.iter().enumerate() {
-            if *key == [0; 32] || keys.iter().take(i).any(|k| k == key) {
+            if !songbird_keys::ed25519_public_key_ok(key) || keys.iter().take(i).any(|k| k == key) {
                 return Err(RegistryError::Shape);
             }
         }
@@ -86,7 +90,7 @@ impl Head {
             .get("roles")
             .and_then(Value::as_bytes)
             .ok_or(RegistryError::Shape)?;
-        let ([post, edit, add, members, admin], []) = roles.as_chunks::<32>() else {
+        let ([post, edit, add, members, ask, admin], []) = roles.as_chunks::<32>() else {
             return Err(RegistryError::Shape);
         };
         let keys = Keys {
@@ -95,6 +99,7 @@ impl Head {
             edit: *edit,
             add: *add,
             members: *members,
+            ask: *ask,
             admin: *admin,
         };
         keys.validate()?;
@@ -256,6 +261,21 @@ impl Registry {
             .await
     }
 
+    /// Append a request to the admins, signed with the key everyone in the group has.
+    ///
+    /// # Errors
+    /// Invalid class or signature, stale position or database error.
+    pub async fn private_ask(
+        &self,
+        g: &[u8; 16],
+        pos: Position,
+        body: &[u8],
+        signature: &[u8; 64],
+    ) -> Result<ResultOfWrite> {
+        self.private_write(g, pos, Class::Ask, body, signature, None)
+            .await
+    }
+
     async fn private_write(
         &self,
         g: &[u8; 16],
@@ -274,17 +294,13 @@ impl Registry {
         }
         let seq = pos.seq + 1;
         let signed = statement(g, pos.epoch, pos.rev, seq, class, body);
-        let public = match class {
-            Class::Post => &head.keys.post,
-            Class::Edit => &head.keys.edit,
-            _ => return Err(RegistryError::Shape),
+        let (public, tag) = match class {
+            Class::Post => (&head.keys.post, POST_RECORD),
+            Class::Edit => (&head.keys.edit, EDIT_RECORD),
+            Class::Ask => (&head.keys.ask, ASK_RECORD),
+            Class::Add | Class::Members => return Err(RegistryError::Shape),
         };
         verify(public, &signed, signature)?;
-        let tag = if class == Class::Post {
-            songbird_proto::private_group::POST_RECORD
-        } else {
-            songbird_proto::private_group::EDIT_RECORD
-        };
         let signed_entry = [tag.as_slice(), signature.as_slice(), body].concat();
         let stamped = stamp.map(|s| s.prepend(&signed_entry));
         let entry = stamped.as_deref().unwrap_or(&signed_entry);
@@ -347,15 +363,16 @@ impl Registry {
         result
     }
 
-    /// Remove expired encrypted entries, including their old read hashes.
+    /// Remove expired encrypted entries, including their old read hashes, and have phones
+    /// renew addresses that are about to expire.
     ///
     /// # Errors
     /// Database unavailable.
     pub async fn purge_private_groups(&self) -> Result<()> {
         self.db
-            .exec("DELETE pg1_request WHERE at <= time::now() - 7d; DELETE pg1_link WHERE expires <= time::now(); DELETE pg1_entry WHERE at <= time::now() - 30d; DELETE pg1_wake WHERE at <= time::now() - 30d;", vec![])
+            .exec("DELETE pg1_request WHERE at <= time::now() - 7d; DELETE pg1_link WHERE expires <= time::now(); DELETE pg1_entry WHERE at <= time::now() - 30d; DELETE pg1_wake WHERE at <= time::now() - 30d; DELETE pg1_last WHERE at <= time::now() - 7d;", vec![])
             .await?;
-        Ok(())
+        self.renew_private_wakes().await
     }
 }
 
@@ -425,18 +442,8 @@ impl Change<'_> {
                 current.add
             }
             Class::Members => {
-                let old = [
-                    current.post,
-                    current.edit,
-                    current.add,
-                    current.members,
-                    current.admin,
-                ];
-                let next = self.next;
-                if [next.post, next.edit, next.add, next.members, next.admin]
-                    .iter()
-                    .any(|k| old.contains(k))
-                {
+                let old = current.public();
+                if self.next.public().iter().any(|k| old.contains(k)) {
                     return Err(RegistryError::Shape);
                 }
                 let admin = proof.admin.ok_or(RegistryError::NotFound)?;
@@ -495,6 +502,36 @@ fn verify(key: &[u8; 32], input: &[u8], signature: &[u8; 64]) -> Result<()> {
         Err(RegistryError::NotFound)
     }
 }
+
+/// Order the commit, move the addresses of the revision it ends to their last wake-up, and
+/// publish the next epoch's keys: all or nothing.
+const COMMIT: &str = concat!(
+    "BEGIN TRANSACTION;
+             LET $h = (SELECT epoch, rev, seq FROM ONLY pg1_head:[$g]);
+             IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $prev { THROW 'songbird:stale' };
+             IF $join {
+                LET $l = (SELECT grp,max,uses,approval,expires FROM ONLY pg1_link:[$link]);
+                LET $q = (SELECT grp,at FROM ONLY pg1_request:[$link,$req]);
+                IF $l = NONE OR $l.grp != $g OR $l.uses >= $l.max OR $l.expires <= time::now()
+                  OR ($l.approval AND !$approved) OR $q = NONE OR $q.grp != $g OR $q.at <= time::now() - 7d { THROW 'songbird:stale' };
+                UPDATE pg1_link:[$link] SET uses+=1 RETURN NONE;
+                IF $l.uses + 1 >= $l.max {
+                    DELETE pg1_request WHERE grp=$g AND record::id(id)[0]=$link RETURN NONE;
+                } ELSE {
+                    DELETE pg1_request:[$link,$req] RETURN NONE;
+                };
+             };
+             IF array::len($revoked) > 0 {
+                DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+                DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
+             };
+             CREATE pg1_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
+             ",
+    wake::last_wake!(),
+    "
+             UPDATE pg1_head:[$g] SET epoch+=1, rev+=1, seq=$s, access=$next, roles=$roles, last=$winner RETURN NONE;
+             COMMIT TRANSACTION;"
+);
 
 impl Registry {
     /// Order an encrypted commit and publish the next epoch's capabilities atomically.
@@ -565,32 +602,9 @@ impl Registry {
         let revoked = change.revoked()?;
         let roles = change.next.roles();
         let entry = repair::encode(change, pos, signature, admin);
-        let sql = "BEGIN TRANSACTION;
-             LET $h = (SELECT epoch, rev, seq FROM ONLY pg1_head:[$g]);
-             IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $prev { THROW 'songbird:stale' };
-             IF $join {
-                LET $l = (SELECT grp,max,uses,approval,expires FROM ONLY pg1_link:[$link]);
-                LET $q = (SELECT grp,at FROM ONLY pg1_request:[$link,$req]);
-                IF $l = NONE OR $l.grp != $g OR $l.uses >= $l.max OR $l.expires <= time::now()
-                  OR ($l.approval AND !$approved) OR $q = NONE OR $q.grp != $g OR $q.at <= time::now() - 7d { THROW 'songbird:stale' };
-                UPDATE pg1_link:[$link] SET uses+=1 RETURN NONE;
-                IF $l.uses + 1 >= $l.max {
-                    DELETE pg1_request WHERE grp=$g AND record::id(id)[0]=$link RETURN NONE;
-                } ELSE {
-                    DELETE pg1_request:[$link,$req] RETURN NONE;
-                };
-             };
-             IF array::len($revoked) > 0 {
-                DELETE pg1_link WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
-                DELETE pg1_request WHERE grp=$g AND record::id(id)[0] IN $revoked RETURN NONE;
-             };
-             CREATE pg1_entry:[$g,$s] SET epoch=$e, access=$a, body=$b, at=time::now() RETURN NONE;
-             DELETE pg1_wake:[$g] RETURN NONE;
-             UPDATE pg1_head:[$g] SET epoch+=1, rev+=1, seq=$s, access=$next, roles=$roles, last=$winner RETURN NONE;
-             COMMIT TRANSACTION;";
         let result = self
             .retry(
-                sql,
+                COMMIT,
                 || {
                     vec![
                         var("join", Value::Bool(admission.is_some())),
@@ -608,6 +622,7 @@ impl Registry {
                         var("next", bytes(&change.next.read)),
                         var("roles", bytes(&roles)),
                         var("winner", bytes(&winner)),
+                        var("bind", wake::bind(g, pos.rev)),
                     ]
                 },
                 stale,
@@ -706,15 +721,19 @@ impl Registry {
         let mut record = v.statement(g);
         verify(&head.keys.admin, &record, signature)?;
         record.extend(signature);
-        let sql = "BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
              LET $h = (SELECT epoch, rev, seq, last FROM ONLY pg1_head:[$g]);
              IF $h = NONE OR $h.epoch != $e OR $h.rev != $v OR $h.seq != $s OR $h.last != $w { THROW 'songbird:stale' };
              LET $ent = (SELECT access, epoch, at FROM ONLY pg1_entry:[$g,$s]);
              IF $ent = NONE OR $ent.access != $a OR $ent.epoch != $e - 1 OR $ent.at <= time::now() - 30d { THROW 'songbird:stale' };
              UPDATE pg1_entry:[$g,$s] SET body=$b RETURN NONE;
-             DELETE pg1_wake:[$g] RETURN NONE;
+             ",
+            wake::last_wake!(),
+            "
              UPDATE pg1_head:[$g] SET epoch-=1, rev+=1, access=$a, last=$z RETURN NONE;
-             COMMIT TRANSACTION;";
+             COMMIT TRANSACTION;"
+        );
         self.retry(
             sql,
             || {
@@ -727,6 +746,7 @@ impl Registry {
                     var("a", bytes(&v.previous)),
                     var("b", bytes(&record)),
                     var("z", bytes(&[0; 32])),
+                    var("bind", wake::bind(g, v.pos.rev)),
                 ]
             },
             stale,

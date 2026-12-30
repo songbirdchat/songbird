@@ -4,7 +4,7 @@ import SwiftUI
 extension ChatEntry {
     var isGroup: Bool { kind != .direct }
     var hasUnread: Bool { unread > 0 || markedUnread }
-    var displayTitle: String { title.isEmpty ? (isGroup ? "Group" : "Someone") : title }
+    var displayTitle: String { title.isEmpty ? (isGroup ? "Group" : Names.unknown) : title }
 
     /// The photo its avatar shows: a person's profile photo, or the group's.
     @MainActor var avatarPhoto: UIImage? {

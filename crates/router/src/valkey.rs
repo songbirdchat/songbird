@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::{hkdf, hmac};
@@ -29,7 +29,7 @@ use futures_util::StreamExt as _;
 use songbird_types::DeviceId;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{Inbox, InboxSizes, Live, LocalRouter, Routed, Router};
+use crate::{Inbox, InboxSizes, Live, LocalRouter, Opened, Routed, Router, Yielded, now_ms};
 
 /// A `close` older than this is ignored (replay protection; clocks within seconds).
 pub const CLOSE_MAX_AGE: Duration = Duration::from_secs(30);
@@ -183,10 +183,14 @@ impl Seal {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+/// What each subscriber connection works with.
+#[derive(Clone)]
+struct Shared {
+    local: Arc<LocalRouter>,
+    publisher: Arc<crate::conn::ValkeyConn>,
+    seal: Arc<Seal>,
+    stats: Arc<ValkeyRouterStats>,
+    node_id: u64,
 }
 
 enum Cmd {
@@ -198,7 +202,7 @@ enum Cmd {
 pub struct ValkeyRouter {
     local: Arc<LocalRouter>,
     seal: Arc<Seal>,
-    publisher: crate::conn::ValkeyConn,
+    publisher: Arc<crate::conn::ValkeyConn>,
     shards: Vec<mpsc::UnboundedSender<Cmd>>,
     node_id: u64,
     stats: Arc<ValkeyRouterStats>,
@@ -244,6 +248,7 @@ impl ValkeyRouter {
         let publisher = crate::conn::ValkeyConn::connect(client.clone())
             .await
             .map_err(|e| ValkeyRouterError::Valkey(format!("{:?}", e.kind())))?;
+        let publisher = Arc::new(publisher);
         let local = Arc::new(LocalRouter::new());
         let stats = Arc::new(ValkeyRouterStats::default());
         let mut shards = Vec::new();
@@ -252,10 +257,13 @@ impl ValkeyRouter {
             tokio::spawn(subscriber(
                 client.clone(),
                 rx,
-                Arc::clone(&local),
-                Arc::clone(&seal),
-                Arc::clone(&stats),
-                cfg.node_id,
+                Shared {
+                    local: Arc::clone(&local),
+                    publisher: Arc::clone(&publisher),
+                    seal: Arc::clone(&seal),
+                    stats: Arc::clone(&stats),
+                    node_id: cfg.node_id,
+                },
             ));
             shards.push(tx);
         }
@@ -288,7 +296,7 @@ impl ValkeyRouter {
         Ok(Self {
             local: Arc::new(LocalRouter::new()),
             seal,
-            publisher,
+            publisher: Arc::new(publisher),
             shards: Vec::new(),
             node_id: u64::from_be_bytes(node_id),
             stats: Arc::new(ValkeyRouterStats::default()),
@@ -313,17 +321,7 @@ impl ValkeyRouter {
     }
 
     async fn publish(&self, channel: &str, payload: Vec<u8>) -> Option<i64> {
-        if let Ok(n) = self
-            .publisher
-            .query::<i64>(redis::cmd("PUBLISH").arg(channel).arg(payload))
-            .await
-        {
-            self.stats.published.fetch_add(1, Ordering::Relaxed);
-            Some(n)
-        } else {
-            self.stats.publish_errors.fetch_add(1, Ordering::Relaxed);
-            None
-        }
+        publish(&self.publisher, &self.stats, channel, payload).await
     }
 
     async fn remote(&self, device: &DeviceId, kind: u8, body: &[u8]) -> Routed {
@@ -339,40 +337,94 @@ impl ValkeyRouter {
     }
 }
 
-impl ValkeyRouter {
-    /// Tells every other node to close its session for `device` (a `close` message carrying
-    /// this node's ID, which this node's own subscriber ignores).
-    async fn publish_close(&self, channel: &str) {
-        let mut body = Vec::with_capacity(16);
-        body.extend_from_slice(&self.node_id.to_be_bytes());
-        body.extend_from_slice(&now_ms().to_be_bytes());
-        if let Some(p) = self.seal.seal(channel, KIND_CLOSE, &body) {
-            let _ = self.publish(channel, p).await;
-        }
+async fn publish(
+    publisher: &crate::conn::ValkeyConn,
+    stats: &ValkeyRouterStats,
+    channel: &str,
+    payload: Vec<u8>,
+) -> Option<i64> {
+    if let Ok(n) = publisher
+        .query::<i64>(redis::cmd("PUBLISH").arg(channel).arg(payload))
+        .await
+    {
+        stats.published.fetch_add(1, Ordering::Relaxed);
+        Some(n)
+    } else {
+        stats.publish_errors.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+}
+
+/// Tells every other node to close its session for a device (a `close` message carrying this
+/// node's ID, which this node's own subscriber ignores), unless theirs is newer than a connection
+/// opened at `opened_ms` (`None`: whatever they hold). Older nodes read only the
+/// first 16 bytes and always close.
+async fn close(
+    publisher: &crate::conn::ValkeyConn,
+    seal: &Seal,
+    stats: &ValkeyRouterStats,
+    channel: &str,
+    node_id: u64,
+    opened_ms: Option<u64>,
+) {
+    let mut body = Vec::with_capacity(24);
+    body.extend_from_slice(&node_id.to_be_bytes());
+    body.extend_from_slice(&now_ms().to_be_bytes());
+    if let Some(at) = opened_ms {
+        body.extend_from_slice(&at.to_be_bytes());
+    }
+    if let Some(p) = seal.seal(channel, KIND_CLOSE, &body) {
+        let _ = publish(publisher, stats, channel, p).await;
     }
 }
 
 impl Router for ValkeyRouter {
     async fn close_everywhere(&self, device: &DeviceId) {
-        self.publish_close(&self.seal.channel(device)).await;
+        let channel = self.seal.channel(device);
+        close(
+            &self.publisher,
+            &self.seal,
+            &self.stats,
+            &channel,
+            self.node_id,
+            None,
+        )
+        .await;
         self.local.evict(device);
     }
 
-    async fn attach(&self, device: DeviceId, sizes: InboxSizes) -> Inbox {
+    fn open(&self) -> Opened {
+        self.local.open()
+    }
+
+    async fn attach_opened(&self, device: DeviceId, sizes: InboxSizes, opened: Opened) -> Inbox {
         {
             let channel = self.seal.channel(&device);
-            // 1. Any older connection on another node closes (invariant 4).
-            self.publish_close(&channel).await;
-            // 2. Held here (a local older session is replaced by the local router).
-            let inbox = self.local.attach(device, sizes).await;
-            // 3. Subscribed (confirmed) before the session drains its mailbox, so an envelope
+            // A newer connection is here already: this one closes, and nobody is told.
+            if self.local.holds_newer(&device, opened) {
+                return self.local.attach_opened(device, sizes, opened).await;
+            }
+            // 1. Held here (a local older session is replaced by the local router).
+            let inbox = self.local.attach_opened(device, sizes, opened).await;
+            // 2. Subscribed (confirmed) before the session drains its mailbox, so an envelope
             //    stored meanwhile is either fetched by the drain or routed here.
             if let Some(shard) = self.shard(&channel) {
                 let (tx, rx) = oneshot::channel();
-                if shard.send(Cmd::Sub(channel, device, tx)).is_ok() {
+                if shard.send(Cmd::Sub(channel.clone(), device, tx)).is_ok() {
                     let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
                 }
             }
+            // 3. Any older connection on another node closes (invariant 4). A newer one stays and
+            //    answers with a `close` of its own, which is why this comes after 2.
+            close(
+                &self.publisher,
+                &self.seal,
+                &self.stats,
+                &channel,
+                self.node_id,
+                Some(opened.at_ms),
+            )
+            .await;
             inbox
         }
     }
@@ -413,14 +465,7 @@ impl Router for ValkeyRouter {
 
 /// One subscriber connection: keeps its channels subscribed across reconnects and hands what
 /// arrives to the local router.
-async fn subscriber(
-    client: redis::Client,
-    mut cmds: mpsc::UnboundedReceiver<Cmd>,
-    local: Arc<LocalRouter>,
-    seal: Arc<Seal>,
-    stats: Arc<ValkeyRouterStats>,
-    node_id: u64,
-) {
+async fn subscriber(client: redis::Client, mut cmds: mpsc::UnboundedReceiver<Cmd>, shared: Shared) {
     let mut wanted: HashMap<String, DeviceId> = HashMap::new();
     let mut backoff = Duration::from_millis(50);
     let mut first = true;
@@ -444,9 +489,9 @@ async fn subscriber(
             continue;
         }
         if !first {
-            stats.reconnects.fetch_add(1, Ordering::Relaxed);
+            shared.stats.reconnects.fetch_add(1, Ordering::Relaxed);
             // Anything published while this connection was down is in the mailboxes.
-            local.lag_all();
+            shared.local.lag_all();
         }
         first = false;
         backoff = Duration::from_millis(50);
@@ -476,28 +521,22 @@ async fn subscriber(
                 },
                 msg = stream.next() => {
                     let Some(msg) = msg else { break };
-                    stats.received.fetch_add(1, Ordering::Relaxed);
+                    shared.stats.received.fetch_add(1, Ordering::Relaxed);
                     let channel = msg.get_channel_name();
                     let Some(device) = wanted.get(channel).copied() else { continue };
-                    let Some((kind, body)) = seal.open(channel, msg.get_payload_bytes()) else {
-                        stats.rejected.fetch_add(1, Ordering::Relaxed);
+                    let Some((kind, body)) = shared.seal.open(channel, msg.get_payload_bytes()) else {
+                        shared.stats.rejected.fetch_add(1, Ordering::Relaxed);
                         continue;
                     };
-                    deliver(&local, &stats, node_id, device, kind, body).await;
+                    deliver(&shared, channel, device, kind, body).await;
                 }
             }
         }
     }
 }
 
-async fn deliver(
-    local: &LocalRouter,
-    stats: &ValkeyRouterStats,
-    node_id: u64,
-    device: DeviceId,
-    kind: u8,
-    body: Vec<u8>,
-) {
+async fn deliver(shared: &Shared, channel: &str, device: DeviceId, kind: u8, body: Vec<u8>) {
+    let local = &shared.local;
     match kind {
         KIND_LIVE => {
             let Some((seq, env)) = body.split_at_checked(8) else {
@@ -519,8 +558,40 @@ async fn deliver(
             };
             let fresh = now_ms().saturating_sub(u64::from_be_bytes(at))
                 < u64::try_from(CLOSE_MAX_AGE.as_millis()).unwrap_or(u64::MAX);
-            if u64::from_be_bytes(origin) != node_id && fresh && local.evict(&device) {
-                stats.evicted.fetch_add(1, Ordering::Relaxed);
+            if u64::from_be_bytes(origin) == shared.node_id || !fresh {
+                return;
+            }
+            // When the other connection was opened; an older node doesn't say, and a
+            // deleted device's `close` spares nothing.
+            let opened = body.get(16..24).and_then(|b| b.try_into().ok());
+            match opened.map(u64::from_be_bytes) {
+                None => {
+                    if local.evict(&device) {
+                        shared.stats.evicted.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Some(at) => match local.yield_to(&device, at) {
+                    Yielded::Closed => {
+                        shared.stats.evicted.fetch_add(1, Ordering::Relaxed);
+                    }
+                    // Ours is newer: the other node is told, off this connection's loop. It
+                    // compares the same two times, so it closes its own and does not answer.
+                    Yielded::Kept(ours) => {
+                        let (s, channel) = (shared.clone(), channel.to_owned());
+                        tokio::spawn(async move {
+                            close(
+                                &s.publisher,
+                                &s.seal,
+                                &s.stats,
+                                &channel,
+                                s.node_id,
+                                Some(ours),
+                            )
+                            .await;
+                        });
+                    }
+                    Yielded::Nothing => {}
+                },
             }
         }
         _ => {}

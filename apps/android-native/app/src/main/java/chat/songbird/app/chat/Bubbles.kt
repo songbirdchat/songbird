@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.unit.sp
+import chat.songbird.app.chats.StoryReference
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Times
@@ -97,6 +98,7 @@ import chat.songbird.app.media.blurhash
 import chat.songbird.core.MessageBody
 import chat.songbird.core.MessageEntry
 import chat.songbird.core.MessageStatus
+import chat.songbird.core.StoryFrame
 import chat.songbird.design.Avatar
 import chat.songbird.design.Glyph
 import chat.songbird.design.Icon
@@ -275,6 +277,7 @@ fun MessageBubble(
     onJump: (ByteArray) -> Unit,
     modifier: Modifier = Modifier,
     bubbleModifier: Modifier = Modifier,
+    onStory: ((StoryFrame) -> Unit)? = null,
 ) {
     val t = sb
     val m = item.m
@@ -301,6 +304,10 @@ fun MessageBubble(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 48.dp, bottom = 2.dp),
             )
+        }
+        if (m.replyAuthor != null && m.replyId == null && m.replyText.isNotEmpty() && !m.removed) {
+            // About a story, which isn't in the chat: above the bubble, not a quote in it.
+            StoryReference(m, onStory)
         }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (people) {
@@ -335,14 +342,7 @@ fun MessageBubble(
                     }
                     val replyId = m.replyId
                     val replyAuthor = m.replyAuthor
-                    if (replyAuthor != null && replyId == null && m.replyText.isNotEmpty() && !m.removed) {
-                        Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            val ink = if (bare) t.mutedFg else text.copy(alpha = 0.8f)
-                            Glyph(Icon.Reply, 14.dp, ink)
-                            Text(m.replyText, color = ink, style = sbStyle(SBText.Caption))
-                        }
-                    } else if (replyId != null && replyAuthor != null) {
+                    if (replyId != null && replyAuthor != null) {
                         val who = AppModel.name(replyAuthor)
                         QuoteCard(
                             who, replyAuthor, m.replyText.ifEmpty { "Message not found" }, if (bare) t.fg else text, if (bare) t.card else fill, m.mine,

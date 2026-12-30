@@ -114,6 +114,22 @@ pub(crate) fn book(records: &Records) -> Vec<SavedContact> {
 /// Reads the address book into `view`.
 pub(crate) fn reload(records: &Records, view: &Observable<Vec<SavedContact>>) {
     let now = book(records);
+    let saved: std::collections::HashMap<String, String> = now
+        .iter()
+        .filter(|c| !c.username.is_empty())
+        .map(|c| (c.username.to_lowercase(), c.name.clone()))
+        .collect();
+    // Queued before the views are told to rebuild, so they read these.
+    records.actor().post(move |m| {
+        if crate::kv::get_or_default::<std::collections::HashMap<_, _>>(
+            &m.store,
+            crate::kv::key::SAVED_NAMES,
+        ) != saved
+            && let Err(e) = crate::kv::put(&m.store, crate::kv::key::SAVED_NAMES, &saved)
+        {
+            log::warn!("the saved names weren't kept: {e}");
+        }
+    });
     records.actor().publish(view, |v| {
         if *v == now {
             return false;
@@ -186,6 +202,7 @@ impl Core {
         }
         s.records.put(&contact.key(), Some(encoded));
         reload(&s.records, &self.shared().views.contacts);
+        self.shared().views.touch();
         Ok(contact.id)
     }
 
@@ -198,6 +215,7 @@ impl Core {
         s.records
             .put(&format!("k/{}", id.to_ascii_lowercase()), None);
         reload(&s.records, &self.shared().views.contacts);
+        self.shared().views.touch();
         Ok(())
     }
 

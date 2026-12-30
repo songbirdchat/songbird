@@ -79,7 +79,9 @@ struct GroupInfoScreen: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 16)
 
-            if chat?.leftGroup == true {
+            if chat?.missed == true {
+                Banner(tone: .info, icon: .alert, text: "Messages are missing here, and new ones can’t be read until someone adds you again. The members listed are from when this iPhone last read the group.")
+            } else if chat?.leftGroup == true {
                 Banner(tone: .info, icon: .lock, text: "You’re no longer a member. Your chat history is still here.")
             } else if details?.invitationsPending == true {
                 Banner(tone: .info, icon: .users, text: "Some invitations are pending. People listed here may not have received an invitation yet.")
@@ -151,7 +153,7 @@ struct GroupInfoScreen: View {
                         SBRow("Add members", icon: .userPlus) { adding = true }
                     }
                     ForEach(shown, id: \.account) { m in
-                        SBRow(title: m.me ? "You" : m.name, subtitle: m.role == .member ? nil : m.role.label, action: m.me ? nil : { member = m }) {
+                        SBRow(title: m.me ? "You" : m.name, subtitle: m.role == .member ? nil : m.role.label, action: m.me && details?.myRole.isAdmin != true ? nil : { member = m }) {
                             Avatar(name: m.name, id: m.account, size: 36, photo: model.photo(of: m.account))
                         } trailing: { EmptyView() }
                     }
@@ -296,7 +298,7 @@ struct ChannelAdminsPage: View {
             SectionTitle(admins.count == 1 ? "1 admin" : "\(admins.count) admins")
             SBGroup {
                 ForEach(admins, id: \.account) { m in
-                    SBRow(title: m.me ? "You" : m.name, subtitle: m.role.label, action: m.me ? nil : { member = m }) {
+                    SBRow(title: m.me ? "You" : m.name, subtitle: m.role.label, action: m.me && details?.myRole.isAdmin != true ? nil : { member = m }) {
                         Avatar(name: m.name, id: m.account, size: 36, photo: AppModel.shared.photo(of: m.account))
                     } trailing: { EmptyView() }
                 }
@@ -370,6 +372,13 @@ struct MemberSheet: View {
                         }
                     }
                 }
+                if member.me {
+                    Section {
+                        Button("Add again") { addAgain() }
+                    } footer: {
+                        Text("For your other device, if it was away for more than 30 days and can’t read new messages.")
+                    }
+                } else {
                 Section {
                     Button("Message \(firstWord(member.name))") { dismiss(); Nav.shared.open(chat: member.account) }
                     Button("View safety number") { dismiss(); Nav.shared.push(.person(member.account)) }
@@ -386,8 +395,14 @@ struct MemberSheet: View {
                         }
                         Button("Remove from group", role: .destructive) { removing = true }
                     }
+                    Section {
+                        Button("Add again") { addAgain() }
+                    } footer: {
+                        Text("For someone who was away for more than 30 days and can’t read new messages.")
+                    }
                 } else if member.role == .owner {
                     Section { Text("The owner can't be removed or dismissed. They can hand the group over by leaving it.").font(.footnote).foregroundStyle(.secondary) }
+                }
                 }
             }
             .navigationTitle("Group member")
@@ -401,6 +416,14 @@ struct MemberSheet: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func addAgain() {
+        Task {
+            if await AppModel.shared.run({ try await $0.addAgain(group: groupId, account: member.account) }) {
+                changed(); dismiss()
             }
         }
     }

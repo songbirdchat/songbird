@@ -96,7 +96,8 @@ pub struct IggyConfig {
     /// segments only, so the time to fill one is part of how long delivered ciphertext stays on
     /// disk: size it to the traffic.
     pub segment_bytes: u64,
-    /// Record payloads kept in memory per partition for reads (bytes).
+    /// Most sealed bytes of undelivered records kept in memory for reads, over all partitions
+    /// (each has an equal share); the rest is read from the log.
     pub cache_bytes: usize,
     /// HMAC key for idempotency tags.
     pub idempotency_secret: [u8; 32],
@@ -114,6 +115,9 @@ pub struct IggyConfig {
     /// Idempotency entries are written to the idempotency topic this often (off the write path);
     /// until then they hold the low-water offset back.
     pub idem_flush: Duration,
+    /// Sends are remembered whole in memory for this long; older ones, for the rest of the
+    /// idempotency window, as an index of the idempotency topic.
+    pub idem_whole: Duration,
     /// Cluster mode: several nodes share the topic, each partition owned by one of them.
     /// `None`: this node runs every partition.
     pub cluster: Option<super::ClusterConfig>,
@@ -164,6 +168,7 @@ impl IggyConfig {
             key_window: Duration::from_mins(10),
             key_interval: Duration::from_secs(1),
             idem_flush: Duration::from_secs(1),
+            idem_whole: super::retries::WHOLE_FOR,
             cluster: None,
             fault_skip_remote_parts: false,
         }

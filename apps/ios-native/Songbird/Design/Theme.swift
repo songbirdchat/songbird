@@ -112,6 +112,16 @@ struct ThemeRoot: ViewModifier {
     }
 }
 
+extension View {
+    /// A screen that is always dark, like a story: its sheets and alerts are too. The
+    /// accent is white, the one that reads on every story colour.
+    func darkStage() -> some View {
+        tint(.white).modifier(ThemeRoot(choice: AppModel.shared.settings?.theme ?? .system))
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(.dark)
+    }
+}
+
 extension Theme {
     /// The colour scheme the app asks of the system; `nil` follows it.
     var scheme: ColorScheme? {

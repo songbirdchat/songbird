@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Simulator lab</title>
+<style>
+:root{--bg:#FAFAFC;--fg:#16151C;--soft:#5E5B6E;--line:#E3E1EB;--main:#4B3FA8;--on:#fff;--card:#fff;--bad:#B9302A;--badbg:#FCECEA;--good:#1C7A4A;--warn:#8A5A00;--tint:#ECE9FA}
+@media (prefers-color-scheme:dark){:root{--bg:#0E0D13;--fg:#ECEAF3;--soft:#A29FB3;--line:#292735;--main:#A99CF2;--on:#1A1240;--card:#16151D;--bad:#F06A5F;--badbg:#2E1614;--good:#5BD08F;--warn:#F2C35B;--tint:#26213F}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:20px;align-items:center;padding:12px 24px;border-bottom:1px solid var(--line);flex-wrap:wrap}h1{font-size:19px;margin:0}h2{font-size:18px;margin:0 0 10px}h3{font-size:15px;margin:18px 0 6px}p{margin:0 0 8px}
+header p{margin:0;color:var(--soft)}header .stop{margin-left:auto}
+main{display:grid;grid-template-columns:380px minmax(0,1fr);min-height:calc(100vh - 62px)}aside{border-right:1px solid var(--line);padding:20px 24px}#job{padding:20px 28px;min-width:0}
+@media(max-width:900px){main{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line)}}
+button,input,select{font:inherit;color:inherit;border-radius:8px;min-height:38px}button{border:1px solid var(--soft);background:var(--card);padding:0 14px;font-weight:600;cursor:pointer}button:hover{background:var(--tint)}button.go{background:var(--main);border-color:var(--main);color:var(--on)}button.bad{color:var(--bad);border-color:var(--bad)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--main);outline-offset:2px}input,select{border:1px solid var(--soft);background:var(--card);padding:0 10px;width:100%}
+form{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px;margin-bottom:26px}form label{display:grid;gap:3px;font-size:14px;color:var(--soft)}form label *{color:var(--fg)}form .all{grid-column:1/-1}
+.jobs{list-style:none;padding:0;margin:0}.jobs button{display:grid;grid-template-columns:1fr auto;gap:2px 10px;width:100%;text-align:left;padding:10px 12px;margin-bottom:6px;font-weight:400;border-color:var(--line)}.jobs [aria-current=true]{border-color:var(--main);box-shadow:inset 0 0 0 1px var(--main)}
+.bar{grid-column:1/-1;height:5px;border-radius:4px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--main)}
+.st{font-weight:650;font-size:14px}.st.done{color:var(--good)}.st.broken,.st.cancelled,.red{color:var(--bad)}.st.paused{color:var(--warn)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0 16px}.n{font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:6px 14px 6px 0;border-bottom:1px solid var(--line);vertical-align:top;font-weight:400}thead th{color:var(--soft);font-size:13.5px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}.ev{font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow:auto;max-height:460px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:6px 0;margin:0}
+.ev div{padding:1px 12px;white-space:pre}.ev .hit{background:var(--badbg);color:var(--bad);font-weight:700}.ev .diff{background:var(--tint)}
+.lanes{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}.lanes svg{display:block;font:12px -apple-system,sans-serif}.lanes text{fill:var(--fg)}
+code,pre{font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace}pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;max-height:420px}
+#say{position:fixed;right:20px;bottom:20px;background:var(--fg);color:var(--bg);padding:12px 18px;border-radius:10px;max-width:420px}[hidden]{display:none!important}
+</style></head>
+<body>
+<header><h1>Simulator lab</h1><p id="build"></p><button class="stop bad" id="stop" type="button">Pause everything</button></header>
+<main>
+<aside>
+<h2>New campaign</h2>
+<form id="order"><label>First seed<input name="first" type="number" min="0" value="1" required></label><label>Seeds<input name="seeds" type="number" min="1" max="1000000" value="10000" required></label><label>Commands in each run<input name="steps" type="number" min="1" max="400" value="40" required></label><label>Plant a mistake<select name="plant"><option value="">None</option></select></label><button class="go all">Put it in the queue</button></form>
+<h2>Queue</h2><ul class="jobs" id="jobs"></ul><p id="none">Nothing has run here yet.</p>
+</aside>
+<section id="job" aria-live="polite"><p>Pick a job, or start one.</p></section>
+</main>
+<p id="say" role="status" hidden></p>
+<script src="/lab.js"></script></body></html>

@@ -41,16 +41,12 @@ final class StoryRingTests: LocalCase {
         let theme = SBTheme.make(dark: true, highContrast: false)
         let author = Data(repeating: 1, count: 16)
         let id = Data(repeating: 2, count: 16)
-        let chat = StoryReplyPanel(author: author, story: id, inChat: true, title: "Mira", draft: .constant(""), sending: false,
-                                   cancel: {}, send: { _ in })
-            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .environment(\.sb, theme)
-        try await snapshot("chat-replies", chat)
-        let sample = StoryReplyPanel(author: author, story: id, title: "Mira", draft: .constant("Great shot!"), sending: false,
-                                     cancel: {}, send: { _ in })
-            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .environment(\.sb, theme)
-        try await snapshot("private-replies", sample)
+        let back = LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing)
+        let replying = StoryReplying(to: "Mira", sent: {})
+        try await snapshot("story-reply", StoryReplyBar(author: author, story: id, replying: replying)
+            .frame(maxHeight: .infinity, alignment: .bottom).background(back)
+            .environment(\.colorScheme, .dark).environment(\.sb, theme))
+        XCTAssertEqual(replying.engagement, .none, "a story goes on until its field is used")
         let examples = VStack(spacing: 8) {
             ForEach(0..<4) { index in
                 let entry = MessageEntry(
@@ -58,7 +54,7 @@ final class StoryRingTests: LocalCase {
                     id: Data(repeating: UInt8(index), count: 16), mine: index < 2, sentMs: 1, storedMs: 1, status: .read,
                     body: .text(text: index.isMultiple(of: 2) ? "i" : "Longer text", linkUrl: nil,
                                 linkTitle: "", linkDescription: "", pictures: [], packLink: nil),
-                    replyAuthor: nil, replyId: nil, replyText: "", reactions: [], reacted: [], starred: false,
+                    replyAuthor: nil, replyId: nil, replyStory: nil, replyText: "", reactions: [], reacted: [], starred: false,
                     pinned: false, forwarded: false, downloaded: true, removed: false, edited: false,
                     album: nil, albumIndex: 0, albumCount: 0, files: 0)
                 MessageBubble(item: MessageItem(m: entry), group: false, ink: .of(theme: 0, sb: theme),
@@ -66,6 +62,99 @@ final class StoryRingTests: LocalCase {
             }
         }.environment(\.sb, theme).frame(maxHeight: .infinity).background(theme.bg.ignoresSafeArea())
         try await snapshot("short-bubbles", examples)
+    }
+
+    /// Above an answer: the story's picture, or its words on its colors.
+    @MainActor func testThumbnails() async throws {
+        let theme = SBTheme.make(dark: false, highContrast: false)
+        let noise = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1600)).image { context in
+            for y in stride(from: 0, to: 1600, by: 10) {
+                for x in stride(from: 0, to: 900, by: 10) {
+                    UIColor(hue: CGFloat((x * 7 + y * 13) % 97) / 97, saturation: 0.9, brightness: CGFloat((x * 31 + y * 17) % 89) / 89, alpha: 1).setFill()
+                    context.fill(CGRect(x: x, y: y, width: 10, height: 10))
+                }
+            }
+        }
+        let clip = try Data(contentsOf: XCTUnwrap(Bundle(for: StoryRingTests.self).url(forResource: "live-20s", withExtension: "mp4")))
+        var pictures = [UIImage]()
+        for (media, mime) in [(try XCTUnwrap(noise.jpegData(compressionQuality: 1)), "image/jpeg"), (clip, "video/mp4")] {
+            let small = await StoryPicture.small(media, mime: mime)
+            let jpeg = try XCTUnwrap(small, mime)
+            XCTAssertLessThanOrEqual(jpeg.count, StoryPicture.most)
+            let picture = try XCTUnwrap(UIImage(data: jpeg))
+            XCTAssertLessThanOrEqual(max(picture.size.width, picture.size.height), CGFloat(StoryPicture.side))
+            pictures.append(picture)
+        }
+        let none = await StoryPicture.small(clip, mime: "audio/mp4")
+        XCTAssertNil(none)
+        func post(_ mime: String, _ text: String, _ palette: UInt32) -> StoryFrame {
+            var frame = frames([true])[0]
+            frame.mime = mime
+            frame.text = text
+            frame.palette = palette
+            return frame
+        }
+        try await snapshot("story-thumbnails", HStack(spacing: 12) {
+            StoryThumbnail(frame: post("", "Sunday hike was worth every step", 7), picture: nil)
+            StoryThumbnail(frame: post("image/jpeg", "", 1), picture: pictures[0])
+            StoryThumbnail(frame: post("video/mp4", "", 1), picture: pictures[1])
+            StoryThumbnail(frame: post("audio/mp4", "", 4), picture: nil)
+            StoryThumbnail(frame: nil, picture: nil)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.bg.ignoresSafeArea()).environment(\.sb, theme))
+    }
+
+    @MainActor func testLikeShowsAtOnceAndFollowsTheLastTap() async throws {
+        let frame = frames([false])[0]
+        let likes = StoryLikes()
+        var sent = [Bool]()
+        for _ in 0..<3 {
+            likes.toggle(frame) { wanted in
+                sent.append(wanted)
+                try? await Task.sleep(for: .milliseconds(50))
+                return true
+            }
+        }
+        XCTAssertTrue(likes.liked(frame), "the heart doesn't wait for the server")
+        try await eventually { sent.last == true }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(sent, [true], "taps that cancel out send nothing more")
+        likes.toggle(frame) { _ in false }
+        XCTAssertFalse(likes.liked(frame))
+        try await eventually { likes.liked(frame) }
+    }
+
+    func testTimeLeftAndSummary() {
+        XCTAssertEqual(StoryViewer.left(5 * 3_600_000, at: 0), "5h left")
+        XCTAssertEqual(StoryViewer.left(59 * 60_000, at: 0), "59m left")
+        XCTAssertEqual(StoryViewer.left(1, at: 5), "1m left")
+        XCTAssertEqual(StorySummary.words(seen: 2, people: 3), "Seen by 2")
+        XCTAssertEqual(StorySummary.words(seen: 0, people: 1), "Activity")
+        XCTAssertEqual(StorySummary.words(seen: 0, people: 0), "No views yet")
+    }
+
+    /// A clip in a story starts by itself, waits while something is over it, and says when it ends.
+    func testClipPlaysByItself() async throws {
+        _ = try await ready()
+        let bytes = try Data(contentsOf: XCTUnwrap(Bundle(for: StoryRingTests.self).url(forResource: "live-20s", withExtension: "mp4")))
+        var opened = false, ended = false
+        var clip: AVPlayer?
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        func show(_ running: Bool) -> some View {
+            StoryDisplay(mime: "video/mp4", bytes: bytes, opened: { opened = true }, playback: { clip = $0 },
+                         running: running, ended: { ended = true }).environment(\.scenePhase, .active)
+        }
+        let host = UIHostingController(rootView: show(true))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        try await eventually { opened && (clip?.currentTime().seconds ?? 0) > 0 }
+        host.rootView = show(false)
+        try await eventually { clip?.timeControlStatus == .paused }
+        host.rootView = show(true)
+        await clip?.seek(to: CMTime(seconds: 19.5, preferredTimescale: 600))
+        try await eventually { ended }
     }
 
     func testOwnerBadge() throws {
@@ -184,5 +273,52 @@ final class StoryRingTests: LocalCase {
         let posts = frames(seen, author: id)
         return StoryAvatar(name: name, id: posts[0].author, photo: nil,
                            progress: StoryProgress(posts, mine: mine))
+    }
+}
+
+final class VoiceHoldTests: XCTestCase {
+    private let still = CGSize.zero
+
+    func testLiftingSendsAndATapLocks() {
+        var hold = VoiceHold()
+        XCTAssertTrue(hold.press())
+        XCTAssertFalse(hold.press())
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .none)
+        hold.release(after: 2, translation: still)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .send)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .none)
+
+        XCTAssertTrue(hold.press())
+        hold.release(after: 0.1, translation: still)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .lock)
+    }
+
+    func testAFingerGoneBeforeRecordingStartsStillCounts() {
+        var hold = VoiceHold()
+        _ = hold.press()
+        hold.release(after: 1, translation: CGSize(width: -140, height: 0))
+        XCTAssertEqual(hold.settle(recording: false, locked: false), .none)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .cancel)
+    }
+
+    func testATouchTheSystemTookLeavesTheRecordingWithItsButtons() {
+        var hold = VoiceHold()
+        _ = hold.press()
+        hold.interrupt()
+        XCTAssertEqual(hold.settle(recording: false, locked: false), .none)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .lock)
+        // After a real end, the late word from the system changes nothing.
+        _ = hold.press()
+        hold.release(after: 2, translation: still)
+        hold.interrupt()
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .send)
+    }
+
+    func testALockedRecordingIsOnlyEndedByItsButtons() {
+        var hold = VoiceHold()
+        _ = hold.press()
+        hold.release(after: 3, translation: CGSize(width: 0, height: -90))
+        XCTAssertEqual(hold.settle(recording: true, locked: true), .none)
+        XCTAssertEqual(hold.settle(recording: true, locked: false), .none)
     }
 }

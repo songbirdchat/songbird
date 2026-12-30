@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "new-laptop",
+  "seed": "61",
+  "world": "new-laptop",
+  "actions": [
+    {"at_ms": 0, "op": "directory", "lag_ms": 3000},
+    {"at_ms": 100, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "platform-4", "id": "before"},
+    {"at_ms": 4000, "op": "link_device", "by": "lia.phone", "device": "lia.laptop"},
+    {"at_ms": 4500, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "which-end", "id": "during"},
+    {"at_ms": 4600, "op": "send", "from": "lia.phone", "to": "mara", "fixture": "last-door", "id": "reply"},
+    {"at_ms": 12000, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "ok", "id": "after"},
+    {"at_ms": 20000, "op": "invite", "by": "lia.phone", "group": "platform-six", "device": "lia.laptop"},
+    {"at_ms": 28000, "op": "send", "from": "sami.phone", "to": "platform-six", "fixture": "under-the-clock", "id": "group"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 5, "lists_refused": 2, "messages_on_lia_phone": 5, "failed_sends": 0, "delivered_messages": 5, "eligible_pending_after_drain": 0}
+}

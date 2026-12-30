@@ -12,6 +12,7 @@ import chat.songbird.design.toast
 import chat.songbird.core.GroupChange
 import chat.songbird.core.GroupDetails
 import chat.songbird.core.MessageEntry
+import chat.songbird.core.StoryFrame
 import chat.songbird.core.SearchResult
 
 /**
@@ -23,6 +24,8 @@ class ConversationState(val chatId: ByteArray) {
     internal val sendMotion = SendMotion()
     var replyTo by mutableStateOf<MessageEntry?>(null)
     var editing by mutableStateOf<MessageEntry?>(null)
+    /** The story an answer here is about, open. */
+    var story by mutableStateOf<StoryFrame?>(null)
     var selecting by mutableStateOf(false)
     /** The selected messages' ids, as hex. */
     var selected by mutableStateOf<Set<String>>(emptySet())

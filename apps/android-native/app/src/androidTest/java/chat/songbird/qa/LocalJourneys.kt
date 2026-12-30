@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import chat.songbird.app.chats.StoryBadge
 import chat.songbird.app.chats.firstStoryIndex
 import chat.songbird.app.chats.storyGapDegrees
+import chat.songbird.app.chat.storyDestination
 import chat.songbird.core.StoryFrame
 import chat.songbird.design.SongbirdTheme
 import chat.songbird.design.sb
@@ -149,6 +150,8 @@ class LocalJourneys : Instrumentation() {
                     "ring-after" -> ringAfter()
                     "ring-hidden" -> ringHidden()
                     "ring-short" -> ringShort()
+                    "ring-picture" -> ringPicture()
+                    "ring-answer" -> ringAnswer()
                     "receipt-history", "receipt-home", "receipt-bottom", "receipt-jump",
                     "receipt-covered", "receipt-reconnect" -> receipts()
                     "batch" -> batch()
@@ -342,6 +345,19 @@ class LocalJourneys : Instrumentation() {
         return lookup()
     }
     private fun shown(label: String) = waitFor("screen-" + label.replace(" ", "-")) { find(label) != null }
+    /** Does what a screen reader offers on the open page, such as "Previous post". */
+    private fun act(label: String) {
+        waitFor("act-" + label.replace(" ", "-")) {
+            uiAutomation.clearCache()
+            fun search(node: Node): Boolean {
+                val action = node.actionList.firstOrNull { it.label == label }
+                if (action != null) return node.performAction(action.id)
+                return (0 until node.childCount).any { i -> node.getChild(i)?.let(::search) == true }
+            }
+            uiAutomation.rootInActiveWindow?.let(::search) == true
+        }
+    }
+
     private fun click(label: String) {
         // A palette change rebuilds the semantics tree. A previously clickable
         // cached node can still match the old text but reject the action.
@@ -834,8 +850,8 @@ class LocalJourneys : Instrumentation() {
 
     private fun openStudio() {
         root()
-        waitFor("story-entry") { find("Add more") != null || find("Add story") != null }
-        if (find("Add more") != null) click("Add more") else click("Add story")
+        waitFor("story-entry") { find("Add story") != null }
+        click("Add story")
         shown("New story")
     }
 
@@ -1208,9 +1224,10 @@ class LocalJourneys : Instrumentation() {
             click("Your story")
             shown("Afterglow")
             click("Pause")
-            shown("Expires")
+            shown("h left")
+            shown("No views yet")
             shot("viewer")
-            click("Done")
+            click("Close")
         }
         pause(2000)
     }
@@ -1223,11 +1240,11 @@ class LocalJourneys : Instrumentation() {
                 check(core.postStory(listOf(id), caption, 2u, 1u, "", ByteArray(0)) == 1u)
             }
             root()
-            waitFor("author-rail", 16_000) { find("Your story") != null }
+            badge("3 stories")
             click("Your story")
             shown("First light")
             click("Pause")
-            click("Done")
+            click("Close")
             pause(1000)
         }
     }
@@ -1242,7 +1259,7 @@ class LocalJourneys : Instrumentation() {
             shown("First light")
             click("Pause")
             pause(1800)
-            click("Done")
+            click("Close")
         }
     }
 
@@ -1329,9 +1346,9 @@ class LocalJourneys : Instrumentation() {
             shown("Afternoon")
             click("Pause")
             seen(author, true, true, false)
-            click("Previous")
+            act("Previous post")
             shown("First light")
-            click("Done")
+            click("Close")
             badge("3 stories, 1 unseen")
         }
     }
@@ -1347,12 +1364,12 @@ class LocalJourneys : Instrumentation() {
             shown("Nightfall")
             click("Pause")
             seen(author, true, true, true)
-            click("Done")
+            click("Close")
             badge("3 stories, 0 unseen")
             shot("ring-complete")
             click("Story from")
             shown("First light")
-            click("Done")
+            click("Close")
         }
     }
 
@@ -1366,10 +1383,10 @@ class LocalJourneys : Instrumentation() {
             shot("ring-own")
             click("Your story")
             shown("First light")
-            click("Done")
+            click("Close")
             val reader = contact()
-            check(core.storyViewers(frames.first().id).single().contentEquals(reader))
-            for (frame in frames.drop(1)) check(core.storyViewers(frame.id).isEmpty())
+            check(core.storyActivity(frames.first().id).single().let { it.seen && it.peer.contentEquals(reader) })
+            for (frame in frames.drop(1)) check(core.storyActivity(frame.id).isEmpty())
         }
     }
 
@@ -1513,7 +1530,7 @@ class LocalJourneys : Instrumentation() {
             val author = checkNotNull(AppModel.me)
             val frame = storyList(author).last()
             check(frame.text.startsWith("Quiet"))
-            check(core.storyViewers(frame.id).isEmpty())
+            check(core.storyActivity(frame.id).isEmpty())
             check(core.deleteStory(frame.id) == 0u)
             check(storyList(author).size == 4)
             val file = File(targetContext.cacheDir, "qa-story-audio")
@@ -1578,14 +1595,66 @@ class LocalJourneys : Instrumentation() {
             shown("Pause")
             click("Pause")
             seen(author, true, true, true, true, true, true, false)
-            click("Next")
-            shown("Play audio")
-            pause(1500)
-            check(!storyList(author).last().seen)
-            click("Play audio")
+            act("Next post")
+            // Over before a position could be sampled, and still counted.
             seen(author, true, true, true, true, true, true, true)
-            click("Done")
             badge("7 stories, 0 unseen")
+        }
+    }
+
+    private fun ringPicture() {
+        if (user == "qaringb") runCase("unblock") {
+            // An earlier journey of this pair ended with a block.
+            for (person in core.blocked()) core.unblock(person)
+            core.sendText(contact(), "Back again", null, null)
+            pause(2000)
+        } else runCase("post-photo") {
+            val reader = contact()
+            val photo = Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(photo).drawPaint(android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(0f, 0f, 720f, 1280f, intArrayOf(0xffffb86b.toInt(), 0xffe0457b.toInt(), 0xff35256e.toInt()),
+                    null, android.graphics.Shader.TileMode.CLAMP)
+            })
+            val image = java.io.ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+            photo.recycle()
+            check(core.postStory(listOf(reader), "Dusk", 2u, 1u, "image/jpeg", image) == 1u)
+            pause(2000)
+        }
+    }
+
+    /** An answer shows the photo it is about, on both phones, and opens it. */
+    private fun ringAnswer() {
+        if (user == "qaringb") runCase("answer-to-photo") {
+            val author = contact()
+            waitFor("photo-here", 30_000) { runBlocking { storyList(author) }.any { it.text == "Dusk" } }
+            val post = storyList(author).single { it.text == "Dusk" }
+            core.sendText(storyDestination(author, post.id), "Lovely light", null, null)
+            runOnMainSync { Nav.open(author) }
+            shown("Replied to their story")
+            shown("Open the story")
+            shot("answer-unopened")
+            click("Open the story")
+            shown("Dusk")
+            click("Pause")
+            waitFor("kept-picture") { runBlocking { core.storyPreview(author, post.id) }?.picture?.isNotEmpty() == true }
+            click("Close")
+            shown("Lovely light")
+            pause(800)
+            shot("answer-sent")
+            pause(2000)
+        } else runCase("answer-received") {
+            val reader = contact()
+            val post = storyList(checkNotNull(AppModel.me)).single { it.text == "Dusk" }
+            runOnMainSync { Nav.open(reader) }
+            shown("Replied to your story")
+            shown("Open the story")
+            waitFor("own-picture") { runBlocking { core.storyPreview(post.author, post.id) }?.picture?.isNotEmpty() == true }
+            pause(800)
+            shot("answer-received")
+            check(core.deleteStory(post.id) == 0u)
+            waitFor("only-words") { find("Open the story") == null }
+            shown("Replied to your story")
+            shot("answer-after")
         }
     }
 
@@ -1623,16 +1692,12 @@ class LocalJourneys : Instrumentation() {
                 shown("Indigo")
                 click("Pause")
                 seen(author, true, true, true, true, false)
-                click("Next")
+                act("Next post")
             }
-            shown("Play audio")
-            pause(1700)
-            check(!storyList(author).last().seen)
-            click("Play audio")
-            pause(1300)
+            // It plays by itself, counts once it does, and closes after the last post.
+            shown("Voice story")
             shot("ring-playing")
             seen(author, true, true, true, true, true)
-            click("Done")
             badge("5 stories, 0 unseen")
         }
     }

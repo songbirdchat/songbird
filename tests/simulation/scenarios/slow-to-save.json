@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "slow-to-save",
+  "seed": "82216",
+  "world": "two-connected-phones",
+  "actions": [
+    {"at_ms": 0, "op": "send_file", "from": "mara.phone", "to": "lia", "fixture": "platform-sign", "id": "m2", "bytes": 58144610},
+    {"at_ms": 0, "op": "crash", "device": "lia.phone"},
+    {"at_ms": 0, "op": "crash", "device": "mara.phone"},
+    {"at_ms": 0, "op": "start", "device": "mara.phone"},
+    {"at_ms": 0, "op": "start", "device": "lia.phone"},
+    {"at_ms": 25515, "op": "suspend", "device": "lia.phone"},
+    {"at_ms": 25515, "op": "send", "from": "mara.phone", "to": "lia", "fixture": "last-door", "id": "probe"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "messages_on_lia": 2}
+}

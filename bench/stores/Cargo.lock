@@ -2666,6 +2666,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-delivery-rules"
+version = "0.1.0"
+
+[[package]]
 name = "songbird-link"
 version = "0.1.0"
 dependencies = [
@@ -2692,6 +2696,7 @@ dependencies = [
  "redis",
  "rustls",
  "secrecy",
+ "songbird-delivery-rules",
  "songbird-link",
  "songbird-router",
  "songbird-surreal",

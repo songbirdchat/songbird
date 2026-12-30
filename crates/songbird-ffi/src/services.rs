@@ -126,8 +126,12 @@ pub struct ChatEntry {
     pub id: Vec<u8>,
     /// What it is.
     pub kind: ChatKind,
-    /// This device has confirmed departure, even though chat history remains.
+    /// Read-only: this device has confirmed departure, even though chat history remains, or
+    /// it can't follow the group any more (`missed`).
     pub left_group: bool,
+    /// This device was away so long that messages of the group are gone. Someone needs to add
+    /// it again (`ask_to_return`).
+    pub missed: bool,
     /// Its title.
     pub title: String,
     /// When its last message came (ms).
@@ -195,6 +199,7 @@ impl From<core::ChatItem> for ChatEntry {
             id: c.id.to_vec(),
             kind: c.kind.into(),
             left_group: c.left_group,
+            missed: c.missed,
             title: c.title,
             last_ms: c.last_ms,
             preview: c.preview,
@@ -688,6 +693,8 @@ pub struct MessageEntry {
     pub reply_author: Option<Vec<u8>>,
     /// The replied-to message's id.
     pub reply_id: Option<Vec<u8>>,
+    /// The story it answers instead of a message, by `reply_author`, while it is up.
+    pub reply_story: Option<Vec<u8>>,
     /// The replied-to message's words.
     pub reply_text: String,
     /// Its reactions.
@@ -732,6 +739,11 @@ impl From<core::MessageItem> for MessageEntry {
                 .reply_to
                 .as_ref()
                 .filter(|q| !q.story)
+                .map(|q| q.id.to_vec()),
+            reply_story: m
+                .reply_to
+                .as_ref()
+                .filter(|q| q.live)
                 .map(|q| q.id.to_vec()),
             reply_text: m.reply_to.map(|q| q.text).unwrap_or_default(),
             reacted: m.reacted.iter().map(|a| a.to_vec()).collect(),
@@ -804,6 +816,35 @@ pub enum SecurityLineKind {
     /// The server kept refusing this account's messages here sealed, with no reason this
     /// device could find: they went identified. "Only send sealed" stops that.
     SealedRefused,
+    /// Messages of this group were deleted before this device could read them (`certain`), or
+    /// may have been.
+    Missed { certain: bool },
+}
+
+/// The way back into a group whose messages this device missed.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WayBack {
+    /// A note asking to be added again is ready in the chat with this person. Only the user
+    /// sends it.
+    Ask { account: Vec<u8>, name: String },
+    /// This account's other device can do it, on its own entry in the member list.
+    OtherDevice,
+    /// Nobody can: a new group is needed.
+    NewGroup,
+}
+
+impl From<core::WayBack> for WayBack {
+    fn from(w: core::WayBack) -> Self {
+        match w {
+            core::WayBack::Ask { account, name } => Self::Ask {
+                account: account.to_vec(),
+                name,
+            },
+            core::WayBack::OtherDevice => Self::OtherDevice,
+            core::WayBack::NewGroup => Self::NewGroup,
+        }
+    }
 }
 
 /// A line in a chat this device keeps (its own, never sent): a security notice, a nudge or a
@@ -837,6 +878,7 @@ impl From<core::ChatNotice> for SecurityLine {
                     SecurityLineKind::SceneChanged { removed, mine }
                 }
                 core::ChatNoticeKind::SealedRefused => SecurityLineKind::SealedRefused,
+                core::ChatNoticeKind::Missed { certain } => SecurityLineKind::Missed { certain },
             },
             who: n.who,
         }
@@ -1064,16 +1106,17 @@ impl From<core::MyProfile> for Profile {
     }
 }
 
-/// An explicit reaction or reply, separate from read receipts.
+/// Someone who opened or liked a post of this account.
 #[data]
 #[derive(Clone, PartialEq, Eq)]
-pub struct StoryReaction {
+pub struct StoryPerson {
     pub peer: Vec<u8>,
-    pub text: String,
+    pub liked: bool,
+    pub seen: bool,
 }
-impl std::fmt::Debug for StoryReaction {
+impl std::fmt::Debug for StoryPerson {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("StoryReaction(..)")
+        f.write_str("StoryPerson(..)")
     }
 }
 
@@ -1093,6 +1136,41 @@ pub struct StoryFrame {
     pub font: u32,
     pub mime: String,
 }
+impl From<core::stories::Frame> for StoryFrame {
+    fn from(f: core::stories::Frame) -> Self {
+        Self {
+            seen: f.seen,
+            liked: f.liked,
+            allow_likes: f.post.allow_likes,
+            allow_replies: f.post.allow_replies,
+            author: f.author.to_vec(),
+            id: f.id.to_vec(),
+            expires_ms: f.expires_ms,
+            text: f.post.text,
+            palette: f.post.palette,
+            font: f.post.font,
+            mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
+        }
+    }
+}
+
+/// A live story an answer is about.
+#[data]
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoryPreview {
+    pub frame: StoryFrame,
+    /// The small JPEG kept of it on this device, or empty.
+    pub picture: Vec<u8>,
+    /// This account's own photo or clip while no picture of it is kept, or empty: make one and
+    /// keep it with `keep_story_picture`.
+    pub media: Vec<u8>,
+}
+impl std::fmt::Debug for StoryPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoryPreview(..)")
+    }
+}
+
 impl std::fmt::Debug for StoryFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("StoryFrame(..)")
@@ -2496,59 +2574,65 @@ impl SongbirdCore {
     ) -> Result<(), CoreFailure> {
         let author = id16(&author, "the author")?;
         let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move {
-            core.respond_story(author, id, Some(liked), String::new())
-                .await
-        })
-        .await
-    }
-    /// Send a private reply.
-    pub async fn reply_story(
-        &self,
-        author: Vec<u8>,
-        id: Vec<u8>,
-        text: String,
-    ) -> Result<(), CoreFailure> {
-        let author = id16(&author, "the author")?;
-        let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move { core.respond_story(author, id, None, text).await })
+        self.on_core(move |core| async move { core.like_story(author, id, liked).await })
             .await
     }
-    /// Responses visible to the author until expiry.
-    pub async fn story_responses(&self, id: Vec<u8>) -> Result<Vec<StoryReaction>, CoreFailure> {
+    /// Who liked or opened one of this account's live posts. Its likes count as
+    /// looked at from now on.
+    pub async fn story_activity(&self, id: Vec<u8>) -> Result<Vec<StoryPerson>, CoreFailure> {
         let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move { core.story_responses(id).await })
+        self.on_core(move |core| async move { core.story_activity(id).await })
             .await
             .map(|v| {
                 v.into_iter()
-                    .map(|(peer, text)| StoryReaction {
-                        peer: peer.to_vec(),
-                        text,
+                    .map(|p| StoryPerson {
+                        peer: p.peer.to_vec(),
+                        liked: p.liked,
+                        seen: p.seen,
                     })
                     .collect()
             })
+    }
+    /// How many likes on this account's live posts it hasn't looked at yet.
+    pub async fn new_story_likes(&self) -> Result<u32, CoreFailure> {
+        self.on_core(|core| async move { core.new_story_likes().await })
+            .await
     }
     /// Live frames.
     pub async fn stories(&self) -> Result<Vec<StoryFrame>, CoreFailure> {
         self.on_core(|core| async move { core.stories().await })
             .await
-            .map(|v| {
-                v.into_iter()
-                    .map(|f| StoryFrame {
-                        seen: f.seen,
-                        liked: f.liked,
-                        allow_likes: f.post.allow_likes,
-                        allow_replies: f.post.allow_replies,
-                        author: f.author.to_vec(),
-                        id: f.id.to_vec(),
-                        expires_ms: f.expires_ms,
-                        text: f.post.text,
-                        palette: f.post.palette,
-                        font: f.post.font,
-                        mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
-                    })
-                    .collect()
+            .map(|v| v.into_iter().map(StoryFrame::from).collect())
+    }
+    /// The live story an answer is about, as this device can show it. Asks nobody.
+    pub async fn story_preview(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+    ) -> Result<Option<StoryPreview>, CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.story_preview(author, id).await })
+            .await
+            .map(|found| {
+                found.map(|p| StoryPreview {
+                    frame: p.frame.into(),
+                    picture: p.picture,
+                    media: p.media,
+                })
             })
+    }
+    /// Keeps a small JPEG of a story just shown, for `story_preview`. It goes with the story.
+    pub async fn keep_story_picture(
+        &self,
+        author: Vec<u8>,
+        id: Vec<u8>,
+        jpeg: Vec<u8>,
+    ) -> Result<(), CoreFailure> {
+        let author = id16(&author, "the author")?;
+        let id = id16(&id, "the story")?;
+        self.on_core(move |core| async move { core.keep_story_picture(author, id, jpeg).await })
+            .await
     }
     /// Report an opened story to the author if receipts are enabled.
     pub async fn view_story(&self, author: Vec<u8>, id: Vec<u8>) -> Result<(), CoreFailure> {
@@ -2556,13 +2640,6 @@ impl SongbirdCore {
         let id = id16(&id, "the story")?;
         self.on_core(move |core| async move { core.view_story(author, id).await })
             .await
-    }
-    /// Visible viewers for one of this device's own stories.
-    pub async fn story_viewers(&self, id: Vec<u8>) -> Result<Vec<Vec<u8>>, CoreFailure> {
-        let id = id16(&id, "the story")?;
-        self.on_core(move |core| async move { core.story_viewers(id).await })
-            .await
-            .map(|v| v.into_iter().map(|p| p.to_vec()).collect())
     }
     /// Remove one own story and return the number of failed retractions.
     pub async fn delete_story(&self, id: Vec<u8>) -> Result<u32, CoreFailure> {
@@ -3616,6 +3693,23 @@ impl SongbirdCore {
         let (g, a) = (id16(&group, "the group")?, ids(&accounts, "an account")?);
         self.on_core(move |core| async move { core.remove_members(g, a).await })
             .await
+    }
+
+    /// Takes a member out and invites them again with fresh keys, for someone who was away for
+    /// more than 30 days. For this account it does so with its other devices.
+    pub async fn add_again(&self, group: Vec<u8>, account: Vec<u8>) -> Result<(), CoreFailure> {
+        let (g, a) = (id16(&group, "the group")?, id16(&account, "the account")?);
+        self.on_core(move |core| async move { core.add_again(g, a).await })
+            .await
+    }
+
+    /// The way back into a group this device missed messages of. When someone can help, a note
+    /// to them is ready as the draft of the chat with them.
+    pub async fn ask_to_return(&self, group: Vec<u8>) -> Result<WayBack, CoreFailure> {
+        let g = id16(&group, "the group")?;
+        self.on_core(move |core| async move { core.ask_to_return(g).await })
+            .await
+            .map(WayBack::from)
     }
 
     /// Leaves a group.

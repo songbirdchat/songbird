@@ -668,34 +668,28 @@ fn rich_replies_are_direct_and_never_forward_story_context() {
 }
 
 #[test]
-fn story_response_is_bounded_and_unambiguous() {
+fn a_story_response_is_a_like_and_nothing_else() {
     use prost::Message as _;
-    let mut r = schema::StoryResponse {
-        id: vec![7; 16],
-        like: None,
-        text: "hi".into(),
-    };
-    assert_eq!(
-        hex::encode(r.encode_to_vec()),
-        "0a10070707070707070707070707070707071a026869"
-    );
     let valid = |r: &schema::StoryResponse| {
         let mut c = text_content("unused");
         c.body = Some(Body::StoryResponse(r.clone()));
         validate::content(&c).is_ok()
     };
-    assert!(valid(&r));
-    assert!(!format!("{r:?}").contains("hi"));
-    r.text = " ".into();
-    assert!(!valid(&r));
-    r.text = "a".repeat(1025);
-    assert!(!valid(&r));
-    r.like = Some(true);
-    assert!(!valid(&r));
-    r.text.clear();
+    let mut r = schema::StoryResponse {
+        id: vec![7; 16],
+        like: Some(true),
+    };
+    assert_eq!(
+        hex::encode(r.encode_to_vec()),
+        "0a10070707070707070707070707070707071001"
+    );
     assert!(valid(&r));
     r.like = Some(false);
     assert!(valid(&r));
     r.id.pop();
     assert!(!valid(&r));
+    // Words sent the way they once were say nothing: an answer goes to the chat.
+    let words = hex::decode("0a10070707070707070707070707070707071a026869").unwrap();
+    let words = schema::StoryResponse::decode(words.as_slice()).unwrap();
+    assert!(!valid(&words));
 }

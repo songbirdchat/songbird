@@ -23,6 +23,8 @@ use tokio::time::Instant;
 const BUFFER: usize = 65_536;
 /// Most jobs per pipelined batch.
 const BATCH: usize = 512;
+/// How long a stopping service waits for the queue to take what is left.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 /// Debounce entries are pruned when the map grows past this.
 const PRUNE_ABOVE: usize = 100_000;
 
@@ -66,6 +68,12 @@ impl Pusher {
         )
     }
 
+    /// Whether wake-ups go anywhere.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.tx.is_some()
+    }
+
     /// A stored envelope's device is offline. Never blocks.
     pub fn offline(&self, device: DeviceId) {
         if let Some(tx) = &self.tx
@@ -76,18 +84,18 @@ impl Pusher {
     }
 }
 
-/// Leading- and trailing-edge coalescing of wake-ups per device, pure so it is tested
-/// with paused time. The first wake-up for a device goes at once and opens a window; any later
-/// one inside the window schedules a single wake-up at the window's end. A device that woke,
-/// fetched and slept again inside the window is therefore woken again for what arrived after
-/// its fetch, and a burst is at most two jobs.
+/// Leading- and trailing-edge coalescing of wake-ups per device (or per private group, for its
+/// members' phones), pure so it is tested with paused time. The first wake-up for a device goes
+/// at once and opens a window; any later one inside the window schedules a single wake-up at the
+/// window's end. A device that woke, fetched and slept again inside the window is therefore
+/// woken again for what arrived after its fetch, and a burst is at most two jobs.
 #[derive(Debug)]
-pub struct Coalescer {
+pub struct Coalescer<K = DeviceId> {
     window: Duration,
-    // Randomly seeded SipHash: keys are device IDs, which clients choose to target.
-    windows: HashMap<DeviceId, Window>,
+    // Randomly seeded SipHash: keys are IDs clients choose to target.
+    windows: HashMap<K, Window>,
     // Trailing wake-ups by due time.
-    due: BinaryHeap<Reverse<(Instant, DeviceId)>>,
+    due: BinaryHeap<Reverse<(Instant, K)>>,
 }
 
 /// A device's debounce window.
@@ -98,7 +106,7 @@ struct Window {
     trailing: bool,
 }
 
-impl Coalescer {
+impl<K: Copy + Eq + Ord + std::hash::Hash> Coalescer<K> {
     /// Coalescing over `window` (zero: every wake-up goes).
     #[must_use]
     pub fn new(window: Duration) -> Self {
@@ -111,7 +119,7 @@ impl Coalescer {
 
     /// A wake-up for `d` at `now`: whether it goes now (otherwise it is folded into the window's
     /// trailing wake-up).
-    pub fn offer(&mut self, d: DeviceId, now: Instant) -> bool {
+    pub fn offer(&mut self, d: K, now: Instant) -> bool {
         if self.window.is_zero() {
             return true;
         }
@@ -135,7 +143,7 @@ impl Coalescer {
     }
 
     /// Takes up to `max` trailing wake-ups due at `now`; each opens a new window.
-    pub fn take_due(&mut self, now: Instant, max: usize) -> Vec<DeviceId> {
+    pub fn take_due(&mut self, now: Instant, max: usize) -> Vec<K> {
         let mut out = Vec::new();
         while out.len() < max
             && let Some(Reverse((t, d))) = self.due.peek().copied()
@@ -148,8 +156,13 @@ impl Coalescer {
         out
     }
 
+    /// Everything waiting for its window's end, due or not (the service is stopping).
+    pub fn take_waiting(&mut self) -> Vec<K> {
+        self.due.drain().map(|Reverse((_, d))| d).collect()
+    }
+
     /// Forgets `d` (its job was dropped): its next wake-up goes at once.
-    pub fn forget(&mut self, d: &DeviceId) {
+    pub fn forget(&mut self, d: &K) {
         if self.windows.get(d).is_some_and(|w| !w.trailing) {
             self.windows.remove(d);
         }
@@ -164,7 +177,7 @@ impl Coalescer {
         }
     }
 
-    fn open(&mut self, d: DeviceId, now: Instant) {
+    fn open(&mut self, d: K, now: Instant) {
         self.windows.insert(
             d,
             Window {
@@ -175,7 +188,8 @@ impl Coalescer {
     }
 }
 
-/// Coalesces and batches wake-ups into the job queue until `stop` ([`Coalescer`]).
+/// Coalesces and batches wake-ups into the job queue until `stop` ([`Coalescer`]). What waits
+/// then goes at once, so `stop` it after everything that uses the [`Pusher`].
 pub async fn run(
     queue: Arc<Queue>,
     mut rx: mpsc::Receiver<DeviceId>,
@@ -193,7 +207,7 @@ pub async fn run(
                 None => return,
             },
             () = sleep_until_or_never(c.next_due()) => None,
-            _ = stop.changed() => return,
+            _ = stop.changed() => break,
         };
         let now = Instant::now();
         sent.extend(c.take_due(now, BATCH));
@@ -216,23 +230,56 @@ pub async fn run(
             sent.iter()
                 .filter_map(|d| Job::new(Work::Push { device: *d }).ok()),
         );
-        if !batch.is_empty() {
-            let n = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-            match queue.enqueue(&batch).await {
-                Ok(()) => metrics.jobs.inc_by(n),
-                Err(e) => {
-                    metrics.dropped.inc_by(n);
-                    tracing::warn!(error = %e, "push jobs dropped: job queue unavailable");
-                    // Let these devices be tried again on their next message.
-                    for d in &sent {
-                        c.forget(d);
-                    }
-                }
+        if !enqueue(&queue, &batch, &metrics).await {
+            // Let these devices be tried again on their next message.
+            for d in &sent {
+                c.forget(d);
             }
         }
         batch.clear();
         sent.clear();
         c.prune(now);
+    }
+    rx.close();
+    let rest = remaining(&mut c, &mut rx);
+    let _ = tokio::time::timeout(STOP_GRACE, async {
+        for some in rest.chunks(BATCH) {
+            batch.clear();
+            batch.extend(
+                some.iter()
+                    .filter_map(|d| Job::new(Work::Push { device: *d }).ok()),
+            );
+            enqueue(&queue, &batch, &metrics).await;
+        }
+    })
+    .await;
+}
+
+/// Every device still to be woken when the service stops, once each.
+fn remaining(c: &mut Coalescer, rx: &mut mpsc::Receiver<DeviceId>) -> Vec<DeviceId> {
+    let mut rest: std::collections::BTreeSet<_> = c.take_waiting().into_iter().collect();
+    while let Ok(d) = rx.try_recv() {
+        rest.insert(d);
+    }
+    rest.into_iter().collect()
+}
+
+/// Whether the jobs are in the queue; dropped and counted otherwise.
+async fn enqueue(queue: &Queue, batch: &[Job], metrics: &PushMetrics) -> bool {
+    if batch.is_empty() {
+        return true;
+    }
+    let n = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    match queue.enqueue(batch).await {
+        Ok(()) => {
+            metrics.jobs.inc_by(n);
+            true
+        }
+        Err(e) => {
+            metrics.dropped.inc_by(n);
+            tracing::warn!(error = %e, "push jobs dropped: job queue unavailable");
+            false
+        }
     }
 }
 
@@ -269,6 +316,21 @@ mod tests {
         // A lone wake-up schedules nothing.
         assert!(c.offer(dev(3), t0 + Duration::from_secs(10)));
         assert_eq!(c.next_due(), None);
+    }
+
+    #[test]
+    fn a_stopping_service_leaves_no_wake_up_behind() {
+        let mut c = Coalescer::new(Duration::from_secs(1));
+        let (tx, mut rx) = mpsc::channel(8);
+        let t0 = Instant::now();
+        assert!(c.offer(dev(1), t0));
+        assert!(!c.offer(dev(1), t0), "it waits for the window's end");
+        for d in [dev(2), dev(1), dev(2)] {
+            tx.try_send(d).unwrap();
+        }
+        rx.close();
+        assert_eq!(remaining(&mut c, &mut rx), [dev(1), dev(2)]);
+        assert!(tx.try_send(dev(3)).is_err());
     }
 
     #[test]

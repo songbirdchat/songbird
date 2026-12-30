@@ -239,7 +239,9 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
                 }
             }
 
-            if (chat?.leftGroup == true) {
+            if (chat?.missed == true) {
+                Banner(Tone.Info, "Messages are missing here, and new ones can’t be read until someone adds you again. The members listed are from when this phone last read the group.", icon = Icon.Alert)
+            } else if (chat?.leftGroup == true) {
                 Banner(Tone.Info, "You’re no longer a member. Your chat history is still here.", icon = Icon.Lock)
             } else if (details?.invitationsPending == true) {
                 Banner(Tone.Info, "Some invitations are pending. People listed here may not have received an invitation yet.", icon = Icon.Users)
@@ -313,7 +315,7 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
                             SBRow(
                                 if (m.me) "You" else m.name,
                                 subtitle = if (m.role == GroupRole.MEMBER) null else m.role.label,
-                                onClick = if (m.me) null else ({ member = m }),
+                                onClick = if (m.me && !d.myRole.isAdmin) null else ({ member = m }),
                                 leading = { Avatar(m.name, m.account, 36.dp, AppModel.photoOf(m.account)) },
                             )
                         }
@@ -413,7 +415,7 @@ internal fun ChannelAdminsPage(groupId: ByteArray, onBack: () -> Unit) {
                         SBRow(
                             if (m.me) "You" else m.name,
                             subtitle = m.role.label,
-                            onClick = if (m.me) null else ({ member = m }),
+                            onClick = if (m.me && details?.myRole?.isAdmin != true) null else ({ member = m }),
                             leading = { Avatar(m.name, m.account, 36.dp, AppModel.photoOf(m.account)) },
                         )
                     }
@@ -465,6 +467,14 @@ internal fun GroupEncryptionSheet(members: Int, onDismiss: () -> Unit) {
 internal fun MemberSheet(groupId: ByteArray, member: GroupMember, myRole: GroupRole, changed: () -> Unit, onDismiss: () -> Unit) {
     val t = sb
     var removing by remember { mutableStateOf(false) }
+    fun addAgain() {
+        AppModel.scope.launch {
+            if (AppModel.run { it.addAgain(groupId, member.account) }) {
+                changed()
+                onDismiss()
+            }
+        }
+    }
     fun setRole(role: GroupRole) {
         AppModel.scope.launch {
             if (AppModel.run { it.setRole(groupId, member.account, role) }) {
@@ -481,6 +491,11 @@ internal fun MemberSheet(groupId: ByteArray, member: GroupMember, myRole: GroupR
                     Text(member.name, style = sbStyle(SBText.Title, FontWeight.SemiBold), color = t.fg)
                     Text(member.role.label, style = sbStyle(SBText.Small), color = t.mutedFg)
                 }
+            }
+            if (member.me) {
+                SBGroup(inset = 16.dp) { item { SBRow("Add again", onClick = { addAgain() }) } }
+                Footnote("For your other device, if it was away for more than 30 days and can’t read new messages.", Modifier.padding(top = 8.dp))
+                return@Column
             }
             SBGroup(inset = 16.dp) {
                 item {
@@ -501,6 +516,8 @@ internal fun MemberSheet(groupId: ByteArray, member: GroupMember, myRole: GroupR
                     }
                     item { SBRow("Remove from group", danger = true, onClick = { removing = true }) }
                 }
+                SBGroup(inset = 16.dp, modifier = Modifier.padding(top = 16.dp)) { item { SBRow("Add again", onClick = { addAgain() }) } }
+                Footnote("For someone who was away for more than 30 days and can’t read new messages.", Modifier.padding(top = 8.dp))
             } else if (member.role == GroupRole.OWNER) {
                 Footnote("The owner can't be removed or dismissed. They can hand the group over by leaving it.", Modifier.padding(top = 8.dp))
             }

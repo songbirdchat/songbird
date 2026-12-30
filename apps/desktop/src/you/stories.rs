@@ -1,6 +1,7 @@
 //! The desktop private story sheet. Only fetch media for the frame being opened.
 mod interactions;
 mod photo;
+pub(crate) mod preview;
 mod refresh;
 mod studio;
 
@@ -12,8 +13,13 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{
     App, Context, Entity, PathPromptOptions, RenderImage, Subscription, Window, prelude::*,
 };
+use songbird_session::stories::{Frame, StoryPerson};
 use songbird_session::{ChatItem, ChatKind, CoreError, CoreEvent, Received};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -21,6 +27,9 @@ enum Step {
     Audience,
     Preview,
 }
+
+/// A post: its author and its id.
+type PostKey = ([u8; 16], [u8; 16]);
 
 struct Item {
     id: [u8; 16],
@@ -33,6 +42,7 @@ struct Item {
     likes: bool,
     replies: bool,
     liked: bool,
+    seen: bool,
 }
 struct Stories {
     model: Entity<AppModel>,
@@ -41,8 +51,11 @@ struct Stories {
     search: Entity<InputState>,
     reply: Entity<InputState>,
     clear_reply: bool,
-    reply_in_chat: bool,
-    responses: Vec<([u8; 16], String)>,
+    /// The heart follows the last click: what is still being sent, by post.
+    likes: BTreeMap<PostKey, bool>,
+    people: Vec<StoryPerson>,
+    /// Likes on this account's posts that came since they were last looked at.
+    new_likes: u32,
     managing: bool,
     policy: u8,
     alerts: BTreeSet<[u8; 16]>,
@@ -67,7 +80,9 @@ struct Stories {
     friends: BTreeSet<[u8; 16]>,
     palette: usize,
     font: usize,
-    viewing: Option<([u8; 16], [u8; 16])>,
+    viewing: Option<PostKey>,
+    /// The post to open once the feed is here.
+    wanted: Option<PostKey>,
     draft: Arc<Vec<u8>>,
     preview: Option<Arc<RenderImage>>,
     _watch: Vec<Subscription>,
@@ -79,6 +94,24 @@ fn available(c: &ChatItem, me: Option<[u8; 16]>) -> bool {
         && !c.blocked
         && !c.locked
         && !c.request
+}
+
+impl From<Frame> for Item {
+    fn from(f: Frame) -> Self {
+        Self {
+            id: f.id,
+            author: f.author,
+            likes: f.post.allow_likes,
+            replies: f.post.allow_replies,
+            liked: f.liked,
+            seen: f.seen,
+            text: f.post.text,
+            palette: f.post.palette as usize,
+            font: f.post.font as usize,
+            end: f.expires_ms,
+            mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
+        }
+    }
 }
 
 impl Item {
@@ -106,6 +139,11 @@ impl Item {
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
+    open_on(None, window, cx);
+}
+
+/// Opens the stories, on the post `wanted` if it is still up.
+pub(crate) fn open_on(wanted: Option<PostKey>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx: &mut Context<Stories>| {
         cx.on_release(|this, cx| {
             if let Some((author, id)) = this.viewing {
@@ -120,7 +158,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                 .placeholder("Write a story or caption")
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find someone"));
-        let reply = cx.new(|cx| InputState::new(window, cx).placeholder("Reply privately…"));
+        let reply = cx.new(|cx| InputState::new(window, cx).placeholder("Reply in chat…"));
         let watch = vec![
             cx.observe(&reply, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |v, window, cx| {
@@ -136,7 +174,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             cx.subscribe(&model, |v, _, event: &CoreEvent, cx| {
                 if matches!(event, CoreEvent::Received(Received::StoriesChanged)) {
                     v.reload(Load::Feed, cx);
-                    v.load_responses(cx);
+                    v.load_activity(cx);
                 }
             }),
             cx.subscribe(&model, |v, _, _: &EventsMissed, cx| {
@@ -154,8 +192,9 @@ pub fn open(window: &mut Window, cx: &mut App) {
             search,
             reply,
             clear_reply: false,
-            reply_in_chat: false,
-            responses: vec![],
+            likes: BTreeMap::new(),
+            people: vec![],
+            new_likes: 0,
             managing: false,
             policy: 0,
             alerts: BTreeSet::new(),
@@ -181,6 +220,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             palette: 0,
             font: 0,
             viewing: None,
+            wanted,
             draft: Arc::default(),
             preview: None,
             _watch: watch,
@@ -222,8 +262,7 @@ impl Stories {
         }
         self.viewing = None;
         self.clear_reply = true;
-        self.responses.clear();
-        self.reply_in_chat = false;
+        self.people.clear();
         self.receipt_pending = false;
         self.playing = None;
         self.motion = None;
@@ -256,20 +295,10 @@ impl Stories {
                     .stories()
                     .await?
                     .into_iter()
-                    .map(|f| Item {
-                        id: f.id,
-                        author: f.author,
-                        likes: f.post.allow_likes,
-                        replies: f.post.allow_replies,
-                        liked: f.liked,
-                        text: f.post.text,
-                        palette: f.post.palette as usize,
-                        font: f.post.font as usize,
-                        end: f.expires_ms,
-                        mime: f.post.media.map(|p| p.content_type).unwrap_or_default(),
-                    })
+                    .map(Item::from)
                     .collect::<Vec<_>>();
-                Ok::<_, CoreError>((settings, frames))
+                let new_likes = core.new_story_likes().await?;
+                Ok::<_, CoreError>((settings, frames, new_likes))
             },
             move |this, result, cx| {
                 if let Some(next) = this.reader.finish() {
@@ -281,7 +310,7 @@ impl Stories {
                     this.busy = false;
                 }
                 match result {
-                    Ok((settings, frames)) => {
+                    Ok((settings, frames, new_likes)) => {
                         if let Some((enabled, friends, policy, alerts, hidden)) = settings {
                             this.policy = policy;
                             this.alerts = alerts.into_iter().collect();
@@ -289,9 +318,24 @@ impl Stories {
                             this.enabled = Some(enabled);
                             this.friends = friends.into_iter().collect();
                         }
+                        this.new_likes = new_likes;
                         this.frames = frames;
+                        for f in &mut this.frames {
+                            if let Some(liked) = this.likes.get(&(f.author, f.id)) {
+                                f.liked = *liked;
+                            }
+                        }
                         if refresh::removed(this.viewing, &this.frames) {
                             this.clear(cx);
+                        }
+                        if let Some((author, id)) = this.wanted.take()
+                            && let Some(f) = this
+                                .frames
+                                .iter()
+                                .find(|f| (f.author, f.id) == (author, id))
+                        {
+                            let mime = f.mime.clone();
+                            this.play(author, id, &mime, cx);
                         }
                     }
                     Err(_) => {
@@ -524,7 +568,7 @@ impl Stories {
     fn play(&mut self, author: [u8; 16], id: [u8; 16], mime: &str, cx: &mut Context<Self>) {
         self.clear(cx);
         self.viewing = Some((author, id));
-        self.load_responses(cx);
+        self.load_activity(cx);
         self.receipt_pending = true;
         if mime.is_empty() {
             cx.notify();
@@ -533,10 +577,17 @@ impl Stories {
         let video = mime == "video/mp4";
         self.busy = true;
         let photo = mime == "image/jpeg";
+        let mime = mime.to_owned();
         run(
             cx,
             move |core| async move {
                 let bytes = core.story_media(author, id).await.ok()?;
+                if video || photo {
+                    let (keeper, media) = (Arc::clone(&core), bytes.clone());
+                    core.spawn(async move {
+                        preview::keep(&keeper, (author, id), mime, media).await;
+                    });
+                }
                 if video {
                     let motion =
                         tokio::task::spawn_blocking(move || video_editor::Motion::story(bytes))
@@ -632,6 +683,7 @@ mod tests {
             likes: false,
             replies: false,
             liked: false,
+            seen: false,
         };
         assert!(frame.reportable(me, false));
         assert!(!frame.reportable(None, false));
@@ -656,6 +708,7 @@ mod tests {
             likes: false,
             replies: false,
             liked: false,
+            seen: false,
         };
         assert_eq!(own.label(Some(own.author), None, 99), Some("You"));
         assert_eq!(own.label(Some(own.author), None, 100), None);
@@ -678,11 +731,13 @@ mod tests {
             likes: false,
             replies: false,
             liked: false,
+            seen: false,
         };
         let mut chat = ChatItem {
             id: frame.author,
             kind: ChatKind::Direct,
             left_group: false,
+            missed: false,
             title: "River".into(),
             last_ms: 0,
             preview: String::new(),

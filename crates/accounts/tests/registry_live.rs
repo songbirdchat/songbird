@@ -442,8 +442,10 @@ async fn invites_valid_expired_used_up_unknown_and_revoked() {
     assert_eq!(left, 0);
 }
 
-/// Codes are redeemed atomically: of many registrations racing for one code, exactly as many
-/// succeed as it has uses.
+/// Codes are redeemed atomically: however many registrations race for one code, and however slow
+/// the database is, each use makes one account and nothing else does. A racer may be answered
+/// `Busy` (its write conflicts outlasted the registry's budget, which a slow database makes
+/// likely): that one took no use and left no account.
 #[tokio::test]
 async fn racing_registrations_never_exceed_a_codes_uses() {
     let Some(r) = registry().await else { return };
@@ -456,18 +458,37 @@ async fn racing_registrations_never_exceed_a_codes_uses() {
         let tasks: Vec<_> = (0..24)
             .map(|_| {
                 let r = std::sync::Arc::clone(&r);
-                tokio::spawn(async move { r.register(&new_account(0), Some(&c)).await })
+                tokio::spawn(async move {
+                    let new = new_account(0);
+                    let answer = r.register(&new, Some(&c)).await;
+                    (new.account, answer)
+                })
             })
             .collect();
-        let mut ok = 0;
+        let (mut registered, mut busy) = (0u32, 0u32);
         for t in tasks {
-            match t.await.unwrap() {
-                Ok(()) => ok += 1,
+            let (account, answer) = t.await.unwrap();
+            let made = !r.account_devices(&account).await.unwrap().is_empty();
+            match answer {
+                Ok(()) => registered += 1,
                 Err(RegistryError::Invite) => {}
+                Err(RegistryError::Busy) => busy += 1,
                 Err(e) => panic!("unexpected {e:?}"),
             }
+            assert_eq!(made, matches!(answer, Ok(())), "{answer:?}");
         }
-        assert_eq!(ok, uses, "uses {uses}");
+        let left = r.invite_uses(&c).await.unwrap().unwrap_or(0);
+        assert_eq!(registered + left, uses, "{busy} were answered busy");
+        // A refusal for a used-up code is only right once it is used up.
+        assert!(left == 0 || busy > 0);
+        // What the busy ones didn't take is still there, to the last use and no further.
+        for _ in 0..left {
+            r.register(&new_account(0), Some(&c)).await.unwrap();
+        }
+        assert!(matches!(
+            r.register(&new_account(0), Some(&c)).await,
+            Err(RegistryError::Invite)
+        ));
         assert_eq!(r.invite_uses(&c).await.unwrap(), None);
     }
 }
@@ -1479,6 +1500,7 @@ mod private_log {
             edit: public(n + 1),
             add: public(n + 2),
             members: public(n + 3),
+            ask: public(n + 5),
             admin: public(n + 4),
         }
     }
@@ -1496,10 +1518,66 @@ mod private_log {
             1,
             n,
         ]);
+        if class == Class::Members {
+            // What the members open. The service only sees that it is there.
+            b = songbird_proto::private_group::with_sealed(&[7; 64], &b).unwrap();
+        }
         b
     }
     fn sig(n: u8, statement: &[u8]) -> [u8; 64] {
         signer(n).sign(statement).as_ref().try_into().unwrap()
+    }
+
+    /// Everyone in a group has the key for requests, and it is good for nothing else.
+    #[tokio::test]
+    async fn the_key_for_requests_writes_requests_only() {
+        let Some(r) = registry().await else { return };
+        r.new_private_group(&GROUP, &keys(1)).await.unwrap();
+        let start = Position::default();
+        let ask = message(0, Class::Ask, 7);
+        let place = |seq, class, body: &[u8]| statement(&GROUP, 0, 0, seq, class, body);
+        let signed = place(1, Class::Ask, &ask);
+        for wrong in 1..=5 {
+            let proof = sig(wrong, &signed);
+            let e = r.private_ask(&GROUP, start, &ask, &proof).await;
+            assert!(e.is_err(), "key {wrong}");
+        }
+        for (class, n) in [(Class::Post, 8), (Class::Edit, 9)] {
+            let body = message(0, class, n);
+            let proof = sig(6, &place(1, class, &body));
+            assert!(r.private_post(&GROUP, start, &body, &proof).await.is_err());
+            assert!(r.private_edit(&GROUP, start, &body, &proof).await.is_err());
+            assert!(r.private_ask(&GROUP, start, &body, &proof).await.is_err());
+        }
+        // One byte more than a request may have.
+        let mut long = ask.clone();
+        long.resize(songbird_proto::private_group::MAX_ASK + 1, 7);
+        let proof = sig(6, &place(1, Class::Ask, &long));
+        assert!(r.private_ask(&GROUP, start, &long, &proof).await.is_err());
+
+        let proof = sig(6, &signed);
+        let write = || r.private_ask(&GROUP, start, &ask, &proof);
+        assert_eq!(write().await.unwrap(), ResultOfWrite::Stored);
+        assert_eq!(
+            write().await.unwrap(),
+            ResultOfWrite::Replay,
+            "again, as after a lost answer"
+        );
+        let entry = r.private_record(&GROUP, 0, 1, &[1; 16]).await.unwrap();
+        let tag = songbird_proto::private_group::ASK_RECORD.as_slice();
+        assert_eq!(entry.unwrap().as_ref(), [tag, &proof, &ask].concat());
+        let inside = r.private_entry(&GROUP, 0, 1, &[1; 16]).await.unwrap();
+        assert_eq!(inside.unwrap().as_ref(), ask);
+        // It takes a place in the order like everything else, and the next one goes on.
+        let second = message(0, Class::Post, 1);
+        let proof = sig(1, &place(2, Class::Post, &second));
+        assert!(
+            r.private_post(&GROUP, start, &second, &proof)
+                .await
+                .is_err()
+        );
+        let next = Position { seq: 1, ..start };
+        r.private_post(&GROUP, next, &second, &proof).await.unwrap();
     }
 
     #[tokio::test]
@@ -1784,7 +1862,11 @@ mod private_log {
         let payload = v.statement(&GROUP);
         let admin = sig(5, &payload);
         assert!(r.private_void(&GROUP, v, &sig(3, &payload)).await.is_err());
+        r.private_wake(&GROUP, 1, &[2; 16], &[1; 573])
+            .await
+            .unwrap();
         r.private_void(&GROUP, v, &admin).await.unwrap();
+        assert_ended(&r, 1).await;
         let h = r.private_head(&GROUP, &[1; 16]).await.unwrap().unwrap();
         assert_eq!(
             h.position,
@@ -1885,81 +1967,223 @@ mod private_log {
             edit
         );
     }
-    #[tokio::test]
-    async fn private_wakes_are_scoped_bounded_expiring_and_invalidated() {
-        use aws_lc_rs::agreement::{PrivateKey, X25519};
-        use songbird_accounts::private_log::wake;
-        use songbird_accounts::push_token::{self, Registration};
-        let Some(r) = registry().await else { return };
-        let secret = PrivateKey::generate(&X25519).unwrap();
-        let public = secret
-            .compute_public_key()
-            .unwrap()
-            .as_ref()
-            .try_into()
-            .unwrap();
-        let reg = Registration::Apns {
-            token: vec![8; 32],
-            voip: None,
-        };
-        let k = keys(1);
-        r.new_private_group(&GROUP, &k).await.unwrap();
-        let pos = Position::default();
-        let bind = wake::context(&GROUP, pos.rev);
-        let a = push_token::seal(&public, &bind, &reg).unwrap();
-        let b = push_token::seal(&public, &bind, &reg).unwrap();
-        assert_ne!(a, b);
-        assert!(push_token::open(&secret, &wake::context(&GROUP, 1), &a).is_err());
-        assert!(push_token::open(&secret, &wake::context(&[7; 16], 0), &a).is_err());
-        assert!(r.private_wake(&GROUP, 0, &[2; 16], &a).await.is_err());
-        assert!(
-            r.private_wake(&GROUP, 0, &[1; 16], &[0; 8192])
+    mod wakes {
+        use super::*;
+        use songbird_accounts::push_token::{Registration, open_wake, seal_wake, wake_context};
+        use std::time::Duration;
+
+        /// A push service's keys and the addresses sealed to them.
+        struct Phones {
+            secret: aws_lc_rs::agreement::PrivateKey,
+            public: [u8; 32],
+        }
+
+        impl Phones {
+            fn new() -> Self {
+                let (secret, public) = songbird_accounts::push_token::key_pair(&[5; 32]).unwrap();
+                Self { secret, public }
+            }
+            fn address(&self, rev: u64, phone: u8) -> Vec<u8> {
+                let reg = Registration::Apns {
+                    token: vec![phone; 32],
+                    voip: None,
+                };
+                seal_wake(&self.public, &wake_context(&GROUP, rev), &reg).unwrap()
+            }
+            /// The phones a set wakes.
+            fn opened(&self, set: &songbird_accounts::private_log::wake::Wakes) -> Vec<u8> {
+                let mut phones: Vec<u8> = set
+                    .addresses
+                    .iter()
+                    .map(|a| match open_wake(&self.secret, &set.bind, a).unwrap() {
+                        Registration::Apns { token, .. } => token[0],
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                phones.sort_unstable();
+                phones
+            }
+        }
+
+        async fn group() -> Option<(Registry, Keys)> {
+            let r = registry().await?;
+            let k = keys(1);
+            r.new_private_group(&GROUP, &k).await.unwrap();
+            Some((r, k))
+        }
+
+        /// Adds someone: revision 0 becomes revision 1.
+        async fn add(r: &Registry, k: Keys) {
+            let (pos, body) = (Position::default(), message(0, Class::Add, 8));
+            let change = Change {
+                class: Class::Add,
+                next: Keys {
+                    read: Keys::read_hash(&[2; 16]),
+                    ..k
+                },
+                body: &body,
+            };
+            let signed = sig(3, &change.statement(&GROUP, pos).unwrap());
+            for _ in 0..2 {
+                // Repeated after a lost answer, it ends the same set once.
+                r.private_commit(&GROUP, pos, &change, &signed, None)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        async fn owed(r: &Registry) -> Vec<songbird_accounts::private_log::wake::Wakes> {
+            r.last_wakes(8).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn an_address_is_kept_once_for_the_current_revision_and_members_only() {
+            let Some((r, _)) = group().await else { return };
+            let p = Phones::new();
+            let (a, b) = (p.address(0, 7), p.address(0, 8));
+            assert_eq!(r.private_wakes(&GROUP).await.unwrap(), None);
+            let mut wrong = a.clone();
+            wrong.push(0);
+            for (rev, key, address) in [
+                (0, [2; 16], &a),     // no member's key
+                (1, [1; 16], &a),     // another revision
+                (0, [1; 16], &wrong), // another length
+            ] {
+                assert!(r.private_wake(&GROUP, rev, &key, address).await.is_err());
+            }
+            for x in [&a, &a, &b] {
+                r.private_wake(&GROUP, 0, &[1; 16], x).await.unwrap();
+            }
+            let set = r.private_wakes(&GROUP).await.unwrap().unwrap();
+            assert_eq!(p.opened(&set), [7, 8]);
+            assert_eq!(set.bind, wake_context(&GROUP, 0));
+            assert!(owed(&r).await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_member_change_gives_each_address_one_last_wake() {
+            let Some((r, k)) = group().await else { return };
+            let p = Phones::new();
+            for phone in [7, 8] {
+                r.private_wake(&GROUP, 0, &[1; 16], &p.address(0, phone))
+                    .await
+                    .unwrap();
+            }
+            add(&r, k).await;
+            // The old key registers no more, and new entries wake nobody yet.
+            assert!(
+                r.private_wake(&GROUP, 0, &[1; 16], &p.address(0, 9))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(r.private_wakes(&GROUP).await.unwrap(), None);
+            // Kept until they are queued, however long that takes, and once.
+            for _ in 0..2 {
+                let [last] = &owed(&r).await[..] else {
+                    panic!("one ended set")
+                };
+                assert_eq!(p.opened(last), [7, 8]);
+            }
+            // A phone that read the change registers under the new revision meanwhile.
+            r.private_wake(&GROUP, 1, &[2; 16], &p.address(1, 8))
                 .await
-                .is_err()
-        );
-        for x in [&a, &a, &b] {
-            r.private_wake(&GROUP, 0, &[1; 16], x).await.unwrap();
+                .unwrap();
+            let bind = wake_context(&GROUP, 0);
+            r.last_wakes_sent(&bind).await.unwrap();
+            assert!(owed(&r).await.is_empty());
+            let set = r.private_wakes(&GROUP).await.unwrap().unwrap();
+            assert_eq!(p.opened(&set), [8], "the other had its last wake-up");
         }
-        let handles = r.private_wakes(&GROUP, 0).await.unwrap();
-        assert_eq!(handles.len(), 2);
-        for x in handles {
-            assert_eq!(push_token::open(&secret, &bind, &x).unwrap(), reg);
+
+        #[tokio::test]
+        async fn a_change_in_a_group_without_addresses_owes_nothing() {
+            let Some((r, k)) = group().await else { return };
+            add(&r, k).await;
+            assert!(owed(&r).await.is_empty());
         }
-        r.db()
-            .exec("UPDATE pg1_wake SET at=time::now() - 31d;", vec![])
-            .await
-            .unwrap();
-        assert!(r.private_wakes(&GROUP, 0).await.unwrap().is_empty());
-        r.purge_private_groups().await.unwrap();
-        r.private_wake(&GROUP, 0, &[1; 16], &a).await.unwrap();
-        let body = message(0, Class::Add, 8);
-        let change = Change {
-            class: Class::Add,
-            next: Keys {
-                read: Keys::read_hash(&[2; 16]),
-                ..k
-            },
-            body: &body,
-        };
-        r.private_commit(
-            &GROUP,
-            pos,
-            &change,
-            &sig(3, &change.statement(&GROUP, pos).unwrap()),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(r.private_wake(&GROUP, 0, &[1; 16], &b).await.is_err());
-        assert!(r.private_wakes(&GROUP, 0).await.unwrap().is_empty());
-        assert!(r.private_wakes(&GROUP, 1).await.unwrap().is_empty());
-        assert_eq!(
+
+        #[tokio::test]
+        async fn addresses_are_renewed_on_day_25_and_never_kept_past_day_30() {
+            let Some((r, _)) = group().await else { return };
+            let p = Phones::new();
+            let a = p.address(0, 7);
+            let age = |days: u8| {
+                let (r, q) = (&r, format!("UPDATE pg1_wake SET at=time::now() - {days}d;"));
+                async move { r.db().exec(&q, vec![]).await.unwrap() }
+            };
+            r.private_wake(&GROUP, 0, &[1; 16], &a).await.unwrap();
+            age(24).await;
+            r.purge_private_groups().await.unwrap();
+            assert!(owed(&r).await.is_empty());
+            assert!(r.private_wakes(&GROUP).await.unwrap().is_some());
+            age(26).await;
+            r.purge_private_groups().await.unwrap();
+            assert_eq!(p.opened(&owed(&r).await[0]), [7]);
+            assert_eq!(r.private_wakes(&GROUP).await.unwrap(), None);
+            // Woken, the phone sends the same address again and is in for another 25 days.
+            r.last_wakes_sent(&wake_context(&GROUP, 0)).await.unwrap();
+            r.private_wake(&GROUP, 0, &[1; 16], &a).await.unwrap();
+            r.purge_private_groups().await.unwrap();
+            assert!(r.private_wakes(&GROUP).await.unwrap().is_some());
+            // Nothing past 30 days is used, even before a sweep.
+            age(31).await;
+            assert_eq!(r.private_wakes(&GROUP).await.unwrap(), None);
+            // Ended sets nobody could queue for a week go too.
             r.db()
-                .query1("RETURN count(SELECT id FROM pg1_wake);", vec![])
+                .exec(
+                    "DELETE pg1_wake; CREATE pg1_last:[$b] SET handles=[$b], at=time::now() - 8d;",
+                    vec![(
+                        "b".to_owned(),
+                        songbird_surreal::Value::Bytes(vec![1; 32].into()),
+                    )],
+                )
                 .await
-                .unwrap()
-                .as_i64(),
-            Some(0)
+                .unwrap();
+            r.purge_private_groups().await.unwrap();
+            assert!(owed(&r).await.is_empty());
+        }
+
+        /// Every member's phone reads a change within the same half minute.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_crowd_registers_while_people_write() {
+            let Some((r, _)) = group().await else { return };
+            let (r, p) = (std::sync::Arc::new(r), Phones::new());
+            let mut tasks = tokio::task::JoinSet::new();
+            for phone in 0..120u8 {
+                let (r, a) = (std::sync::Arc::clone(&r), p.address(0, phone));
+                tasks.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(u64::from(phone) * 25)).await;
+                    r.private_wake(&GROUP, 0, &[1; 16], &a).await
+                });
+            }
+            for seq in 0..20u64 {
+                let (pos, body) = (
+                    Position {
+                        epoch: 0,
+                        rev: 0,
+                        seq,
+                    },
+                    message(0, Class::Post, 1),
+                );
+                let signed = sig(1, &statement(&GROUP, 0, 0, seq + 1, Class::Post, &body));
+                r.private_post(&GROUP, pos, &body, &signed).await.unwrap();
+            }
+            while let Some(done) = tasks.join_next().await {
+                done.unwrap().unwrap();
+            }
+            let set = r.private_wakes(&GROUP).await.unwrap().unwrap();
+            assert_eq!(p.opened(&set).len(), 120);
+        }
+    }
+
+    /// The addresses of `rev` are owed one last wake-up and wake nobody else.
+    async fn assert_ended(r: &Registry, rev: u64) {
+        assert_eq!(r.private_wakes(&GROUP).await.unwrap(), None);
+        let owed = r.last_wakes(8).await.unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(
+            owed[0].bind,
+            songbird_accounts::push_token::wake_context(&GROUP, rev)
         );
     }
 
@@ -2040,8 +2264,12 @@ mod private_log {
                 .await
                 .unwrap()
         };
+        r.private_wake(&GROUP, 1, &[2; 16], &[1; 573])
+            .await
+            .unwrap();
         assert_eq!(apply().await, ResultOfWrite::Stored);
         assert_eq!(apply().await, ResultOfWrite::Replay);
+        assert_ended(&r, 1).await;
         verify_repaired_branch(&r, &input, &edit).await;
     }
 

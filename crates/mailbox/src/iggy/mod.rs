@@ -23,7 +23,11 @@
 //!   part that failed, also after a restart.
 //! - **Idempotency.** A tag is stored with a fingerprint of the send's whole recipient set; a
 //!   reused key is a retry only when both match, else it is refused. A retry after delivery gets
-//!   `seq` 0 for entries already acknowledged (nothing left to route).
+//!   `seq` 0 for entries already acknowledged (nothing left to route). The last minutes of sends
+//!   are whole in memory; an older one is 12 bytes and a read of the idempotency topic
+//!   (`retries.rs`).
+//! - **Memory.** Sealed bytes stay in memory only while a device still waits for them, within one
+//!   limit for the node. The log has them all.
 //! - **Start-up.** The key store is loaded (a missing or altered page stops the start) and each
 //!   partition replayed from its low-water offset (a record that does not open stops the start);
 //!   the new writer then writes the key store with its epoch before it appends anything.
@@ -36,6 +40,7 @@ mod cluster;
 mod keys;
 mod partitions;
 mod record;
+mod retries;
 mod sealed;
 mod sender;
 mod state;
@@ -62,9 +67,10 @@ pub use self::config::{IggyConfig, IggyConnection};
 use self::keys::KeyFile;
 use self::partitions::{Partitions, Slot};
 use self::record::{Local, Record, Remote};
+use self::retries::{Idem, Seen, Tag};
 use self::sealed::{Meta, OpenError, Sealed};
 pub use self::sender::{IggySender, IggySenderConfig};
-use self::state::{Entry, Fact, Idem, State};
+use self::state::{Entry, Fact, State};
 use crate::{
     IDEMPOTENCY_RETENTION, MAX_ENVELOPE_AGE, Mailbox, MailboxError, MlsCommit, Payload,
     StoreOutcome, StoreRequest, Stored, idempotency_tag,
@@ -157,6 +163,19 @@ pub struct IggyStats {
     pub partition_starts: AtomicU64,
 }
 
+/// What the mailbox keeps in memory ([`IggyMailbox::memory`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryUse {
+    /// Sealed log records kept for reads (bytes).
+    pub record_bytes: u64,
+    /// Sends remembered to recognise a retry.
+    pub sends: u64,
+    /// Those of them kept only as an index of the idempotency topic.
+    pub indexed_sends: u64,
+    /// About the memory they all take (bytes).
+    pub send_bytes: u64,
+}
+
 fn n64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
@@ -198,7 +217,7 @@ fn recipients_fingerprint(key: &hmac::Key, devices: &[DeviceId]) -> [u8; 16] {
 }
 
 /// Idempotency topic records: (tag, keyed fingerprint, `at_ms`, store record offset)*.
-fn encode_idem(items: &[([u8; 32], Idem)]) -> Bytes {
+fn encode_idem(items: &[(Tag, Idem)]) -> Bytes {
     let mut b = Vec::with_capacity(5 + items.len() * 64);
     b.push(1u8);
     b.extend_from_slice(&u32::try_from(items.len()).unwrap_or(u32::MAX).to_be_bytes());
@@ -211,7 +230,7 @@ fn encode_idem(items: &[([u8; 32], Idem)]) -> Bytes {
     Bytes::from(b)
 }
 
-fn decode_idem(b: &[u8]) -> Option<Vec<([u8; 32], Idem)>> {
+fn decode_idem(b: &[u8]) -> Option<Vec<(Tag, Idem)>> {
     let (head, rest) = b.split_at_checked(5)?;
     if head.first() != Some(&1) {
         return None;
@@ -324,8 +343,7 @@ struct Shared {
     persist_lock: tokio::sync::Mutex<()>,
     /// Sends every key-store write to this partition's standby node (cluster mode).
     replicator: Option<Arc<dyn partitions::Replicator>>,
-    /// Sealed record payloads by offset (recently written or read), bounded by `cache_bytes`.
-    cache: Mutex<(BTreeMap<u64, Bytes>, usize)>,
+    /// Most sealed record bytes kept in memory for reads (`State::keep`).
     cache_bytes: usize,
     reader: IggyClient,
     /// Connection of the compactor (old records are read off the write and drain paths).
@@ -336,10 +354,10 @@ struct Shared {
     topic: Identifier,
     /// The idempotency topic (keyed hashes only).
     idem_topic: Identifier,
-    /// Idempotency entries waiting for the idempotency topic, and those being written: the
-    /// low-water offset cannot pass their store records until they are durable there.
-    idem_queue: Mutex<Vec<([u8; 32], Idem)>>,
-    idem_inflight: Mutex<Vec<([u8; 32], Idem)>>,
+    /// Idempotency entries being written to the idempotency topic (`State::unsaved` waits): the
+    /// low-water offset cannot pass their store records until they are durable there. Locked
+    /// after `state`, when both are.
+    idem_inflight: Mutex<Vec<(Tag, Idem)>>,
     healthy: AtomicBool,
     stats: Arc<IggyStats>,
 }
@@ -356,29 +374,54 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn cache_put(&self, offset: u64, payload: Bytes) {
-        let mut c = self
-            .cache
+    fn inflight(&self) -> std::sync::MutexGuard<'_, Vec<(Tag, Idem)>> {
+        self.idem_inflight
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let len = payload.len();
-        if c.0.insert(offset, payload).is_none() {
-            c.1 += len;
-        }
-        while c.1 > self.cache_bytes {
-            match c.0.pop_first() {
-                Some((_, b)) => c.1 = c.1.saturating_sub(b.len()),
-                None => break,
-            }
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn cache_get(&self, offset: u64) -> Option<Bytes> {
-        let c = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        c.0.get(&offset).cloned()
+    /// The send with this tag, if it was accepted at or after `cutoff_ms`. An error means it
+    /// could not be told: the send must be refused, never stored a second time.
+    async fn sent_before(&self, tag: &Tag, cutoff_ms: u64) -> Result<Option<Idem>, MailboxError> {
+        let places = match self.lock().retries.seen(tag, cutoff_ms) {
+            Seen::No => return Ok(None),
+            Seen::Yes(i) => return Ok(Some(i)),
+            Seen::Look(places) => places,
+        };
+        let consumer = Consumer::new(
+            Identifier::named(LOW_WATER_CONSUMER).map_err(|_| MailboxError::Unavailable)?,
+        );
+        for place in places {
+            self.stats.reads.fetch_add(1, Ordering::Relaxed);
+            let polled = self
+                .reader
+                .poll_messages(
+                    &self.stream,
+                    &self.idem_topic,
+                    self.partition,
+                    &consumer,
+                    &PollingStrategy::offset(place),
+                    PollOptions {
+                        count: 1,
+                        ..PollOptions::default()
+                    },
+                )
+                .await
+                .map_err(|e| unavailable("idempotency read failed", &e))?;
+            let items = polled
+                .messages
+                .iter()
+                .find(|m| m.header.offset == place)
+                .and_then(|m| decode_idem(&m.payload))
+                .ok_or(MailboxError::Unavailable)?;
+            let found = items
+                .into_iter()
+                .find(|(t, i)| t == tag && i.at_ms >= cutoff_ms);
+            if let Some((_, i)) = found {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
     }
 
     /// The sealed records at `offsets` (cache, else the log): nearby offsets are read with one
@@ -394,7 +437,7 @@ impl Shared {
         let mut out = HashMap::with_capacity(wanted.len());
         let mut missing = Vec::new();
         for o in wanted {
-            match self.cache_get(o) {
+            match self.lock().kept(o) {
                 Some(p) => {
                     out.insert(o, Sealed::parse(&p).map_err(|_| MailboxError::Unavailable)?);
                 }
@@ -607,20 +650,18 @@ async fn start_partition(ctx: &Ctx, p: u32) -> Result<(Arc<Part>, Vec<Home>), Ig
         keys,
         persist_lock: tokio::sync::Mutex::new(()),
         replicator: ctx.replicator.clone(),
-        cache: Mutex::new((BTreeMap::new(), 0)),
-        cache_bytes: cfg.cache_bytes,
+        cache_bytes: cfg.cache_bytes / idx(cfg.partitions.max(1)),
         reader: cfg.connection.client().await?,
         compactor: cfg.connection.client().await?,
         compacting: AtomicBool::new(false),
         stream: ctx.stream.clone(),
         topic: ctx.topic.clone(),
         idem_topic: ctx.idem_topic.clone(),
-        idem_queue: Mutex::new(Vec::new()),
         idem_inflight: Mutex::new(Vec::new()),
         healthy: AtomicBool::new(true),
         stats: ctx.stats.clone(),
     });
-    replay_idem(&shared).await?;
+    replay_idem(&shared, cfg.idem_whole.max(cfg.relocate_after)).await?;
     let mut homes = replay(&shared).await?;
     ctx.stats.partition_starts.fetch_add(1, Ordering::Relaxed);
     let writer_client = cfg.connection.client().await?;
@@ -923,6 +964,21 @@ impl IggyMailbox {
         }
     }
 
+    /// What the partitions this node owns keep in memory, by kind.
+    #[must_use]
+    pub fn memory(&self) -> MemoryUse {
+        let mut out = MemoryUse::default();
+        for p in self.parts.locals() {
+            let st = p.shared.lock();
+            let (sends, bytes) = st.retries.size();
+            out.record_bytes += n64(st.kept_bytes());
+            out.sends += n64(sends);
+            out.indexed_sends += n64(st.retries.indexed());
+            out.send_bytes += n64(bytes);
+        }
+        out
+    }
+
     /// Partitions this node owns now.
     #[must_use]
     pub fn owned_partitions(&self) -> Vec<u32> {
@@ -955,9 +1011,9 @@ impl IggyMailbox {
     }
 }
 
-/// Remote parts of recent home records: those their partitions hold (checked in the
-/// replayed tag indexes; an 8-byte prefix match counts as held) have their slots punctured;
-/// the others are re-driven, one home partition at a time.
+/// Remote parts of recent home records: those their partitions hold (the whole tag is in the
+/// replayed table) have their slots punctured; the others are re-driven, one home partition at a
+/// time.
 async fn resume_parts(table: &Arc<Partitions>, incomplete: Vec<(u32, Vec<Home>)>) {
     for (home, homes) in incomplete {
         let Some(h) = table.local(home) else {
@@ -970,7 +1026,7 @@ async fn resume_parts(table: &Arc<Partitions>, incomplete: Vec<(u32, Vec<Home>)>
                 // A partition owned by another node is checked by re-driving (idempotent).
                 let held = table
                     .local(p)
-                    .is_some_and(|x| x.shared.lock().idem.contains_key(&tag));
+                    .is_some_and(|x| x.shared.lock().retries.holds_whole(&tag));
                 if held {
                     let _ = h.tx.send(Job::Puncture(offset, slot)).await;
                 } else {
@@ -1135,8 +1191,9 @@ fn fact_of(rec: &Record, first_leaf: u32) -> Fact {
     }
 }
 
-/// Loads the idempotency entries of the window from the idempotency topic.
-async fn replay_idem(shared: &Shared) -> Result<(), IggyMailboxError> {
+/// Loads the idempotency entries of the window from the idempotency topic, the last `whole` of
+/// them whole.
+async fn replay_idem(shared: &Shared, whole: Duration) -> Result<(), IggyMailboxError> {
     let consumer = Consumer::new(Identifier::named(LOW_WATER_CONSUMER)?);
     let cutoff = now_ms().saturating_sub(ms(IDEMPOTENCY_RETENTION));
     let mut offset = 0;
@@ -1168,10 +1225,11 @@ async fn replay_idem(shared: &Shared) -> Result<(), IggyMailboxError> {
             })?;
             for (t, i) in items {
                 if i.at_ms >= cutoff {
-                    st.add_idem(t, i);
+                    st.retries.add(t, i, Some(m.header.offset));
                 }
             }
         }
+        st.retries.fold(now_ms().saturating_sub(ms(whole)));
     }
 }
 
@@ -1275,22 +1333,29 @@ struct Writer {
     ack_interval: Duration,
     compaction_interval: Duration,
     relocate_after: Duration,
+    idem_whole: Duration,
     key_window_ms: u64,
     pending_acks: HashMap<DeviceId, u64>,
     /// When a store batch last carried the pending ACKs: the ACK tick writes them on its own only
     /// when none has for a whole interval (an ACK write of its own delays every store that
     /// arrives while it is in flight by one Iggy round trip, which set the p99 under steady load).
     acks_carried_at: tokio::time::Instant,
-    /// Tag of a multi-partition send -> (home record offset, accepted at, remote partitions not
-    /// yet confirmed with their part slots).
+    /// Multi-partition sends by tag, until every part is confirmed.
     incomplete: HashMap<[u8; 32], Incomplete>,
     parts: Arc<Partitions>,
     tag_window_ms: u64,
 }
 
-/// A multi-partition send's home record offset, when it was accepted, and the remote
-/// partitions not yet confirmed with their part slots.
-type Incomplete = (u64, tokio::time::Instant, Vec<(u32, u32)>);
+/// A multi-partition send whose remote partitions have not all confirmed their parts.
+struct Incomplete {
+    /// Offset of the home record.
+    offset: u64,
+    accepted: tokio::time::Instant,
+    /// Key window of the home record.
+    window: u64,
+    /// (partition, leaf of its part) not yet confirmed.
+    parts: Vec<(u32, u32)>,
+}
 
 /// Outcome of a store job before the append.
 enum Plan {
@@ -1315,6 +1380,7 @@ impl Writer {
             ack_interval: cfg.ack_interval,
             compaction_interval: cfg.compaction_interval,
             relocate_after: cfg.relocate_after,
+            idem_whole: cfg.idem_whole,
             key_window_ms: ms(cfg.key_window),
             pending_acks: HashMap::new(),
             acks_carried_at: tokio::time::Instant::now(),
@@ -1356,7 +1422,8 @@ impl Writer {
         let needed = records.iter().map(slots_of).sum();
         let window = self.window(needed).await?;
         let (payloads, leaves) = self.seal_all(&records, window)?;
-        let base = self.append(payloads.clone()).await?;
+        let written = n64(payloads.len());
+        let base = self.append(payloads).await?;
         let now = now_ms();
         let mut st = self.shared.lock();
         for (i, (rec, first)) in records.iter().zip(&leaves).enumerate() {
@@ -1368,11 +1435,7 @@ impl Writer {
                 now,
             );
         }
-        st.next_offset = base + n64(payloads.len());
-        drop(st);
-        for (i, p) in payloads.into_iter().enumerate() {
-            self.shared.cache_put(base + n64(i), p);
-        }
+        st.next_offset = base + written;
         Some(base)
     }
 
@@ -1554,22 +1617,21 @@ impl Writer {
                 }
             }
             Job::PartDone(tag, p) => {
-                if let Some((offset, _, rest)) = self.incomplete.get_mut(&tag) {
-                    let offset = *offset;
-                    let mut done = Vec::new();
-                    rest.retain(|(part, slot)| {
-                        let keep = *part != p;
-                        if !keep {
-                            done.push(*slot);
-                        }
-                        keep
-                    });
-                    if rest.is_empty() {
-                        self.incomplete.remove(&tag);
-                    }
-                    for slot in done {
-                        self.puncture_slot(offset, slot).await;
-                    }
+                let Some(send) = self.incomplete.get_mut(&tag) else {
+                    return;
+                };
+                let done: Vec<u32> = send
+                    .parts
+                    .extract_if(.., |(part, _)| *part == p)
+                    .map(|(_, leaf)| leaf)
+                    .collect();
+                let window = send.window;
+                if send.parts.is_empty() {
+                    self.incomplete.remove(&tag);
+                }
+                let mut st = self.shared.lock();
+                for leaf in done {
+                    let _ = st.ring.puncture(window, leaf);
                 }
             }
             Job::Puncture(offset, slot) => self.puncture_slot(offset, slot).await,
@@ -1603,8 +1665,8 @@ impl Writer {
         let stale: Vec<([u8; 32], u64)> = self
             .incomplete
             .iter()
-            .filter(|(_, (_, at, _))| now.duration_since(*at) >= REDRIVE_AFTER)
-            .map(|(t, (o, _, _))| (*t, *o))
+            .filter(|(_, i)| now.duration_since(i.accepted) >= REDRIVE_AFTER)
+            .map(|(t, i)| (*t, i.offset))
             .collect();
         let home = self
             .parts
@@ -1624,6 +1686,9 @@ impl Writer {
     /// The current `seq`s of a replayed send's entries that are still pending (acknowledged
     /// ones are unreadable now and left out: they answer 0).
     async fn replay_seqs(&self, offset: u64) -> Vec<(DeviceId, u64)> {
+        if !self.shared.lock().is_live(offset) {
+            return Vec::new();
+        }
         let Ok(s) = self.shared.one(offset).await else {
             // Below the low-water offset: everything in it was delivered or moved.
             return Vec::new();
@@ -1718,25 +1783,6 @@ impl Writer {
                 now,
             );
             if let Record::Store {
-                tag: Some((t, fp)),
-                at_ms,
-                ..
-            } = rec
-            {
-                self.shared
-                    .idem_queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((
-                        *t,
-                        Idem {
-                            fp: *fp,
-                            at_ms: *at_ms,
-                            offset,
-                        },
-                    ));
-            }
-            if let Record::Store {
                 remote,
                 tag: Some(tag),
                 local,
@@ -1748,17 +1794,23 @@ impl Writer {
                     + u32::from(matches!(local, Local::Shared { .. }));
                 let parts = remote
                     .iter()
-                    .zip(base_slot..)
-                    .map(|(r, slot)| (r.partition, slot))
+                    .zip(first + base_slot..)
+                    .map(|(r, leaf)| (r.partition, leaf))
                     .collect();
-                self.incomplete
-                    .insert(tag.0, (offset, tokio::time::Instant::now(), parts));
+                self.incomplete.insert(
+                    tag.0,
+                    Incomplete {
+                        offset,
+                        accepted: tokio::time::Instant::now(),
+                        window,
+                        parts,
+                    },
+                );
             }
         }
         st.next_offset = base + n64(payloads.len());
-        drop(st);
         for (i, p) in payloads.into_iter().enumerate() {
-            self.shared.cache_put(base + n64(i), p);
+            st.keep(base + n64(i), p, self.shared.cache_bytes);
         }
         true
     }
@@ -1779,7 +1831,11 @@ impl Writer {
                 // The same send twice in one batch: the client retried while the first was queued.
                 return Plan::Done(Err(MailboxError::Unavailable));
             }
-            let known = self.shared.lock().idem.get(tag).copied();
+            let since = now.saturating_sub(self.tag_window_ms);
+            let known = match self.shared.sent_before(tag, since).await {
+                Ok(k) => k,
+                Err(e) => return Plan::Done(Err(e)),
+            };
             if let Some(i) = known {
                 // The same key for the same recipient set is a retry; for another set it is
                 // refused (reason 7), whichever part of the earlier send this partition holds.
@@ -1937,7 +1993,8 @@ impl Writer {
         let now = now_ms();
         let (cut, min_live, current_low) = {
             let mut st = self.shared.lock();
-            st.prune_idem(now.saturating_sub(self.tag_window_ms));
+            st.retries.prune(now.saturating_sub(self.tag_window_ms));
+            st.retries.fold(now.saturating_sub(ms(self.idem_whole)));
             (
                 st.offset_at(now.saturating_sub(ms(self.relocate_after))),
                 st.min_live(),
@@ -1947,23 +2004,22 @@ impl Writer {
         // Idempotency lives in its own topic: only pending entries, incomplete parts and
         // idempotency entries not yet written there hold the low-water offset back.
         let mut low = cut;
-        let idem_floor = [&self.shared.idem_queue, &self.shared.idem_inflight]
-            .iter()
-            .filter_map(|m| {
-                m.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .map(|(_, i)| i.offset)
-                    .min()
-            })
-            .min();
+        let idem_floor = {
+            let st = self.shared.lock();
+            let inflight = self.shared.inflight();
+            st.unsaved
+                .iter()
+                .chain(inflight.iter())
+                .map(|(_, i)| i.offset)
+                .min()
+        };
         if let Some(m) = idem_floor {
             low = low.min(m);
         }
         if let Some(m) = min_live {
             low = low.min(m);
         }
-        if let Some(m) = self.incomplete.values().map(|(o, _, _)| *o).min() {
+        if let Some(m) = self.incomplete.values().map(|i| i.offset).min() {
             low = low.min(m);
         }
         if low <= current_low {
@@ -2071,24 +2127,15 @@ async fn key_persister(shared: Arc<Shared>, every: Duration) {
 /// Writes idempotency entries to the idempotency topic, off the writer's path.
 async fn idem_flusher(shared: Arc<Shared>, client: IggyClient, every: Duration) {
     let mut tick = tokio::time::interval(every);
-    let lock = |m: &Mutex<Vec<([u8; 32], Idem)>>| {
-        std::mem::take(&mut *m.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
-    };
     loop {
         tick.tick().await;
         if !shared.healthy.load(Ordering::Relaxed) {
             return;
         }
         let batch = {
-            let mut q = shared
-                .idem_queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut f = shared
-                .idem_inflight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            f.append(&mut q);
+            let mut st = shared.lock();
+            let mut f = shared.inflight();
+            f.append(&mut st.unsaved);
             f.clone()
         };
         if batch.is_empty() {
@@ -2098,17 +2145,21 @@ async fn idem_flusher(shared: Arc<Shared>, client: IggyClient, every: Duration) 
             continue;
         };
         let mut msgs = vec![msg];
-        if client
+        let sent = client
             .send_messages(
                 &shared.stream,
                 &shared.idem_topic,
                 &iggy::prelude::Partitioning::partition_id(shared.partition),
                 &mut msgs,
             )
-            .await
-            .is_ok()
-        {
-            let _ = lock(&shared.idem_inflight);
+            .await;
+        if let Ok(resp) = sent {
+            let mut st = shared.lock();
+            if let Some(c) = resp.confirmations.first() {
+                st.retries
+                    .placed(batch.iter().map(|(t, _)| *t), c.base_offset);
+            }
+            shared.inflight().clear();
         }
     }
 }

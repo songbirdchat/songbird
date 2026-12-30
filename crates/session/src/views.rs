@@ -61,6 +61,10 @@ pub(crate) struct Views {
     pub(crate) stickers: Observable<crate::sticker_shelf::StickerShelf>,
     /// The app lock's guesses and when the app went away (`applock.rs`).
     pub(crate) app_lock: crate::applock::AppLock,
+    /// The profiles being asked for (`lookup.rs`).
+    pub(crate) lookups: crate::lookup::Lookups,
+    /// What asks for private groups' notifications to be looked at (`group_wakes.rs`).
+    pub(crate) wakes: crate::group_wakes::Wakes,
     dirty: Notify,
 }
 
@@ -85,6 +89,8 @@ impl Views {
             plan: Observable::new(crate::plans::Entitlement::default()),
             presence: Arc::new(crate::presence::Presence::new()),
             app_lock: crate::applock::AppLock::default(),
+            lookups: crate::lookup::Lookups::default(),
+            wakes: crate::group_wakes::Wakes::default(),
             dirty: Notify::new(),
         })
     }
@@ -118,5 +124,6 @@ impl Views {
         self.plan.set(crate::plans::Entitlement::default());
         self.presence.stop();
         self.app_lock.reset();
+        self.lookups.reset();
     }
 }

@@ -14,6 +14,7 @@
 )]
 
 pub mod phone;
+pub mod push;
 
 use std::net::{SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
@@ -88,10 +89,44 @@ pub struct Servers {
     pub token_secret: [u8; 32],
     /// The support key's private half.
     pub support_private: [u8; 32],
+    /// The push service's private key: the phones seal their addresses to its public half.
+    pub push_private: [u8; 32],
     config_dir: tempfile::TempDir,
 }
 
 impl Servers {
+    /// Makes every group entry written so far older than the 30 days the log keeps them.
+    pub fn expire_group_entries(&self) {
+        use std::io::Write as _;
+        let user = env("SONGBIRD_TEST_SURREALDB_USER").unwrap_or_else(|| "root".into());
+        // The password goes in on standard input, not where other processes can see it.
+        let mut curl = Command::new("curl")
+            .args(["--silent", "--fail", "--show-error", "--config", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let config = format!(
+            "url = \"http://{}/sql\"\nuser = \"{user}:{}\"\nheader = \"accept: application/json\"\n\
+             header = \"surreal-ns: songbird\"\nheader = \"surreal-db: {}\"\n\
+             data = \"UPDATE pg1_entry SET at = time::now() - 31d RETURN NONE;\"\n",
+            env("SONGBIRD_TEST_SURREALDB").unwrap(),
+            env("SONGBIRD_TEST_SURREALDB_PASS").unwrap(),
+            self.database,
+        );
+        curl.stdin
+            .take()
+            .unwrap()
+            .write_all(config.as_bytes())
+            .unwrap();
+        let out = curl.wait_with_output().unwrap();
+        let answer = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && answer.contains("\"OK\""),
+            "{answer}"
+        );
+    }
+
     /// A counter from the api's `/metrics`, by its registered name (0 when it isn't there).
     pub async fn api_counter(&self, name: &str) -> u64 {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -303,7 +338,11 @@ pub async fn bound_servers(
             .unwrap()
             .public(),
     );
-    let push_pub = random_hex(32);
+    let push_private: [u8; 32] = std::array::from_fn(|_| rand_byte());
+    let push_public = songbird_keys::push_token::key_pair(&push_private)
+        .unwrap()
+        .1;
+    let push_pub = random_hex_of(&push_public);
     // A database of its own: the stack's may pin other secrets (registry pins), as the
     // services' own live tests do.
     let log = std::env::var("SONGBIRD_TEST_SERVER_LOG").unwrap_or_else(|_| "warn".into());
@@ -334,6 +373,7 @@ pub async fn bound_servers(
     let key_dir = key_dir.display().to_string();
     let dd = d.display().to_string();
     let livekit_ws = livekit.replacen("http", "ws", 1);
+    let jobs_secret = secret(d, "jobs");
     let api_toml = format!(
         r#"
 [common]
@@ -434,7 +474,6 @@ secret = {{ file = "{tokens}" }}
 key = "{support_key}"
 "#,
         push_index = secret(d, "push-index"),
-        jobs_secret = secret(d, "jobs"),
         registration = secret(d, "registration"),
         usernames = secret(d, "usernames"),
         keys = secret(d, "keys"),
@@ -498,6 +537,11 @@ user = "{surreal_user}"
 database = "{database}"
 pass = {{ env = "SB_TEST_SURREAL_PASS" }}
 timeout_ms = 30000
+[delivery.jobs]
+secret = {{ file = "{jobs_secret}" }}
+[delivery.jobs.valkey]
+addr = "{jobs}"
+pass = {{ env = "SB_TEST_VALKEY_JOBS_PASS" }}
 "#,
         delivery_name = if tls { name.as_str() } else { "localhost" },
         master = secret(d, "mailbox-master"),
@@ -586,10 +630,12 @@ secret = {{ file = "{tokens}" }}
             billing: format!("http://127.0.0.1:{billing_port}"),
             proxy: None,
             content_relay: None,
+            push_key: Some(push_public),
             dev_ca,
         },
         token_secret,
         support_private,
+        push_private,
         config_dir: dir,
     };
     // One after the other: each defines the new database's schema, which conflicts at once.
@@ -655,9 +701,31 @@ impl Servers {
         }
     }
 
+    /// Stops the api alone: the phones stay connected to delivery.
+    pub fn stop_api(&mut self) {
+        let at = self
+            .children
+            .iter()
+            .position(|(name, _)| *name == "api.toml");
+        let (_, mut api) = self.children.remove(at.expect("the api runs"));
+        api.kill().unwrap();
+        api.wait().unwrap();
+    }
+
+    pub async fn start_api(&mut self) {
+        self.launch_missing().await;
+    }
+
     async fn launch_locked(&mut self) {
         assert!(self.children.is_empty());
+        self.launch_missing().await;
+    }
+
+    async fn launch_missing(&mut self) {
         for service in &mut self.launch {
+            if self.children.iter().any(|(name, _)| *name == service.name) {
+                continue;
+            }
             // Put each child under the fixture's Drop guard before awaiting.
             self.children
                 .push((service.name, service.command.spawn().unwrap()));

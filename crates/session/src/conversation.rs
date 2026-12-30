@@ -14,6 +14,7 @@ use prost::Message as _;
 use songbird_app_core::messenger::{
     album_in, attachment_label, attachments_of, location_of, poll_in, view_once_in,
 };
+use songbird_app_core::mls::private::gap::Gap;
 use songbird_app_core::store::{MessageRow, Status};
 use songbird_content::schema::{self, Content, DataMessage, content::Body, data_message};
 
@@ -31,7 +32,18 @@ pub(crate) fn ensure_not_left(m: &Messenger, chat: [u8; 16]) -> Result<(), CoreE
             "you’re no longer a member of this group",
         ));
     }
+    if missed(m, chat)? {
+        return Err(CoreError::Invalid(
+            "messages are missing here, so someone needs to add you to this group again",
+        ));
+    }
     Ok(())
+}
+
+/// Messages of this group were deleted before this device read them, and it can't follow the
+/// group until it is invited again.
+pub(crate) fn missed(m: &Messenger, chat: [u8; 16]) -> songbird_app_core::Result<bool> {
+    Ok(m.private_gap(chat)? == Some(Gap::Certain))
 }
 
 /// An answer to an event.
@@ -272,6 +284,8 @@ pub struct PollOption {
 pub struct QuoteItem {
     /// A story reference, never a jump target in chat history.
     pub story: bool,
+    /// The story is still up, so it can be shown above the answer and opened.
+    pub live: bool,
     /// Its author.
     pub author: [u8; 16],
     /// The message.
@@ -606,6 +620,17 @@ fn pack_card(text: &str) -> Option<String> {
     songbird_app_core::packs::parse_link(link).map(|_| link.to_owned())
 }
 
+/// What a notice about an arriving message says: its preview, and that it answers a story
+/// where it does.
+pub(crate) fn notice(row: &MessageRow) -> String {
+    let words = preview(&body_of(row, false));
+    if message_in(&row.content).is_some_and(|m| !m.story_id.is_empty()) {
+        format!("Replied to your story: {words}")
+    } else {
+        words
+    }
+}
+
 /// A one-line preview for the chat list and notifications.
 #[must_use]
 pub fn preview(body: &MessageBody) -> String {
@@ -804,12 +829,19 @@ fn reactions_of(
     Ok((reactions, reacted))
 }
 
-fn reply_context(msg: &schema::Message, row: &MessageRow, me: [u8; 16]) -> Option<QuoteItem> {
+fn reply_context(
+    msg: &schema::Message,
+    row: &MessageRow,
+    me: [u8; 16],
+    live: impl FnOnce(&([u8; 16], [u8; 16])) -> bool,
+) -> Option<QuoteItem> {
     if let Ok(id) = msg.story_id.as_slice().try_into() {
+        let author = if row.author == me { row.chat } else { me };
         return Some(QuoteItem {
             story: true,
+            live: live(&(author, id)),
             id,
-            author: if row.author == me { row.chat } else { me },
+            author,
             text: if row.author == me {
                 "Replied to their story"
             } else {
@@ -822,6 +854,7 @@ fn reply_context(msg: &schema::Message, row: &MessageRow, me: [u8; 16]) -> Optio
     let target = quote.target.as_ref()?;
     Some(QuoteItem {
         story: false,
+        live: false,
         author: target.author.as_slice().try_into().ok()?,
         id: target.message_id.as_slice().try_into().ok()?,
         text: quote
@@ -841,6 +874,8 @@ pub(crate) fn items(
     let me = m.local().account;
     let removed = crate::usage::removed(&m.store);
     let mut pinned: HashMap<[u8; 16], HashSet<MessageKey>> = HashMap::new();
+    // Read once, and only for a chat with an answer to a story.
+    let mut stories = None;
     let mut out = Vec::with_capacity(rows.len());
     for mut row in rows {
         if row.author == me {
@@ -877,7 +912,13 @@ pub(crate) fn items(
         live_now(m, &row, &mut body)?;
         replies_now(m, &row, &mut body)?;
         let first = message_in(&row.content);
-        let reply_to = first.as_ref().and_then(|msg| reply_context(msg, &row, me));
+        let reply_to = first.as_ref().and_then(|msg| {
+            reply_context(msg, &row, me, |post| {
+                stories
+                    .get_or_insert_with(|| crate::stories::live(m))
+                    .contains(post)
+            })
+        });
         let (reactions, reacted) = reactions_of(m, &row.author, &row.id, &me)?;
         let forwarded = first.as_ref().is_some_and(|m| m.forward_count > 0);
         // An edit replaces the stored text and leaves the content as it arrived.
@@ -1045,7 +1086,7 @@ impl Core {
             let views = std::sync::Arc::clone(&self.shared().views);
             self.shared().handle.spawn(async move {
                 if let Some(actor) = actor.upgrade()
-                    && crate::groups::catch_up(&actor, chat).await
+                    && crate::groups::catch_up(&actor, chat, &crate::groups::Limit::none()).await
                 {
                     views.touch();
                 }
@@ -2096,6 +2137,23 @@ mod tests {
             })),
         }
         .encode_to_vec()
+    }
+
+    #[test]
+    fn a_notice_says_when_a_message_answers_a_story() {
+        let said = |story_id: Vec<u8>| {
+            let m = schema::Message {
+                text: Some(schema::Text {
+                    body: "So good".into(),
+                    spans: Vec::new(),
+                }),
+                story_id,
+                ..Default::default()
+            };
+            notice(&row(content(m), "So good"))
+        };
+        assert_eq!(said(Vec::new()), "So good");
+        assert_eq!(said(vec![7; 16]), "Replied to your story: So good");
     }
 
     #[test]

@@ -42,5 +42,5 @@ workspace = true
 
 [features]
 default = ["private-groups"]
-# Opt-in adapter only. No queue consumer or provider configuration change.
+# A wake-up reads the sealed addresses of a private group's devices.
 private-groups = ["songbird-accounts/private-groups"]

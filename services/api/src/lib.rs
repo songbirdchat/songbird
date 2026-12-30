@@ -42,6 +42,8 @@ mod compact;
 pub mod config;
 pub mod devices;
 pub mod gifs;
+#[cfg(feature = "private-groups")]
+pub mod group_wake;
 pub mod groups;
 pub mod keys;
 pub mod kt;

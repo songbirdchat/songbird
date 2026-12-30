@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!--#head-->
+<title>How Songbird works · Songbird</title>
+<meta name="description" content="What happens to a message, a photo and a call in Songbird, and what the parts in the middle do.">
+<link rel="stylesheet" href="/src/styles/site.css">
+<link rel="stylesheet" href="/src/styles/app.css">
+<link rel="stylesheet" href="/src/styles/stage.css">
+</head>
+<body>
+<!--#header-->
+<main id="main" class="read"><div class="wrap">
+<article>
+<h1>How Songbird works</h1>
+<p class="lead">A message is sealed on your device and opened on the devices of the people you write to. What is in between carries it, and keeps it for a while. This page says what each part does, and where it stops.</p>
+
+<h2 id="direct">A direct message</h2>
+<p><span data-claim="per-device">Your phone seals a direct message once for each device of the person you write to.</span> It knows those devices from a list that the person’s main device signs. <span data-claim="list-checked">If your phone names other devices than the list has, the service stores nothing, and your phone reads the list again.</span></p>
+<p><span data-claim="durable-first">The service answers “stored” only after the sealed copies are in its durable store.</span> Each device then gets its copies in order, saves them, and says how far it has come. <span data-claim="thirty-days">What a device has confirmed is deleted. What nobody fetches is deleted after 30 days.</span></p>
+<p>A connection can break after the message is stored and before the answer arrives. Your phone sends again with the same key. <span data-claim="six-hours">For six hours the service recognises that key and stores nothing twice.</span> After that, the other side notices the message’s own ID and shows it once.</p>
+<p><a class="btn" href="/sim/#did-it-send">Lose the answer and see</a></p>
+<h2 id="status">What the ticks mean</h2>
+<div class="scroll"><table><thead><tr><th>Status</th><th>What has happened</th></tr></thead><tbody>
+<tr><td>Sending</td><td>It is on your device. Nobody else has said that they have it.</td></tr>
+<tr><td>Sent</td><td>The service has stored it.</td></tr>
+<tr><td>Delivered</td><td><span data-claim="delivered">At least one device of every person in the chat has opened and saved it.</span></td></tr>
+<tr><td>Read</td><td><span data-claim="read">Everyone in the chat has opened it, and everyone shares read receipts.</span></td></tr>
+</tbody></table></div>
+<p><span data-claim="receipts-sealed">Delivered and read come from the other people’s devices, sealed like any message. The service doesn’t learn which is which.</span></p>
+<p><a class="btn" href="/sim/#read-or-not">Turn read receipts off</a></p>
+<h2 id="groups">Groups</h2>
+<p><span data-claim="group-log">A group is one sealed log. Its members add entries, and every device reads them in order.</span> <span data-claim="no-roster">The service that keeps the log doesn’t have a list of the members, and the requests to it say nothing about who makes them.</span></p>
+<p>When someone joins or leaves, the group changes its keys. <span data-claim="removed">Whoever has left can’t open what comes after. What they had before stays with them.</span> If you wrote something and someone joins before it goes out, Songbird asks you first.</p>
+<p><a class="btn" href="/sim/#a-smaller-group">Take someone out of a group</a></p>
+<h2 id="devices">Your devices</h2>
+<p>Your phone can link a laptop or a second phone. It signs a new list of your devices, and from then on others write to the new one too. <span data-claim="link-empty">Linking doesn’t put the new device into your groups: a device that may add members invites it.</span></p>
+<div class="show" data-show="devices"></div>
+<p>When you remove a device, it gets nothing more and is signed out the next time it connects. What is already on it stays on it until then, so a lost laptop needs its own lock.</p>
+<p><a class="btn" href="/sim/#new-laptop">Link a laptop while messages are on their way</a></p>
+<h2 id="files">Photos and files</h2>
+<p><span data-claim="files">A file is sealed on your device, padded, and sent up in parts. The key travels inside the message.</span> <span data-claim="files-gone">The service deletes the file after the last device has fetched it, or after 30 days.</span> If anything in it was changed on the way, it isn’t shown.</p>
+<p><a class="btn" href="/sim/#photo-on-a-weak-link">Break an upload half way</a></p>
+<h2 id="calls">Calls</h2>
+<p><span data-claim="calls-relay">Sound and pictures go through a relay, sealed on your device before they leave it.</span> The relay sees who sends how much, under names made for that call.</p>
+<p>When a connection drops, the last picture stays and says how old it is. When it comes back, new sound and pictures come again. What was said in between is lost: a call isn’t a recording. When a group’s members change, its call ends for everyone and starts again with new keys.</p>
+<div class="show" data-show="calls"></div>
+<p><a class="btn" href="/sim/#group-video">Drop out of a group call</a></p>
+<h2 id="wake">When the app is closed</h2>
+<p><span data-claim="push">A phone that isn’t connected gets a wake-up from Apple or Google. The wake-up says nothing about who wrote or what.</span> The app then fetches its messages itself. <span data-claim="group-wake">For a group, your phone leaves a sealed address without saying whose it is.</span></p>
+<h2 id="backup">Backups</h2>
+<p><span data-claim="backup">A backup is sealed with a recovery key that only you have. It can lie in Songbird’s vault or in a place you choose.</span> Whoever loses that key loses the backup: nobody else can open it.</p>
+<h2 id="limits">Where it stops</h2>
+<ul>
+<li>Whoever holds an unlocked phone sees what its owner sees.</li>
+<li>People you write to can keep, copy and show what you wrote.</li>
+<li>A device that is away for more than 30 days misses what was thrown away meanwhile. <span data-claim="month-away">In a group the chat then says that messages are missing, and someone has to add the device again.</span></li>
+<li>Songbird is in testing. Formats and rules can still change.</li>
+</ul>
+</article>
+<nav class="toc" aria-label="On this page"><b>On this page</b>
+<a href="#direct">A direct message</a>
+<a href="#status">What the ticks mean</a>
+<a href="#groups">Groups</a>
+<a href="#devices">Your devices</a>
+<a href="#files">Photos and files</a>
+<a href="#calls">Calls</a>
+<a href="#wake">When the app is closed</a>
+<a href="#backup">Backups</a>
+<a href="#limits">Where it stops</a></nav>
+</div></main>
+<!--#footer-->
+<script type="module" src="/src/how.ts"></script>
+</body>
+</html>

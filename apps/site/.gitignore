@@ -1,0 +1,6 @@
+/node_modules
+/dist
+/src/wasm
+# Written from evidence/ by scripts/evidence.mjs.
+/reliability
+/src/evidence.json

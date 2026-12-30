@@ -74,6 +74,7 @@ import chat.songbird.core.ContactPresence
 import chat.songbird.core.GroupRole
 import chat.songbird.core.MessageEntry
 import chat.songbird.core.PresenceState
+import chat.songbird.core.WayBack
 import chat.songbird.design.ButtonKind
 import chat.songbird.design.ButtonSize
 import chat.songbird.design.Glyph
@@ -673,6 +674,34 @@ private fun Bottom(
     when {
         state.searching -> Bar { ChatSearchSteps(state) }
         state.selecting -> SelectionBar(state, all, onDelete, onForward)
+        chat?.missed == true -> Bar {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Messages are missing here. You can’t read or send new ones until someone adds you to this group again.",
+                    style = sbStyle(SBText.Small), color = t.mutedFg, textAlign = TextAlign.Center,
+                )
+                var asking by remember { mutableStateOf(false) }
+                SBButton("Ask to be added again", {
+                    asking = true
+                    scope.launch {
+                        var way: WayBack? = null
+                        if (AppModel.run { way = it.askToReturn(chat.id) }) {
+                            when (val w = way) {
+                                is WayBack.Ask -> Nav.open(w.account)
+                                WayBack.OtherDevice -> toast("Open this group on your other device, tap your own name in the member list and choose “Add again”.")
+                                WayBack.NewGroup -> toast("Nobody else can add you again. Start a new group to keep talking.")
+                                null -> Unit
+                            }
+                        }
+                        asking = false
+                    }
+                }, size = ButtonSize.Medium, enabled = !asking)
+            }
+        }
         chat?.leftGroup == true -> Bar {
             Text(
                 "You’re no longer a member of this group.",

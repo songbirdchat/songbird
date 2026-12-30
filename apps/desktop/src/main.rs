@@ -25,7 +25,8 @@ fn main() {
             data_dir,
             endpoint: config::endpoint(),
             media: Some(Arc::clone(&media) as Arc<dyn CallMedia>),
-            headless: false,
+            runs: songbird_session::Runs::Computer,
+            connect: true,
         },
     ) {
         Ok(core) => Arc::new(core),

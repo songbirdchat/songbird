@@ -1,6 +1,6 @@
 //! Contacts' names and photos come with the history and with a backup: a device that
 //! got its chats from the phone, or from a restore, shows each person as the phone does, with
-//! no "Songbird user …" stand-in, without anyone writing again and without opening a profile.
+//! no "Songbird user" stand-in, without anyone writing again and without opening a profile.
 //! Real cores against the real `songbird-api` and `songbird-delivery` on the compose stack.
 //!
 //! Needs the stack and its settings in the environment (see `common`); skipped without them

@@ -29,7 +29,8 @@ struct RootView: View {
             .background { SceneReader { TopWindow.install(in: $0) } }
             .modifier(ThemeRoot(choice: model.settings?.theme ?? .system))
             .preferredColorScheme((model.settings?.theme ?? .system).scheme)
-            .onChange(of: phase) { _, new in
+            .onChange(of: phase, initial: true) { _, new in
+                if new != .background { model.start() }
                 model.setFocused(new == .active)
                 if new == .active {
                     model.updateBadge()
@@ -37,6 +38,7 @@ struct RootView: View {
                 } else if new == .background {
                     model.wentAway()
                     BackgroundBackup.schedule()
+                    BackgroundLook.schedule()
                 }
             }
             .onOpenURL { model.pendingLink = $0.absoluteString }
@@ -145,8 +147,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             CallCenter.shared.start()
             TempFiles.sweep()
             Shield.shared.start()
-            AppModel.shared.start()
+            AppModel.shared.launch()
             BackgroundBackup.register()
+            BackgroundLook.register()
             CrashReports.shared.start()
             UNUserNotificationCenter.current().delegate = NotificationRouter.shared
             Task {

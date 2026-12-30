@@ -74,6 +74,42 @@ fn width(window: &Window) -> (f32, bool) {
     };
     (by_height.clamp(126., max), narrow)
 }
+/// A story's frame drawn small: its picture, or its colors.
+pub(super) fn small(w: f32, palette: Option<usize>, photo: Option<Arc<RenderImage>>) -> Div {
+    div()
+        .relative()
+        .w(px(w))
+        .h(px(w * 16. / 9.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(palette.map_or_else(|| gpui_kit::rgba(0x8080_8030).into(), gradient))
+        .when_some(photo, |el, p| {
+            el.child(
+                img(ImageSource::Render(p))
+                    .size_full()
+                    .rounded(px(12.))
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+}
+
+/// A story's words, drawn small.
+pub(super) fn small_words(words: &str, font: usize) -> Div {
+    style(div(), font)
+        .w_full()
+        .px(px(5.))
+        .text_center()
+        .text_color(rgb(0xffffff))
+        .text_size(px(9.))
+        .line_height(px(11.))
+        .line_clamp(7)
+        .child(words.to_owned())
+}
+
 fn canvas(
     w: f32,
     palette: usize,
@@ -107,11 +143,15 @@ fn canvas(
         .overflow_hidden()
         .bg(gradient(palette))
         .when_some(photo, |el, p| {
+            // As large as fits, at its own shape, so its corners can be round.
+            let size = p.size(0);
+            let shape = size.width.0.max(1) as f32 / size.height.0.max(1) as f32;
+            let fit = w.min(media_h * shape);
             el.child(
                 img(ImageSource::Render(p))
-                    .w_full()
-                    .h(px(media_h))
-                    .when(words.is_empty(), |el| el.rounded(px(18.)))
+                    .w(px(fit))
+                    .h(px(fit / shape))
+                    .rounded(px(if words.is_empty() { 18. } else { 12. }))
                     .flex_none()
                     .object_fit(ObjectFit::Contain),
             )
@@ -143,6 +183,16 @@ fn fits(s: &str, photo: bool) -> bool {
 
 // The store returns chronological frames. Never let a new post change
 // the identity of the frame being viewed, or advance into a different audience.
+/// "5h left", "12m left".
+fn left(end: u64, now: u64) -> String {
+    let minutes = (end.saturating_sub(now) / 60_000).max(1);
+    if minutes >= 60 {
+        format!("{}h left", minutes / 60)
+    } else {
+        format!("{minutes}m left")
+    }
+}
+
 fn sequence(
     frames: &[super::Item],
     author: [u8; 16],
@@ -151,6 +201,14 @@ fn sequence(
     frames
         .iter()
         .filter(move |f| f.author == author && f.end > now)
+}
+
+/// Where watching someone's posts begins: at the first one not seen yet, or, once all are,
+/// at the oldest.
+fn first(frames: &[super::Item], author: [u8; 16], now: u64) -> Option<&super::Item> {
+    sequence(frames, author, now)
+        .find(|f| !f.seen)
+        .or_else(|| sequence(frames, author, now).next())
 }
 
 impl Stories {
@@ -261,7 +319,7 @@ impl Stories {
         let mut empty = true;
         for (i, f) in self.frames.iter().enumerate().rev() {
             let app = self.model.read(cx);
-            let (author, id) = (f.author, f.id);
+            let author = f.author;
             if Some(author) == app.me() {
                 continue;
             }
@@ -272,7 +330,7 @@ impl Stories {
                 continue;
             };
             let name = name.to_owned();
-            let mime = f.mime.clone();
+            let unseen = sequence(&self.frames, author, now).any(|f| !f.seen);
             empty = false;
             let face = crate::design::avatar::avatar(author, &name, 38., l, cx);
             row = row.child(
@@ -299,7 +357,7 @@ impl Stories {
                             .p(px(3.))
                             .rounded_full()
                             .border_2()
-                            .border_color(c(l.p.primary))
+                            .border_color(c(if unseen { l.p.primary } else { l.p.border }))
                             .child(face),
                     )
                     .child(div().max_w_full().truncate().child(caption(name, l)))
@@ -308,7 +366,10 @@ impl Stories {
                             return;
                         }
                         window.focus(&v.focus, cx);
-                        v.play(author, id, &mime, cx);
+                        let start = first(&v.frames, author, now_ms());
+                        if let Some((id, mime)) = start.map(|f| (f.id, f.mime.clone())) {
+                            v.play(author, id, &mime, cx);
+                        }
                     })),
             );
         }
@@ -402,6 +463,13 @@ impl Stories {
             cx.on_next_frame(window, move |v, window, cx| {
                 if v.viewing == Some((author, id)) && v.ready_to_view(window, cx) {
                     v.receipt_pending = false;
+                    if let Some(f) = v
+                        .frames
+                        .iter_mut()
+                        .find(|f| (f.author, f.id) == (author, id))
+                    {
+                        f.seen = true;
+                    }
                     run(
                         cx,
                         move |core| async move { core.view_story(author, id).await },
@@ -440,6 +508,8 @@ impl Stories {
                                         ),
                                 )
                         })
+                        .child(caption(left(f.end, now), l))
+                        .when(!mine, |el| el.child(self.author_menu(author, cx)))
                         .when(mine, |el| {
                             el.child(
                                 icon_btn("story-delete", Icon::Trash, "Delete this story")
@@ -1024,35 +1094,19 @@ impl Stories {
                             || count > 64
                             || !fits(&self.words.read(cx).value(), self.preview.is_some()),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let entity = cx.entity().downgrade();
-                        let selected = this.chosen.clone();
-                        overlay::confirm(
-                            "Share for 24 hours?",
-                            &review,
-                            "Share",
-                            window,
-                            cx,
-                            move |_, cx| {
-                                let _gone = entity.update(cx, |this, cx| {
-                                    if !this.busy
-                                        && this.step == Step::Preview
-                                        && !crate::lock::is_locked(cx)
-                                        && this.chosen == selected
-                                        && selected.iter().all(|id| {
-                                            let model = this.model.read(cx);
-                                            model.chat(*id).is_some_and(|c| {
-                                                available(c, model.account.map(|a| a.id))
-                                            })
-                                        })
-                                    {
-                                        this.share(cx);
-                                    } else {
-                                        toast::show("Check your selection again", cx);
-                                    }
-                                });
-                            },
-                        );
+                    // This page is the question already: it shows the post and who gets it.
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let me = this.model.read(cx).me();
+                        let model = this.model.read(cx);
+                        let reachable = this
+                            .chosen
+                            .iter()
+                            .all(|id| model.chat(*id).is_some_and(|c| available(c, me)));
+                        if reachable && !crate::lock::is_locked(cx) {
+                            this.share(cx);
+                        } else {
+                            toast::show("Check your selection again", cx);
+                        }
                     })),
             )
     }
@@ -1262,6 +1316,7 @@ mod tests {
             likes: false,
             replies: false,
             liked: false,
+            seen: false,
             palette: 0,
             font: 0,
         };
@@ -1277,6 +1332,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![[2; 16], [4; 16]]
         );
+    }
+
+    #[test]
+    fn watching_starts_at_the_first_unseen_post_and_then_from_the_oldest() {
+        let frame = |id, seen| super::super::Item {
+            id: [id; 16],
+            author: [2; 16],
+            end: 100,
+            text: String::new(),
+            mime: String::new(),
+            likes: false,
+            replies: false,
+            liked: false,
+            seen,
+            palette: 0,
+            font: 0,
+        };
+        let start = |frames: &[super::super::Item]| first(frames, [2; 16], 0).map(|f| f.id);
+        let some_seen = [frame(1, true), frame(2, false), frame(3, false)];
+        assert_eq!(start(&some_seen), Some([2; 16]));
+        assert_eq!(start(&[frame(1, true), frame(2, true)]), Some([1; 16]));
+        assert_eq!(start(&[]), None);
     }
 
     #[test]

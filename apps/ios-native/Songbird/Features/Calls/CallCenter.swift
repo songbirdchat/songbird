@@ -52,6 +52,8 @@ final class CallCenter: NSObject {
     /// performed its start action: progress reported before then makes the system think the
     /// call already exists, and it refuses the start (and ends the call).
     @ObservationIgnored private var bound: (uuid: UUID, call: Data, started: Bool)?
+    /// The name the system's screen has for the bound call.
+    @ObservationIgnored private var shownName: String?
     /// The core's last stage seen, to act on changes only.
     @ObservationIgnored private var lastStage: CallStage?
     @ObservationIgnored private var lastId: Data?
@@ -117,6 +119,7 @@ final class CallCenter: NSObject {
         let uuid = Self.uuid(id)
         bound = (uuid, id, false)
         minimised = false
+        shownName = name
         let handle = CXHandle(type: .generic, value: name)
         let action = CXStartCallAction(call: uuid, handle: handle)
         action.isVideo = video
@@ -313,6 +316,16 @@ final class CallCenter: NSObject {
         }
     }
 
+    /// Names came or changed: the system's screen, the lock screen included, takes the caller's
+    /// while the call rings or goes on. The ring itself never waits for a name.
+    func named() {
+        guard let provider, let b = bound, b.started, let call = AppModel.shared.call, call.id == b.call, call.live else { return }
+        let update = Self.update(for: call)
+        guard update.localizedCallerName != shownName else { return }
+        shownName = update.localizedCallerName
+        provider.reportCall(with: b.uuid, updated: update)
+    }
+
     /// Tells CallKit how far an outgoing call this device started has got, once it has started it.
     private func reportOutgoing(_ call: CallInfo) {
         guard let b = bound, b.call == call.id, b.started else { return }
@@ -332,6 +345,7 @@ final class CallCenter: NSObject {
         Self.manualAudio(true)
         minimised = false
         let update = Self.update(for: call)
+        shownName = update.localizedCallerName
         if let p = pending {
             pending = nil
             bound = (p.uuid, call.id, true)
@@ -380,7 +394,7 @@ final class CallCenter: NSObject {
     static func title(_ call: CallInfo) -> String {
         let model = AppModel.shared
         if let group = call.group { return model.chat(group)?.displayTitle ?? "Group call" }
-        if let peer = call.peer { return model.chat(peer)?.displayTitle ?? model.people[peer]?.name ?? "Songbird call" }
+        if let peer = call.peer { return model.chat(peer)?.displayTitle ?? model.name(of: peer) }
         if let link = call.link, !link.title.isEmpty { return link.title }
         return "Songbird call"
     }
@@ -390,7 +404,7 @@ final class CallCenter: NSObject {
         let model = AppModel.shared
         if let name = away.linkName, !name.isEmpty { return name }
         if let group = away.group { return model.chat(group)?.displayTitle ?? "Group call" }
-        if let peer = away.peer { return model.chat(peer)?.displayTitle ?? model.people[peer]?.name ?? "Songbird call" }
+        if let peer = away.peer { return model.chat(peer)?.displayTitle ?? model.name(of: peer) }
         return "Songbird call"
     }
 

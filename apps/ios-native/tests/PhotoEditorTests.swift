@@ -342,7 +342,7 @@ import SongbirdCore
             chat: Data(repeating: 1, count: 16), author: Data(repeating: 2, count: 16), id: Data(repeating: 3, count: 16),
             mine: true, sentMs: 100, storedMs: 100, status: .sent,
             body: .image(caption: "Golden hour ✨", name: "test.jpg", width: 480, height: 600, gif: false, blurhash: ""),
-            replyAuthor: nil, replyId: nil, replyText: "", reactions: [], reacted: [], starred: false, pinned: false,
+            replyAuthor: nil, replyId: nil, replyStory: nil, replyText: "", reactions: [], reacted: [], starred: false, pinned: false,
             forwarded: false, downloaded: true, removed: false, edited: false, album: nil, albumIndex: 0, albumCount: 0, files: 1)
         try await capture("caption", MediaRevisionSheet(request: .init(message: entry, mode: .caption)) { _ in })
         let animation = NSMutableData()

@@ -103,6 +103,8 @@ struct MessageBubble: View {
     let latestMine: Bool
     var onReply: (MessageEntry) -> Void
     var onJump: (Data) -> Void
+    /// Opens the story a message answers, where one can be opened.
+    var onStory: ((StoryPlaylist) -> Void)? = nil
     var sendOrigin: CGRect? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceReactionMotion
     @Environment(\.sb) private var sb
@@ -124,6 +126,10 @@ struct MessageBubble: View {
                     .padding(.leading, 48)
                     .padding(.bottom, 2)
             }
+            if m.replyAuthor != nil && m.replyId == nil && !m.replyText.isEmpty && m.body != .deleted {
+                // About a story, which isn't in the chat: above the bubble, not a quote in it.
+                StoryReference(message: m, open: onStory)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 if m.mine { Spacer(minLength: 48) }
                 if group && !m.mine {
@@ -144,11 +150,7 @@ struct MessageBubble: View {
                         .padding(.horizontal, 12)
                         .padding(.top, 6)
                     }
-                    if m.replyAuthor != nil && m.replyId == nil && !m.replyText.isEmpty && m.body != .deleted {
-                        Label(m.replyText, systemImage: "arrowshape.turn.up.left")
-                            .font(.caption.weight(.medium)).foregroundStyle(bare ? sb.mutedFg : textInk)
-                            .padding(.horizontal, 6).padding(.top, 5).hugs()
-                    } else if let replyId = m.replyId, let replyAuthor = m.replyAuthor {
+                    if let replyId = m.replyId, let replyAuthor = m.replyAuthor {
                         Button { onJump(replyId) } label: {
                             QuoteCard(author: model.name(of: replyAuthor), authorId: replyAuthor, text: m.replyText.isEmpty ? "Message not found" : m.replyText, ink: textInk, under: fill, mine: m.mine)
                         }

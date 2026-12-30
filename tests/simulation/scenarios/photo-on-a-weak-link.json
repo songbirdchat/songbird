@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "photo-on-a-weak-link",
+  "seed": "71",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "link", "device": "mara.phone", "latency_ms": 180, "jitter_ms": 60, "loss_percent": 0, "kbps": 6000},
+    {"at_ms": 100, "op": "send_file", "from": "mara.phone", "to": "platform-six", "fixture": "platform-sign", "id": "photo", "bytes": 60000000},
+    {"at_ms": 35000, "op": "disconnect", "device": "mara.phone"},
+    {"at_ms": 45000, "op": "reconnect", "device": "mara.phone"},
+    {"at_ms": 46000, "op": "link", "device": "lia.phone", "latency_ms": 200, "jitter_ms": 80, "loss_percent": 0, "kbps": 8000},
+    {"at_ms": 130000, "op": "disconnect", "device": "lia.phone"},
+    {"at_ms": 140000, "op": "reconnect", "device": "lia.phone"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 1, "files_opened": 6, "files_refused": 0, "delivered_messages": 1, "eligible_pending_after_drain": 0}
+}

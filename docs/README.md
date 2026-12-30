@@ -5,6 +5,7 @@
 | Build and test a change | [Contributing](../CONTRIBUTING.md) · [Test suites](../tests/README.md) · [Mobile QA](qa/README.md) |
 | Implement a client | [Protocol](PROTOCOL.md) · [Wire codecs](../crates/proto/src/) · [Content schema](../crates/content/proto/content.proto) |
 | Review data exposure | [Threat model](THREAT_MODEL.md) · [Server field inventory](server-fields.toml) · [Security policy](../SECURITY.md) |
+| Simulate delivery | [Simulator, website engine and lab](simulation/README.md) · [Latest report](reports/2026-12-26-website-and-simulator.md) |
 | Run a deployment | [Infrastructure](../deploy/README.md) · [Runbooks](RUNBOOKS/README.md) · [Release checks](VERIFY.md) |
 
 ## Where to start
@@ -15,6 +16,8 @@
   check the [compatibility rules](PROTOCOL.md#12-versioning-and-compatibility-rules).
 - For performance work, select a [benchmark](../bench/README.md) and record
   the workload, environment and baseline before changing the implementation.
+- For a delivery, receipt or group change, run `cargo xtask sim verify` and add a
+  [scenario](../tests/simulation/scenarios/) for the case.
 - For a UI change, check [design tokens and accessibility](design/README.md)
   and record the affected journeys in the [QA matrix](qa/README.md).
 

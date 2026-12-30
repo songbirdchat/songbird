@@ -47,6 +47,9 @@ fn env(name: &str) -> Option<String> {
     v
 }
 
+/// One test at a time: they share the job streams, and each finishes the jobs it doesn't know.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Env {
     surreal: String,
     hot: String,
@@ -180,6 +183,7 @@ fn contains_id(hay: &[u8], id: &[u8; 16]) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn account_deletion_is_verified_across_every_store() {
+    let _turn = SERIAL.lock().await;
     let Some(e) = stack_env() else { return };
     let registry = registry(&e).await;
     let s3 = s3(&e);
@@ -518,6 +522,7 @@ async fn account_deletion_is_verified_across_every_store() {
 /// through `api`; the worker's `DeleteDevices` job runs; then every store is inspected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn device_removal_is_verified_across_every_store_and_spares_the_rest() {
+    let _turn = SERIAL.lock().await;
     let Some(e) = stack_env() else { return };
     let registry = registry(&e).await;
     let s3 = s3(&e);
@@ -805,6 +810,7 @@ async fn an_offline_device_receives_a_push_end_to_end() {
     use songbird_push_providers::apns::{Apns, ApnsConfig};
     use songbird_push_providers::test_support::{MockServer, TestCa, p256_pkcs8};
 
+    let _turn = SERIAL.lock().await;
     let Some(e) = stack_env() else { return };
     let registry = registry(&e).await;
     let s3 = s3(&e);
@@ -1083,6 +1089,7 @@ async fn job_latency() {
     use songbird_jobs::{ConsumeConfig, Job};
     use std::time::Instant;
 
+    let _turn = SERIAL.lock().await;
     let Some(e) = stack_env() else { return };
     let pct = |v: &mut Vec<Duration>, p: f64| {
         v.sort();

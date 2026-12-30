@@ -33,6 +33,7 @@ use tokio::sync::watch;
 
 use crate::Shared;
 use crate::bucket::Bucket;
+use crate::handover::Left;
 use crate::ordering::{Cursor, LiveAction};
 use crate::ws::Socket;
 
@@ -52,17 +53,22 @@ enum Exit {
 
 type Res<T = ()> = Result<T, Exit>;
 
-/// Runs one upgraded connection to completion.
+/// Runs one upgraded connection to completion. A device that authenticated comes back with what
+/// it confirmed, for [`crate::handover::settle`].
 pub(crate) async fn run<S, M, R>(
     mut ws: S,
     shared: Arc<Shared<M, R>>,
     drain: watch::Receiver<bool>,
     channel_binding: [u8; CHANNEL_BINDING_LEN],
-) where
+) -> Option<Left>
+where
     S: Socket,
     M: Mailbox,
     R: Router,
 {
+    // Before `Hello`: a device's later connections are opened later, whichever authenticates first.
+    let opened = shared.router.open();
+    let mut left = None;
     let exit = match authenticate(&mut ws, &shared, &channel_binding).await {
         Err(e) => e,
         Ok((device, last_acked)) => {
@@ -70,7 +76,8 @@ pub(crate) async fn run<S, M, R>(
                 live: shared.config.session.live_inbox,
                 ephemeral: shared.config.session.ephemeral_inbox,
             };
-            let inbox = shared.router.attach(device, sizes).await;
+            let attached_at_ms = now_ms();
+            let inbox = shared.router.attach_opened(device, sizes, opened).await;
             let conn = inbox.conn;
             shared.metrics.auth_ok.inc();
             let mut s = Session {
@@ -103,8 +110,18 @@ pub(crate) async fn run<S, M, R>(
                 window_full: false,
                 scratch: Vec::new(),
             };
-            let e = s.live(&mut ws, inbox, drain).await;
+            // Its `Auth` came after a newer connection's: that one keeps the device.
+            let e = if inbox.signals.is_replaced() {
+                Exit::Close(CloseCode::Replaced, None)
+            } else {
+                s.live(&mut ws, inbox, drain).await
+            };
             shared.router.detach(&device, conn).await;
+            left = Some(Left {
+                device,
+                acked: s.acked,
+                attached_at_ms,
+            });
             e
         }
     };
@@ -116,6 +133,7 @@ pub(crate) async fn run<S, M, R>(
         // Bounded by the WebSocket close timeout; a stuck peer cannot hold the task.
         let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(code.code(), &reason)).await;
     }
+    left
 }
 
 fn count_close<M: Mailbox, R: Router>(shared: &Shared<M, R>, code: CloseCode) {
@@ -276,12 +294,11 @@ impl<M: Mailbox, R: Router> Session<M, R> {
     /// Envelopes that may still be sent before the un-acked window is full (at most
     /// `max_unacked` sent and not acknowledged, like Signal's 256-message window).
     fn room(&self) -> u64 {
-        let in_flight = self.cursor.last_sent().saturating_sub(self.acked);
-        self.shared
-            .config
-            .session
-            .max_unacked
-            .saturating_sub(in_flight)
+        songbird_delivery_rules::window::room(
+            self.cursor.last_sent(),
+            self.acked,
+            self.shared.config.session.max_unacked,
+        )
     }
 
     fn safety_sweep_deadline(&self) -> Instant {

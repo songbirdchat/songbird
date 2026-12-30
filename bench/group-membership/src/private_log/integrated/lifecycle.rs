@@ -442,7 +442,7 @@ async fn refresh_prune_and_epoch_calls() {
         &mut ga,
         &a.mls.provider,
         &a.mls.signer,
-        &proposal,
+        &[&proposal],
         resolve(&dir),
     )
     .unwrap();
@@ -611,7 +611,7 @@ async fn refresh_prune_and_epoch_calls() {
         &mut ga,
         &a.mls.provider,
         &a.mls.signer,
-        &leave,
+        &[&leave],
         resolve(&dir),
     )
     .unwrap();
@@ -625,7 +625,7 @@ async fn refresh_prune_and_epoch_calls() {
     // Alone in the group, the sole admin can refresh without a helper.
     let body =
         leaves::refresh_admin(&mut ga, &a.mls.provider, &a.mls.signer, resolve(&dir)).unwrap();
-    assert!(Class::Members.matches(&G, 5, &body));
+    assert!(Class::Members.matches(&G, 5, &sealed(&body)));
 }
 
 fn hex_secret() -> String {
@@ -640,6 +640,7 @@ async fn rotate(
     body: &[u8],
     epoch: u64,
 ) -> Grants {
+    let body = &sealed(body);
     let next = Grants::generate().unwrap();
     let pos = Position {
         epoch,

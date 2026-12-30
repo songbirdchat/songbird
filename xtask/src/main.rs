@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 mod secret_scope;
 mod server_fields;
+mod sim;
 mod workflows;
 
 type Result<T = ()> = std::result::Result<T, String>;
@@ -51,6 +52,7 @@ cargo xtask <command>
   compose up|down|ps    docker compose for local development and CI integration tests
   autobahn              Autobahn WebSocket conformance suite against the delivery service's
                           WebSocket layer (docker or podman); fails on any unexpected result
+  sim <command>         the delivery simulator; `cargo xtask sim help` lists its commands
 ";
 
 const SERVICES: &[&str] = &["delivery", "api", "push", "worker", "calls", "billing"];
@@ -90,6 +92,7 @@ fn main() -> ExitCode {
         "dev-env" => dev_env(rest.iter().any(|a| a == "--force")),
         "compose" => compose(rest),
         "autobahn" => autobahn(rest),
+        "sim" => sim::run(rest),
         "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(())

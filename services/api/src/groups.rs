@@ -12,6 +12,8 @@ pub mod private_welcome;
 
 pub struct Groups {
     key: hmac::Key,
+    #[cfg(feature = "private-groups")]
+    waker: Option<crate::group_wake::GroupWaker>,
 }
 impl std::fmt::Debug for Groups {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -24,7 +26,24 @@ impl Groups {
         let k = common::derive(secret, b"group-fanout")?;
         Some(Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, k.as_ref()),
+            #[cfg(feature = "private-groups")]
+            waker: None,
         })
+    }
+
+    /// Tells `waker` of new entries worth a notice.
+    #[cfg(feature = "private-groups")]
+    #[must_use]
+    pub fn waking(mut self, waker: crate::group_wake::GroupWaker) -> Self {
+        self.waker = Some(waker);
+        self
+    }
+
+    #[cfg(feature = "private-groups")]
+    pub(crate) fn new_entry(&self, group: [u8; 16]) {
+        if let Some(waker) = &self.waker {
+            waker.entry(group);
+        }
     }
 }
 

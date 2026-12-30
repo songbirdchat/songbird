@@ -48,6 +48,8 @@ pub struct DeliveryMetrics {
     pub routes_offline: Counter,
     /// Of those, envelopes of `SILENT` sends: no wake-up.
     pub routes_silent: Counter,
+    /// Wake-ups for mail a device got but didn't confirm before its connection ended.
+    pub handover_wakes: Counter,
     /// ACKs processed (cumulative; deletes are batched by the mailbox).
     pub acks: Counter,
     /// Ephemeral events delivered to a session's lane.
@@ -210,6 +212,11 @@ impl DeliveryMetrics {
                 "delivery_routes_silent",
                 "Envelopes for devices without a session, sent silent (no wake-up)",
                 &self.routes_silent,
+            ),
+            (
+                "delivery_handover_wakes",
+                "Wake-ups for mail not confirmed before its connection ended",
+                &self.handover_wakes,
             ),
             (
                 "delivery_acks",

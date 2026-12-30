@@ -141,7 +141,7 @@ extension AccountJourneys {
         let frame = try XCTUnwrap(frames.first { $0.author == model.me })
         let bytes = try await core.storyMedia(author: frame.author, id: frame.id)
         XCTAssertTrue(try bytes == Data(contentsOf: lab.appendingPathComponent("post")))
-        let viewers = try await core.storyViewers(id: frame.id)
+        let viewers = try await core.storyActivity(id: frame.id)
         XCTAssertTrue(viewers.isEmpty)
         let shelf = model.gifShelf
         shelf.load()

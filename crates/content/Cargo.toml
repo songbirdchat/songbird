@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# Message status and receipt windows, shared with the browser simulator.
+songbird-chat-state.workspace = true
 # The attachment format's sizes are the server's grant arithmetic.
 songbird-proto.workspace = true
 # Account IDs in supervision policies.

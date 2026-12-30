@@ -32,11 +32,12 @@ fn keys(n: u8) -> Keys {
         edit: pk(n + 1),
         add: pk(n + 2),
         members: pk(n + 3),
+        ask: pk(n + 5),
         admin: pk(n + 4),
     }
 }
 fn public(k: Keys) -> Vec<u8> {
-    [k.read, k.post, k.edit, k.add, k.members, k.admin].concat()
+    [k.read, k.post, k.edit, k.add, k.members, k.ask, k.admin].concat()
 }
 fn signed_link(g: [u8; 16], expires: u64) -> Vec<u8> {
     let link = Link {
@@ -72,6 +73,10 @@ fn body(g: [u8; 16], class: Class, extra: &[u8]) -> Vec<u8> {
     ]);
     b.extend(extra);
     b.extend([1, 1, 1, 7]);
+    if class == Class::Members {
+        // What the members open. The service only sees that it is there.
+        b = songbird_proto::private_group::with_sealed(&[7; 64], &b).unwrap();
+    }
     b
 }
 fn create(g: [u8; 16]) -> Vec<u8> {
@@ -130,6 +135,16 @@ fn add(g: [u8; 16], request: Option<[u8; 32]>) -> Vec<u8> {
     )
 }
 
+/// The entry after `seq` in a new group: a post wakes phones, an edit does not.
+const fn first(seq: u64) -> Slot {
+    Slot {
+        epoch: 0,
+        rev: 0,
+        seq,
+        notify: seq == 0,
+    }
+}
+
 struct Vectors<'a> {
     r: &'a Registry,
     out: String,
@@ -175,16 +190,15 @@ async fn anonymous_log_over_http_registry_vectors() {
     v.run("create", create(g)).await;
     v.run("head", encode(HEAD, g, &[&READ])).await;
     v.run("unknown", encode(HEAD, g, &[&[0; 16]])).await;
-    v.run("wake", encode(WAKE, g, &[&ZERO, &READ, &[1; 65]]))
+    v.run("wake", encode(WAKE, g, &[&ZERO, &READ, &[1; ADDRESS_LEN]]))
         .await;
     let b = body(g, Class::Post, &[42; 32]);
     v.run(
         "post",
-        post(
+        entry(
+            POST,
             g,
-            0,
-            0,
-            0,
+            first(0),
             &sign(1, &statement(&g, 0, 0, 1, Class::Post, &b)),
             &b,
         ),
@@ -194,20 +208,28 @@ async fn anonymous_log_over_http_registry_vectors() {
     let b = body(g, Class::Edit, &[]);
     v.run(
         "edit",
-        encode(
+        entry(
             EDIT,
             g,
-            &[
-                &ZERO,
-                &ZERO,
-                &1u64.to_be_bytes(),
-                &sign(2, &statement(&g, 0, 0, 2, Class::Edit, &b)),
-                &b,
-            ],
+            first(1),
+            &sign(2, &statement(&g, 0, 0, 2, Class::Edit, &b)),
+            &b,
         ),
     )
     .await;
     v.run("edited", record(g, 0, 2, &READ)).await;
+    let b = body(g, Class::Ask, &[]);
+    v.run(
+        "ask",
+        ask(
+            g,
+            first(2),
+            &sign(6, &statement(&g, 0, 0, 3, Class::Ask, &b)),
+            &b,
+        ),
+    )
+    .await;
+    v.run("asked", record(g, 0, 3, &READ)).await;
     let b = body(g, Class::Members, &[]);
     let m = Change {
         class: Class::Members,
@@ -220,7 +242,7 @@ async fn anonymous_log_over_http_registry_vectors() {
             Position {
                 epoch: 0,
                 rev: 0,
-                seq: 2,
+                seq: 3,
             },
         )
         .unwrap();
@@ -232,7 +254,7 @@ async fn anonymous_log_over_http_registry_vectors() {
             &[
                 &ZERO,
                 &ZERO,
-                &2u64.to_be_bytes(),
+                &3u64.to_be_bytes(),
                 &sign(4, &input),
                 &public(m.next),
                 &sign(5, &input),
@@ -241,7 +263,7 @@ async fn anonymous_log_over_http_registry_vectors() {
         ),
     )
     .await;
-    v.run("rotated", record(g, 0, 3, &READ)).await;
+    v.run("rotated", record(g, 0, 4, &READ)).await;
 
     for (n, void) in [(37, true), (38, false)] {
         let g = [n; 16];

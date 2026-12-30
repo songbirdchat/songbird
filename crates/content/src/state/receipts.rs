@@ -64,23 +64,9 @@ pub struct Coalescer {
     marks: Vec<ReadMark>,
 }
 
-/// The batching window of 1:1 chats and groups up to [`LARGE_GROUP`] members.
-pub const WINDOW_MS: u64 = 1_000;
-/// The batching window of larger groups (load test: in a 1,024-member group it takes
-/// receipts from 66 % to 47 % of all envelopes when members chat in bursts).
-pub const LARGE_GROUP_WINDOW_MS: u64 = 10_000;
-/// Groups above this many members batch over [`LARGE_GROUP_WINDOW_MS`].
-pub const LARGE_GROUP: usize = 32;
-
-/// The batching window for a chat of `members` members (2 for a 1:1 chat).
-#[must_use]
-pub const fn window_for(members: usize) -> u64 {
-    if members > LARGE_GROUP {
-        LARGE_GROUP_WINDOW_MS
-    } else {
-        WINDOW_MS
-    }
-}
+pub use songbird_chat_state::receipts::{
+    LARGE_GROUP, LARGE_GROUP_WINDOW_MS, WINDOW_MS, window_for,
+};
 
 impl Coalescer {
     /// A coalescer with a batching window and the user's read-receipt setting.

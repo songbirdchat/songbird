@@ -30,6 +30,7 @@ mod delivery;
 mod emoji_use;
 mod endpoint;
 pub mod gif_shelf;
+mod group_wakes;
 mod groups;
 mod help;
 mod history;
@@ -38,6 +39,7 @@ mod kv;
 mod leaving;
 mod link;
 mod live;
+mod lookup;
 mod maps;
 mod media;
 mod net;
@@ -101,11 +103,12 @@ pub use crate::conversation::{
 };
 pub use crate::conversation::{MAX_OPTIONS, MAX_PAGE, MAX_QUESTION_CHARS, MAX_TEXT_CHARS};
 pub use crate::core::{
-    Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, StartError,
+    Account, Config, Core, CoreError, CoreEvent, Failure, Lifecycle, Runs, StartError,
 };
 pub use crate::delivery::{Delivery, Link, PROXY_WEB_DOMAINS, proxy_address};
 pub use crate::endpoint::{Endpoint, EndpointError};
-pub use crate::groups::{Change, GroupInfo, GroupKeyReview, GroupPolicy, Member};
+pub use crate::group_wakes::next_look;
+pub use crate::groups::{Change, GroupInfo, GroupKeyReview, GroupPolicy, Member, WayBack};
 pub use crate::groups::{
     MAX_ABOUT_CHARS as MAX_GROUP_ABOUT_CHARS, MAX_START_MEMBERS,
     MAX_TITLE_CHARS as MAX_GROUP_TITLE_CHARS,
@@ -135,7 +138,7 @@ pub use crate::plans::{
 pub use crate::platform::{Platform, PlatformError, VaultKey};
 pub use crate::prefs::ServerSettings;
 pub use crate::presence::{PresenceChoice, Seen};
-pub use crate::profile::{Known, MyProfile, StatusLine};
+pub use crate::profile::{Known, MyProfile, NO_NAME, StatusLine, first_word};
 pub use crate::profile::{MAX_ABOUT_CHARS, MAX_NAME_CHARS, MAX_STATUS_CHARS};
 pub use crate::scenes::{
     DEFAULT_PACK_STRENGTH, MAX_LIVE_SCENE_BYTES, MAX_LIVE_SCENE_SECS, MAX_SCENE_BYTES,

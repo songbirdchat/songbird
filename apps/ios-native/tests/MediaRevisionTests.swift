@@ -46,7 +46,7 @@ extension MediaRevisionTests {
         let owner = Data(repeating: 2, count: 16)
         var message = MessageEntry(chat: Data(repeating: 1, count: 16), author: owner, id: Data(repeating: 3, count: 16),
             mine: true, sentMs: 100, storedMs: 100, status: .sent, body: photo, replyAuthor: nil, replyId: nil,
-            replyText: "", reactions: [], reacted: [], starred: false, pinned: false, forwarded: false, downloaded: true,
+            replyStory: nil, replyText: "", reactions: [], reacted: [], starred: false, pinned: false, forwarded: false, downloaded: true,
             removed: false, edited: false, album: nil, albumIndex: 0, albumCount: 0, files: 1)
         func allowed(_ mode: RevisionMode, _ now: UInt64 = 100) -> Bool {
             message.allowsRevision(mode, owner: owner, at: now)

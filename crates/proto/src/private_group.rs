@@ -28,10 +28,17 @@ pub const ADD_RECORD: &[u8; 4] = b"PG1A";
 pub const MEMBERS_RECORD: &[u8; 4] = b"PG1M";
 pub const POST_RECORD: &[u8; 4] = b"PG1P";
 pub const EDIT_RECORD: &[u8; 4] = b"PG1E";
+/// What someone who may not write asks the admins for.
+pub const ASK_RECORD: &[u8; 4] = b"PG1R";
 pub const VOID: &[u8] = b"songbird private group void v1\0";
 pub const REPAIR: &[u8] = b"songbird private group repair v1\0";
 pub const MAX_ENTRY: usize = 4 << 20;
 pub const MAX_POST: usize = 256 << 10;
+/// A request to the admins. Apps make every one the same length.
+pub const MAX_ASK: usize = 24 << 10;
+/// The public halves of a group's permission keys: post, edit, add, members, ask, admin.
+pub const KEYS: usize = 6;
+pub const KEYS_LEN: usize = KEYS * 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -39,6 +46,8 @@ pub enum Class {
     Edit,
     Add,
     Members,
+    /// The one entry that everyone in the group may write.
+    Ask,
 }
 impl Class {
     #[must_use]
@@ -48,12 +57,13 @@ impl Class {
             Self::Edit => 2,
             Self::Add => 3,
             Self::Members => 4,
+            Self::Ask => 5,
         }
     }
     #[must_use]
     pub const fn content_type(self) -> u8 {
         match self {
-            Self::Post | Self::Edit => mls::CONTENT_APPLICATION,
+            Self::Post | Self::Edit | Self::Ask => mls::CONTENT_APPLICATION,
             Self::Add | Self::Members => 3,
         }
     }
@@ -80,6 +90,7 @@ impl Class {
     /// Extract the signed handles from an already validated change.
     #[must_use]
     pub fn change_handles(self, body: &[u8]) -> Option<&[[u8; 16]]> {
+        let body = split_sealed(body).map_or(body, |(_, change)| change);
         let commit = unbundle(body).map_or(body, |(_, commit)| commit);
         self.handles(mls::private_parts(commit).ok()?.1)
     }
@@ -88,24 +99,36 @@ impl Class {
     /// must still validate the actual MLS operation and the author's role.
     #[must_use]
     pub fn matches(self, group: &[u8; 16], epoch: u64, msg: &[u8]) -> bool {
-        let limit = if self.content_type() == mls::CONTENT_APPLICATION {
-            MAX_POST
-        } else {
-            MAX_ENTRY
+        let limit = match self {
+            Self::Post | Self::Edit => MAX_POST,
+            Self::Ask => MAX_ASK,
+            Self::Add | Self::Members => MAX_ENTRY,
         };
         if msg.len() > limit {
             return false;
         }
+        let msg = match self {
+            Class::Add | Class::Members if msg.starts_with(SEALED) => match split_sealed(msg) {
+                Some((_, change)) => change,
+                None => return false,
+            },
+            // Without new keys nobody could write in the group any more.
+            Class::Members => return false,
+            _ => msg,
+        };
         let msg = if self == Class::Members && msg.starts_with(BUNDLE) {
-            let Some((proposal, commit)) = unbundle(msg) else {
+            let Some((proposals, commit)) = unbundle(msg) else {
                 return false;
             };
-            if !mls::private_parts(proposal).is_ok_and(|(p, aad)| {
-                p.group == *group
-                    && p.epoch == epoch
-                    && p.content_type == 2
-                    && aad == [VERSION, self.code()]
-            }) {
+            let asked = |proposal: &&[u8]| {
+                mls::private_parts(proposal).is_ok_and(|(p, aad)| {
+                    p.group == *group
+                        && p.epoch == epoch
+                        && p.content_type == 2
+                        && aad == [VERSION, self.code()]
+                })
+            };
+            if !proposals.iter().all(asked) {
                 return false;
             }
             commit
@@ -121,20 +144,72 @@ impl Class {
     }
 }
 
-/// A referenced self-update or departure proposal travels with the commit.
-/// Both are encrypted MLS messages under the same epoch.
-pub const BUNDLE: &[u8; 4] = b"PG1B";
+/// What the members need to follow a change, sealed for them, goes in front of it: the devices
+/// that an Add brings in, or the new permission keys of any other change. The service sees
+/// their length and nothing else.
+pub const SEALED: &[u8; 4] = b"PG1K";
+pub const MAX_SEALED_KEYS: usize = 2 << 20;
+
 #[must_use]
-pub fn unbundle(input: &[u8]) -> Option<(&[u8], &[u8])> {
+pub fn with_sealed(sealed: &[u8], change: &[u8]) -> Option<Vec<u8>> {
+    let n = u32::try_from(sealed.len()).ok()?;
+    let body = [SEALED.as_slice(), &n.to_be_bytes(), sealed, change].concat();
+    split_sealed(&body).is_some().then_some(body)
+}
+
+/// The sealed part of a change, and the change.
+#[must_use]
+pub fn split_sealed(body: &[u8]) -> Option<(&[u8], &[u8])> {
+    if body.len() > MAX_ENTRY {
+        return None;
+    }
+    let (len, rest) = body.strip_prefix(SEALED)?.split_first_chunk()?;
+    let n = usize::try_from(u32::from_be_bytes(*len)).ok()?;
+    if !(1..=MAX_SEALED_KEYS).contains(&n) || n >= rest.len() {
+        return None;
+    }
+    rest.split_at_checked(n)
+}
+
+/// The self-updates and departures that members asked for travel with the commit that makes
+/// them. All of them are encrypted MLS messages under the same epoch.
+pub const BUNDLE: &[u8; 4] = b"PG1B";
+pub const MAX_PROPOSALS: usize = 32;
+
+#[must_use]
+pub fn bundle(proposals: &[&[u8]], commit: &[u8]) -> Option<Vec<u8>> {
+    let mut out = BUNDLE.to_vec();
+    out.push(u8::try_from(proposals.len()).ok()?);
+    for p in proposals {
+        out.extend(u32::try_from(p.len()).ok()?.to_be_bytes());
+        out.extend(*p);
+    }
+    out.extend(commit);
+    unbundle(&out).is_some().then_some(out)
+}
+
+/// The proposals, and the commit.
+#[must_use]
+pub fn unbundle(input: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
     if input.len() > MAX_ENTRY {
         return None;
     }
-    let (len, body) = input.strip_prefix(BUNDLE)?.split_first_chunk()?;
-    let n = usize::try_from(u32::from_be_bytes(*len)).ok()?;
-    if !(1..=MAX_POST).contains(&n) || n >= body.len() {
+    let (n, mut rest) = input.strip_prefix(BUNDLE)?.split_first()?;
+    if !(1..=MAX_PROPOSALS).contains(&usize::from(*n)) {
         return None;
     }
-    body.split_at_checked(n)
+    let mut proposals = Vec::with_capacity(usize::from(*n));
+    for _ in 0..*n {
+        let (len, body) = rest.split_first_chunk()?;
+        let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
+        if !(1..=MAX_POST).contains(&len) {
+            return None;
+        }
+        let (proposal, more) = body.split_at_checked(len)?;
+        proposals.push(proposal);
+        rest = more;
+    }
+    (!rest.is_empty()).then_some((proposals, rest))
 }
 
 /// The signed input for one slot. All fields before the final payload are fixed width.
@@ -186,11 +261,47 @@ mod tests {
     #[test]
     fn proposal_bundles_are_bounded_and_require_both_frames() {
         for n in [0u32, 1, 32, 262_145, u32::MAX] {
-            let bytes = [BUNDLE.as_slice(), &n.to_be_bytes(), &[0; 32]].concat();
+            let bytes = [BUNDLE.as_slice(), &[1], &n.to_be_bytes(), &[0; 32]].concat();
             assert_eq!(unbundle(&bytes).is_some(), n == 1);
             assert!(!Class::Members.matches(&[1; 16], 0, &bytes));
             assert!(!Class::Add.matches(&[1; 16], 0, &bytes));
         }
+        let all = [&b"one"[..], b"two", b"three"];
+        let bytes = bundle(&all, b"commit").unwrap();
+        assert_eq!(unbundle(&bytes), Some((all.to_vec(), &b"commit"[..])));
+        for n in 0..bytes.len() - 5 {
+            assert!(unbundle(&bytes[..n]).is_none());
+        }
+        assert!(bundle(&[], b"commit").is_none());
+        assert!(bundle(&all, b"").is_none());
+        assert!(bundle(&[&b"p"[..]; MAX_PROPOSALS], b"commit").is_some());
+        assert!(bundle(&[&b"p"[..]; MAX_PROPOSALS + 1], b"commit").is_none());
+    }
+
+    #[test]
+    fn a_change_of_members_brings_its_keys_and_an_add_may_bring_devices() {
+        let commit = |class: Class| {
+            let mut b = vec![0, 1, 0, 2, 16];
+            b.extend([7; 16]);
+            b.extend(3u64.to_be_bytes());
+            b.extend([3, 2, VERSION, class.code(), 1, 1, 1, 2]);
+            b
+        };
+        for (class, bare) in [(Class::Add, true), (Class::Members, false)] {
+            let change = commit(class);
+            assert_eq!(class.matches(&[7; 16], 3, &change), bare);
+            let body = with_sealed(b"sealed", &change).unwrap();
+            assert!(class.matches(&[7; 16], 3, &body));
+            assert!(!class.matches(&[7; 16], 4, &body));
+            assert_eq!(split_sealed(&body), Some((&b"sealed"[..], &change[..])));
+            assert_eq!(class.change_handles(&body).map(<[_]>::len), Some(0));
+            for n in 0..body.len() {
+                assert!(!class.matches(&[7; 16], 3, &body[..n]));
+            }
+        }
+        assert!(with_sealed(b"", b"change").is_none());
+        assert!(with_sealed(b"sealed", b"").is_none());
+        assert!(with_sealed(&vec![0; MAX_SEALED_KEYS + 1], b"change").is_none());
     }
 
     #[test]

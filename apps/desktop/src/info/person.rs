@@ -389,9 +389,8 @@ impl Render for Person {
             .as_ref()
             .map(|c| c.title.clone())
             .filter(|title| !title.is_empty())
-            .or_else(|| (!known.name.is_empty()).then(|| known.name.clone()))
-            .or_else(|| (!known.username.is_empty()).then(|| known.username.clone()))
-            .unwrap_or_else(|| "Songbird user".to_owned())
+            .or_else(|| known.shown().map(str::to_owned))
+            .unwrap_or_else(|| songbird_session::NO_NAME.to_owned())
             .into();
         let first: SharedString = first_word(&name).to_owned().into();
         let saved: Option<SavedContact> = if known.username.is_empty() {

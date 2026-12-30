@@ -103,14 +103,7 @@ pub fn content(c: &Content) -> R {
         Some(Body::Story(s)) => story(s),
         Some(Body::StoryResponse(r)) => {
             id(&r.id, "story_response.id")?;
-            check(
-                if r.like.is_some() {
-                    r.text.is_empty()
-                } else {
-                    !r.text.trim().is_empty() && r.text.len() <= 1024
-                },
-                "story_response.body",
-            )
+            check(r.like.is_some(), "story_response.like")
         }
         Some(Body::StoryView(id) | Body::StoryDelete(id)) => check(id.len() == 16, "story.id"),
         Some(Body::Typing(t)) => opt_id(&t.group_id, "typing.group_id"),

@@ -1,6 +1,8 @@
 //! Group and channel administration. Private groups enroll each device
 //! through a sealed Welcome and track the verified log in its own store.
 
+use std::time::Duration;
+
 use songbird_groups::roles::{FLAG_APPROVAL, Role};
 use songbird_types::AccountId;
 
@@ -115,39 +117,257 @@ pub struct Change {
     pub text: String,
 }
 
-pub(crate) async fn catch_up(actor: &Actor, g: [u8; 16]) -> bool {
+/// When reading groups must stop: a notification pass has seconds, and gives the store back at
+/// once when the app wants it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Limit {
+    until: Option<tokio::time::Instant>,
+    cut: Option<tokio::sync::watch::Receiver<bool>>,
+    reads_only: bool,
+}
+
+impl Limit {
+    /// The app itself: no hurry.
+    pub(crate) fn none() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn new(
+        until: tokio::time::Instant,
+        cut: &tokio::sync::watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            until: Some(until),
+            cut: Some(cut.clone()),
+            reads_only: false,
+        }
+    }
+
+    /// Only reads: what this device has to say to a group waits for the next time.
+    pub(crate) fn reads_only() -> Self {
+        Self {
+            reads_only: true,
+            ..Self::default()
+        }
+    }
+
+    /// The same limit, and only reads ([`Self::reads_only`]).
+    pub(crate) fn reading(mut self) -> Self {
+        self.reads_only = true;
+        self
+    }
+
+    /// Whether to stop now.
+    pub(crate) fn is_reached(&self) -> bool {
+        self.until.is_some_and(|t| tokio::time::Instant::now() >= t)
+            || self.cut.as_ref().is_some_and(|c| *c.borrow())
+    }
+
+    /// Waits until it is time to stop.
+    pub(crate) async fn reached(mut self) {
+        let late = async {
+            match self.until {
+                Some(t) => tokio::time::sleep_until(t).await,
+                None => std::future::pending().await,
+            }
+        };
+        let cut = async {
+            let told = match &mut self.cut {
+                Some(c) => c.wait_for(|cut| *cut).await.is_ok(),
+                None => false,
+            };
+            if !told {
+                std::future::pending::<()>().await; // nobody could, or can any more
+            }
+        };
+        tokio::select! {
+            () = late => {}
+            () = cut => {}
+        }
+    }
+}
+
+/// Reads what is new in `g`; answers whether there was something. Stopped at `limit`, it leaves
+/// the group as a process ended at that moment would: what was read is kept, the rest is read
+/// next time.
+pub(crate) async fn catch_up(actor: &Actor, g: [u8; 16], limit: &Limit) -> bool {
+    look(actor, g, limit).await == Look::News
+}
+
+/// What a look at one group came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    News,
+    Nothing,
+    /// The server didn't answer: there may be news.
+    Unread,
+}
+
+impl From<songbird_app_core::Result<bool>> for Look {
+    fn from(read: songbird_app_core::Result<bool>) -> Self {
+        match read {
+            Ok(true) => Self::News,
+            Err(songbird_app_core::Error::Network) => Self::Unread,
+            Ok(false) | Err(_) => Self::Nothing,
+        }
+    }
+}
+
+async fn look(actor: &Actor, g: [u8; 16], limit: &Limit) -> Look {
+    let limit = limit.clone();
     actor
         .run(move |m| {
             Box::pin(async move {
-                if m.has_private_group(g).unwrap_or(false) {
-                    m.refresh_private_group(g).await.unwrap_or(false)
-                } else {
-                    false
+                if !m.has_private_group(g).unwrap_or(false) {
+                    return Look::Nothing;
+                }
+                let reads_only = limit.reads_only;
+                tokio::select! {
+                    biased;
+                    () = limit.reached() => Look::Nothing,
+                    news = async {
+                        if reads_only {
+                            m.look_at_private_group(g).await
+                        } else {
+                            m.refresh_private_group(g).await
+                        }
+                    } => news.into(),
                 }
             })
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(Look::Nothing)
 }
 
+/// The most passes over the groups after one connect.
+const PASSES: usize = 32;
+
 /// Recover locally verified invitations and follow the private logs.
-pub(crate) async fn sync(actor: &Actor) -> bool {
-    let ids = actor
-        .with(|m| {
-            let _ = m.retry_private_invitations();
-            m.private_group_ids()
+pub(crate) async fn sync(actor: &Actor, limit: &Limit) -> bool {
+    let ids = private_groups(actor, &[], limit).await;
+    read_all(actor, ids, limit).await.0
+}
+
+/// How long after a look the groups that couldn't be read are looked at again.
+const AGAIN: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// After a push: as [`sync`], the groups in `first` before the others, because there may be no
+/// time for all. A push comes once, so a group the server didn't answer for is looked at again
+/// until it does, unless `enough` says that there is something to show already.
+pub(crate) async fn sync_woken(
+    actor: &Actor,
+    first: &[[u8; 16]],
+    limit: &Limit,
+    enough: impl Fn() -> bool,
+) -> bool {
+    let ids = private_groups(actor, first, limit).await;
+    read_until_answered(actor, ids, limit, enough).await.0
+}
+
+/// What a device does that nothing woke ([`crate::Core::look`]): reads the groups it is in, and
+/// only reads. An invitation it holds waits for the app. Answers whether there was anything
+/// new, and whether the server answered for any.
+pub(crate) async fn sync_unasked(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> (bool, bool) {
+    let limit = limit.clone().reading();
+    let mut ids = joined(actor).await;
+    first_ones_first(&mut ids, first);
+    let groups = ids.len();
+    let (news, unread) = read_until_answered(actor, ids, &limit, || false).await;
+    (news, groups == 0 || unread.len() < groups)
+}
+
+/// Reads `ids`, and again those the server didn't answer for. Answers whether there was
+/// anything new, and the groups still unread.
+async fn read_until_answered(
+    actor: &Actor,
+    ids: Vec<[u8; 16]>,
+    limit: &Limit,
+    enough: impl Fn() -> bool,
+) -> (bool, Vec<[u8; 16]>) {
+    let (mut news, mut unread) = read_all(actor, ids, limit).await;
+    for wait in AGAIN {
+        if unread.is_empty() || enough() {
+            break;
+        }
+        log::info!("{} private groups couldn't be read yet", unread.len());
+        tokio::select! {
+            () = limit.clone().reached() => break,
+            () = tokio::time::sleep(wait) => {}
+        }
+        let (more, left) = read_all(actor, unread, limit).await;
+        news |= more;
+        unread = left;
+    }
+    (news, unread)
+}
+
+/// The private groups this device is in.
+pub(crate) async fn joined(actor: &Actor) -> Vec<[u8; 16]> {
+    let ids = actor.with(|m| m.private_group_ids()).await;
+    ids.ok().and_then(Result::ok).unwrap_or_default()
+}
+
+/// `ids` with those in `first` before the others, in its order.
+fn first_ones_first(ids: &mut [[u8; 16]], first: &[[u8; 16]]) {
+    ids.sort_by_key(|g| first.iter().position(|f| f == g).unwrap_or(usize::MAX));
+}
+
+/// This device's private groups, those in `first` before the others.
+async fn private_groups(actor: &Actor, first: &[[u8; 16]], limit: &Limit) -> Vec<[u8; 16]> {
+    let l = limit.clone();
+    let mut ids = actor
+        .run(move |m| {
+            Box::pin(async move {
+                // Each invitation is taken up in one step of the store, so cutting this short
+                // loses nothing.
+                tokio::select! {
+                    biased;
+                    () = l.reached() => {}
+                    _ = m.retry_private_invitations() => {}
+                }
+                m.private_group_ids()
+            })
         })
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
-    let mut changed = false;
-    for g in ids {
-        // Yield the writer between groups. Failure in one group cannot
-        // prevent another group from recovering after a reconnect.
-        changed |= catch_up(actor, g).await;
+    first_ones_first(&mut ids, first);
+    ids
+}
+
+/// Reads `ids` until there is nothing new; answers whether there was something, and the groups
+/// that couldn't be read.
+async fn read_all(actor: &Actor, mut ids: Vec<[u8; 16]>, limit: &Limit) -> (bool, Vec<[u8; 16]>) {
+    // A pass reads at most 64 entries of each group. Go over those that had something new again,
+    // so that a long absence is caught up now and not 64 entries at a time by the foreground poll.
+    let (mut changed, mut unread) = (false, Vec::new());
+    for _ in 0..PASSES {
+        let mut more = Vec::new();
+        for g in ids {
+            // Yield the writer between groups. Failure in one group cannot
+            // prevent another group from recovering after a reconnect.
+            if limit.is_reached() {
+                return (changed || !more.is_empty(), unread);
+            }
+            match look(actor, g, limit).await {
+                Look::News => more.push(g),
+                Look::Unread => unread.push(g),
+                Look::Nothing => {}
+            }
+        }
+        if more.is_empty() {
+            break;
+        }
+        changed = true;
+        ids = more;
     }
-    changed
+    (changed, unread)
 }
 
 /// A change log line in words.
@@ -241,7 +461,7 @@ impl std::fmt::Debug for GroupKeyReview {
 
 fn reviews(m: &crate::actor::Core) -> songbird_app_core::Result<Vec<GroupKeyReview>> {
     let locked: Vec<String> = kv::get_or_default(&m.store, kv::key::LOCKED);
-    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+    let names = profile::people(m);
     let mut list: Vec<_> = m
         .private_key_reviews()?
         .into_iter()
@@ -296,7 +516,110 @@ fn reviews(m: &crate::actor::Core) -> songbird_app_core::Result<Vec<GroupKeyRevi
     Ok(list)
 }
 
+/// The way back into a group whose messages this device missed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WayBack {
+    /// A message asking to be added again is ready in the chat with this person. It is sent
+    /// only by the user.
+    Ask {
+        /// Who can do it.
+        account: [u8; 16],
+        /// Their name.
+        name: String,
+    },
+    /// This account's other device can do it: its own entry in the member list, "Add again".
+    OtherDevice,
+    /// Nobody can: a new group is needed.
+    NewGroup,
+}
+
+/// The note a returning member can send, `title` being the group's.
+fn asking(title: &str) -> String {
+    format!(
+        "Hi, I was away for more than 30 days and can’t read new messages in “{title}”. Could \
+         you add me again? Open the group’s info, tap my name and choose “Add again”."
+    )
+}
+
+fn way_back(m: &crate::actor::Core, gid: [u8; 16]) -> songbird_app_core::Result<WayBack> {
+    let me = m.local().account;
+    let helpers = m.private_helpers(gid)?;
+    let people: Vec<[u8; 16]> = helpers.iter().copied().filter(|a| *a != me).collect();
+    // Someone this account already talks to, else whoever has the most say.
+    let known: Vec<[u8; 16]> = m.store.chats()?.into_iter().map(|c| c.id).collect();
+    let account = people
+        .iter()
+        .find(|a| known.contains(a))
+        .or(people.first())
+        .copied();
+    Ok(match account {
+        Some(account) => WayBack::Ask {
+            account,
+            name: profile::display_name(&profile::people(m), &account),
+        },
+        None if helpers.contains(&me) => WayBack::OtherDevice,
+        None => WayBack::NewGroup,
+    })
+}
+
 impl Core {
+    /// How to get back into a group this device missed messages of.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn way_back(&self, gid: [u8; 16]) -> Result<WayBack, CoreError> {
+        Ok(self
+            .session()?
+            .actor
+            .with(move |m| way_back(m, gid))
+            .await??)
+    }
+
+    /// [`Self::way_back`], with a note ready to send in the chat with whoever can help. An
+    /// unsent draft there is kept, and the note is not added twice.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn ask_to_return(&self, gid: [u8; 16]) -> Result<WayBack, CoreError> {
+        let s = self.session()?;
+        let way = s
+            .actor
+            .with(move |m| -> songbird_app_core::Result<WayBack> {
+                let way = way_back(m, gid)?;
+                if let WayBack::Ask { account, .. } = &way {
+                    let note = asking(&m.group_title(&gid)?);
+                    let drafts: std::collections::HashMap<String, String> =
+                        kv::get_or_default(&m.store, kv::key::DRAFTS);
+                    let draft = match drafts.get(&wire::hex(account)) {
+                        Some(old) if old.contains(&note) => old.clone(),
+                        Some(old) => format!("{old}\n{note}"),
+                        None => note,
+                    };
+                    crate::chats::save_draft(m, *account, draft)?;
+                }
+                Ok(way)
+            })
+            .await??;
+        self.shared().views.touch();
+        Ok(way)
+    }
+
+    /// Takes a member out and invites them again with fresh keys: for someone who was away for
+    /// more than 30 days. For this account it does so with its other devices. If this device
+    /// stops half-way, it finishes when it runs again.
+    ///
+    /// # Errors
+    /// [`CoreError`].
+    pub async fn add_again(&self, gid: [u8; 16], account: [u8; 16]) -> Result<(), CoreError> {
+        let s = self.session()?;
+        let done = s
+            .actor
+            .run(move |m| Box::pin(async move { m.add_again(gid, account).await }))
+            .await?;
+        self.shared().views.touch();
+        Ok(done?)
+    }
+
     /// Inspect pending invitations and additions without contacting the directory.
     ///
     /// # Errors
@@ -514,7 +837,7 @@ impl Core {
         Ok(s.actor
             .with(move |m| {
                 let me = m.local().account;
-                let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+                let names = profile::people(m);
                 let roles = m.group_roles(&gid)?;
                 let my = AccountId::from_bytes(me);
                 let mut members: Vec<Member> = m
@@ -539,6 +862,8 @@ impl Core {
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
                 let p = roles.policy;
+                // Nothing can be changed with keys the group may no longer use.
+                let current = !crate::conversation::missed(m, gid)?;
                 let removal_pending = m.private_removal_pending(gid)?;
                 let missing_devices = if !removal_pending && m.has_private_group(gid)? {
                     let devices = m.group_devices(&gid)?;
@@ -577,9 +902,9 @@ impl Core {
                     } else {
                         m.group_link(&gid)?
                     },
-                    may_edit: roles.may_edit_info(&my),
-                    may_manage_links: roles.may_manage_links(&my),
-                    may_moderate: roles.may_delete_others(&my),
+                    may_edit: current && roles.may_edit_info(&my),
+                    may_manage_links: current && roles.may_manage_links(&my),
+                    may_moderate: current && roles.may_delete_others(&my),
                     receipts: m.group_sends_receipts(&gid),
                     members,
                 })
@@ -834,7 +1159,7 @@ impl Core {
                 Box::pin(async move {
                     let me = m.local().account;
                     let log = m.change_log(&gid)?;
-                    let names: Names = kv::get_or_default(&m.store, kv::key::NAMES);
+                    let names = profile::people(m);
                     Ok::<_, songbird_app_core::Error>(
                         log.iter()
                             .map(|c| Change {

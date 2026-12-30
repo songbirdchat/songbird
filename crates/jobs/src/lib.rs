@@ -1,4 +1,4 @@
-//! Background jobs: Valkey Streams on `valkey-jobs`, sealed, IDs only.
+//! Background jobs: Valkey Streams on `valkey-jobs`, sealed; IDs and sealed push addresses only.
 //!
 //! - [`job`]: what a job says ([`Work`]) and how it is sealed before it reaches Valkey.
 //! - [`queue`]: streams, consumer groups, retries with backoff, reclaiming stuck jobs, dead
@@ -16,7 +16,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use job::{Job, JobError, ObjectKey, Work};
+pub use job::{Job, JobError, ObjectKey, WakeAddress, Work};
 pub use queue::{Delivery, Outcome, Queue, QueueConfig, QueueError, QueueStats, Stream};
 use songbird_types::JobId;
 use tokio::sync::watch;

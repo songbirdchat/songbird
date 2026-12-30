@@ -550,7 +550,8 @@ impl Render for Group {
                 if m.role != GroupRole::Member {
                     r = r.subtitle(role_label(m.role));
                 }
-                if !m.me {
+                // An admin's own entry brings back their other devices.
+                if !m.me || is_admin(my_role) {
                     let member = m.clone();
                     let this = cx.weak_entity();
                     r = r.on_click(move |_, window, cx| {
@@ -855,12 +856,37 @@ impl Render for MemberSheet {
                 })
                 .into_any_element(),
         ];
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .pb_4()
-            .child(head)
-            .child(group(first_rows, INSET_TILE, l));
+        let mut body = div().flex().flex_col().pb_4().child(head);
+        let mine = self.member.me;
+        let again = |page: WeakEntity<Group>| {
+            let done = if mine {
+                "Your other devices were added again".to_owned()
+            } else {
+                format!("{first} was added again")
+            };
+            row("member-again", "Add again")
+                .tile(Icon::UserPlus)
+                .subtitle(if mine {
+                    "For your other device, if it was away for more than 30 days and can’t read \
+                     new messages."
+                } else {
+                    "For someone who was away for more than 30 days and can’t read new messages."
+                })
+                .on_click(move |_, window, cx| {
+                    overlay::close_sheet(window, cx);
+                    change_group(
+                        page.clone(),
+                        done.clone().into(),
+                        cx,
+                        move |core| async move { core.add_again(chat, account).await },
+                    );
+                })
+                .into_any_element()
+        };
+        if mine {
+            return body.child(group(vec![again(self.page.clone())], INSET_TILE, l));
+        }
+        body = body.child(group(first_rows, INSET_TILE, l));
         if is_admin(self.my_role) && role != GroupRole::Owner {
             let mut rows: Vec<AnyElement> = Vec::new();
             if is_admin(role) {
@@ -906,6 +932,7 @@ impl Render for MemberSheet {
                         .into_any_element(),
                 );
             }
+            rows.push(again(self.page.clone()));
             let (page, shown) = (self.page.clone(), name.clone());
             rows.push(
                 row("member-remove", "Remove from group")

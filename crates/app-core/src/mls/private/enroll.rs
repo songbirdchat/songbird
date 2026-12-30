@@ -128,7 +128,16 @@ pub fn accept(
     message: &Decrypted,
     lookup: impl Fn(&Id, &Id) -> Option<[u8; 32]>,
 ) -> Result<Id> {
-    accept_with(store, pool, local, signer, message, lookup, |_| Ok(()))
+    accept_with(
+        store,
+        pool,
+        local,
+        signer,
+        message,
+        lookup,
+        |_, _| Ok(()),
+        |_| Ok(()),
+    )
 }
 
 struct Header<'a> {
@@ -139,6 +148,8 @@ struct Header<'a> {
     seq: u64,
     public: super::Public,
     title: &'a str,
+    /// The state this device last verified, when it missed entries since.
+    replaces: Option<Checkpoint>,
 }
 fn verify_readmission(floor: &[u8], counters: [u64; 3]) -> Result<()> {
     let mut r = Reader::new(floor);
@@ -175,7 +186,6 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     let g = r.array()?;
     if g == [0; 16]
         || r.array()? != local.device
-        || store.secret(&Checkpoint::store_key(g))?.is_some()
         || store.secret(&super::bootstrap::name(g))?.is_some()
     {
         return Err(Error::Verify);
@@ -191,10 +201,25 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     } else {
         (1, 1, 1)
     };
+    let replaces = if store.secret(&Checkpoint::store_key(g))?.is_some() {
+        let cp = Checkpoint::load(g, store)?.checkpoint;
+        // Never an older one, nor the one this device joined with.
+        if !later || epoch <= cp.epoch || rev <= cp.rev || seq <= cp.seq {
+            return Err(Error::Verify);
+        }
+        // The group's log says whether this device was removed, or missed that it was. Until
+        // then the invitation waits.
+        if super::gap::found(store, g)? != Some(super::gap::Gap::Certain) {
+            return Err(Error::KeysPending);
+        }
+        Some(cp)
+    } else {
+        None
+    };
     if let Some(floor) = store.secret(&format!("pg1-left-{}", hex(&g)))? {
         verify_readmission(&floor, [epoch, rev, seq])?;
     }
-    let mut public = [[0; 32]; 5];
+    let mut public = [[0; 32]; songbird_proto::private_group::KEYS];
     for key in &mut public {
         *key = r.array()?;
     }
@@ -210,6 +235,7 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
         seq,
         public,
         title,
+        replaces,
     })
 }
 
@@ -219,7 +245,11 @@ pub(super) fn preview<'a>(
     local: &Local,
 ) -> Result<(Id, &'a str, &'a [u8])> {
     let mut r = Reader::new(body);
-    let h = header(&mut r, store, local)?;
+    let h = match header(&mut r, store, local) {
+        // It waits for the group's log, not for a person's review.
+        Err(Error::KeysPending) => return Err(Error::Verify),
+        other => other?,
+    };
     let dir = r.bytes32(MAX_ENTRIES * 128)?;
     if r.bytes32(MAX_ENTRY)?.is_empty() || r.rest().is_empty() {
         return Err(Error::Malformed);
@@ -227,6 +257,13 @@ pub(super) fn preview<'a>(
     Ok((h.g, h.title, dir))
 }
 
+/// `made` gets the group as the invitation has it, and the key that reads it, before anything
+/// is stored: an invitation to a group that exists comes before the change that adds this device.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one check after another; the store, the keys and what each step may do"
+)]
 pub(crate) fn accept_with(
     store: &Store,
     pool: &mut DeviceProvider,
@@ -234,6 +271,7 @@ pub(crate) fn accept_with(
     signer: &DeviceSigner,
     message: &Decrypted,
     lookup: impl Fn(&Id, &Id) -> Option<[u8; 32]>,
+    made: impl FnOnce(&Checkpoint, Zeroizing<Id>) -> Result<()>,
     persist: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
 ) -> Result<Id> {
     if message.plaintext.len() > MAX_ENTRY || message.device == local.device {
@@ -248,6 +286,7 @@ pub(crate) fn accept_with(
         seq,
         public,
         title,
+        replaces,
     } = header(&mut r, store, local)?;
     let dir = Directory::decode(r.bytes32(MAX_ENTRIES * 128)?, lookup)?;
     if dir.resolve(&local.device, signer.public()) != Some(AccountId::from_bytes(local.account)) {
@@ -302,14 +341,18 @@ pub(crate) fn accept_with(
     }
     let grant = view.grant(local.device, public)?;
     let (keys, offer) = super::admission::unpack(&grant, r.rest())?;
+    let key = super::bootstrap::access(&provider, &group)?;
     let cp = Checkpoint {
         group: g,
         epoch,
         rev,
         seq,
         public,
-        read_hash: sha256(&[super::bootstrap::access(&provider, &group)?.as_slice()]),
+        read_hash: sha256(&[key.as_slice()]),
     };
+    if later {
+        made(&cp, key)?;
+    }
     let next = DeviceProvider::restore(&pool.snapshot()?)?;
     if !backup {
         next.storage()
@@ -320,6 +363,9 @@ pub(crate) fn accept_with(
         .db_ref()
         .unchecked_transaction()
         .map_err(|_| Error::Storage)?;
+    if let Some(old) = &replaces {
+        super::admin::retire(store, &tx, old, local.account)?;
+    }
     cp.save(&provider, store)?;
     view.save_grant(local, &keys, store)?;
     super::admission::save(store, &grant, offer.as_ref())?;

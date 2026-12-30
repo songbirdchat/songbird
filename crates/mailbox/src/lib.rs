@@ -175,12 +175,7 @@ pub struct StoreOutcome {
     pub replayed: bool,
 }
 
-/// Longest an undelivered envelope is kept (invariant 3).
-pub const MAX_ENVELOPE_AGE: Duration = Duration::from_hours(30 * 24);
-
-/// How long an idempotency key is remembered: the client's retry horizon. A send retried
-/// later is stored again and the recipient app drops it by the message ID inside the envelope.
-pub const IDEMPOTENCY_RETENTION: Duration = Duration::from_hours(6);
+pub use songbird_delivery_rules::limits::{IDEMPOTENCY_RETENTION, MAX_ENVELOPE_AGE};
 
 /// Mailbox failures. All are retryable from the client's point of view.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

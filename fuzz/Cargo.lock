@@ -5509,16 +5509,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-chat-state"
+version = "0.1.0"
+
+[[package]]
 name = "songbird-content"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "prost",
+ "songbird-chat-state",
  "songbird-proto",
  "songbird-types",
  "thiserror 2.0.21",
  "zeroize",
 ]
+
+[[package]]
+name = "songbird-delivery-rules"
+version = "0.1.0"
 
 [[package]]
 name = "songbird-entitlements"
@@ -5647,6 +5656,7 @@ dependencies = [
  "redis",
  "rustls",
  "secrecy",
+ "songbird-delivery-rules",
  "songbird-link",
  "songbird-router",
  "songbird-surreal",
