@@ -9,6 +9,9 @@ and lockfile. Run commands from the repository root unless a guide says otherwis
 | HTTP request encoding | [http-codecs](http-codecs/README.md) | Request size and codec costs |
 | WebSocket echo | [runtime-echo](runtime-echo/src/main.rs) | Transport overhead without message storage |
 | Mailbox implementations | [stores](stores/src/main.rs) | SurrealDB, Valkey and Iggy under the same workload |
+| Mailbox on FoundationDB | [fdb-mailbox](../trials/fdb-mailbox/README.md) | The same workload on a trial store and on the production Iggy mailbox |
+| Directory changes | [directory_bench](../crates/send/examples/directory_bench.rs) | Time from a committed device change until senders see it |
+| Router latency | [router_bench](../crates/router/examples/router_bench.rs) | Inbox latency through Valkey and directly between nodes |
 | Delivery throughput | [delivery](delivery/suite.sh) | Sustained load, reconnects and delivery correctness |
 | CPU scaling | [scaling](scaling/scale.sh) | Throughput as the worker count changes |
 | Multi-node routing | [cluster](cluster/local_cluster.py) | Delivery across nodes and recovery after interruption |

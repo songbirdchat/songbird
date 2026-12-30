@@ -1,0 +1,357 @@
+//! Stores sends: each writer gathers what waits and commits it in one transaction (group commit),
+//! so a busy node pays for one commit per batch, and an idle one stores a send at once.
+
+use std::collections::{HashMap, HashSet, hash_map};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use aws_lc_rs::rand;
+use foundationdb::{FdbError, Transaction};
+use futures_util::future::{try_join, try_join_all};
+use songbird_mailbox::{MailboxError, Payload, StoreOutcome, StoreRequest};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::layout::{Body, BodyId, Counter, Entry, Sent, Tag, number};
+use crate::{BUCKET_MS, Inner, now_ms, unavailable};
+
+type Outcome = Result<StoreOutcome, MailboxError>;
+
+/// Bytes gathered for one transaction (FoundationDB takes 10 MB, and is at its best below 1).
+const BATCH_BYTES: usize = 1 << 20;
+/// Devices a writer remembers having noted.
+const MAX_NOTED: usize = 100_000;
+/// Keys, small values and conflict ranges of one entry, about.
+const ENTRY_BYTES: usize = 500;
+/// Sends that may wait for one writer.
+const QUEUE: usize = 4_096;
+
+pub(crate) struct Job {
+    pub(crate) req: StoreRequest,
+    /// The recipients' keyed hashes, in order.
+    pub(crate) tags: Vec<Tag>,
+    pub(crate) answer: oneshot::Sender<Outcome>,
+}
+
+impl Job {
+    /// About what it adds to the transaction.
+    fn bytes(&self) -> usize {
+        let envelopes: usize = match &self.req.payload {
+            Payload::PerDevice(items) => items.iter().map(|i| i.envelope.len()).sum(),
+            Payload::Shared { body, .. } => body.len(),
+        };
+        envelopes + self.tags.len() * ENTRY_BYTES
+    }
+}
+
+struct Writer {
+    inner: Arc<Inner>,
+    /// Marks its commits, so one whose outcome is unknown can be looked up.
+    id: [u8; 16],
+    batch: u64,
+    /// The hour, and the devices a commit has noted in it.
+    noted: (u64, HashSet<Tag>),
+}
+
+pub(crate) fn start(inner: Arc<Inner>) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel(QUEUE);
+    tokio::spawn(run(inner, rx));
+    tx
+}
+
+async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Job>) {
+    let mut id = [0; 16];
+    if rand::fill(&mut id).is_err() {
+        // Without an ID nothing may be stored; every send is refused as retryable.
+        return;
+    }
+    let mut w = Writer {
+        inner,
+        id,
+        batch: 0,
+        noted: (0, HashSet::new()),
+    };
+    while let Some(first) = rx.recv().await {
+        let mut bytes = first.bytes();
+        let mut jobs = vec![first];
+        while jobs.len() < w.inner.cfg.max_batch && bytes < BATCH_BYTES {
+            let Ok(job) = rx.try_recv() else { break };
+            bytes += job.bytes();
+            jobs.push(job);
+        }
+        w.batch += 1;
+        // Taken before the batch: at worst a device is noted again.
+        let hour = now_ms() / BUCKET_MS;
+        match w.store(&jobs).await {
+            Ok(outcomes) => {
+                w.note(&jobs, &outcomes, hour);
+                for (job, outcome) in jobs.into_iter().zip(outcomes) {
+                    let _ = job.answer.send(outcome);
+                }
+            }
+            Err(e) => {
+                for job in jobs {
+                    let _ = job.answer.send(Err(e.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// What the batch reads, then changes as its sends are taken one after the other.
+struct View {
+    sent: HashMap<[u8; 32], Option<Sent>>,
+    epochs: HashMap<[u8; 16], u64>,
+    last: HashMap<Tag, Counter>,
+    pending: HashMap<Tag, u64>,
+}
+
+impl Writer {
+    /// Remembers whom a committed batch noted. Only if the hour is still the one before it: a
+    /// batch that crossed into the next hour noted its devices there.
+    fn note(&mut self, jobs: &[Job], outcomes: &[Outcome], hour: u64) {
+        if now_ms() / BUCKET_MS != hour {
+            return;
+        }
+        if self.noted.0 != hour || self.noted.1.len() > MAX_NOTED {
+            self.noted = (hour, HashSet::new());
+        }
+        for (job, outcome) in jobs.iter().zip(outcomes) {
+            if outcome.as_ref().is_ok_and(|o| !o.replayed) {
+                self.noted.1.extend(&job.tags);
+            }
+        }
+    }
+
+    async fn store(&self, jobs: &[Job]) -> Result<Vec<Outcome>, MailboxError> {
+        let inner = &self.inner;
+        let mut trx = inner.begin().map_err(unavailable)?;
+        // What an earlier attempt answered, while its commit's outcome is unknown.
+        let mut unsure: Option<Vec<Outcome>> = None;
+        loop {
+            let error = match self.attempt(&trx, jobs, unsure.is_some()).await {
+                Ok(None) => return unsure.ok_or(MailboxError::Unavailable),
+                Ok(Some(outcomes)) => match trx.commit().await {
+                    Ok(_) => {
+                        inner.stats.commits.fetch_add(1, Ordering::Relaxed);
+                        return Ok(outcomes);
+                    }
+                    Err(e) => {
+                        if e.is_maybe_committed() {
+                            unsure = Some(outcomes);
+                        }
+                        inner.stats.retries.fetch_add(1, Ordering::Relaxed);
+                        trx = e.on_error().await.map_err(unavailable)?;
+                        continue;
+                    }
+                },
+                Err(e) => e,
+            };
+            inner.stats.retries.fetch_add(1, Ordering::Relaxed);
+            trx = trx.on_error(error).await.map_err(unavailable)?;
+        }
+    }
+
+    /// Reads what the batch needs and writes it; `None` if it is committed already.
+    async fn attempt(
+        &self,
+        trx: &Transaction,
+        jobs: &[Job],
+        look: bool,
+    ) -> Result<Option<Vec<Outcome>>, FdbError> {
+        let inner = &self.inner;
+        let marker = inner.layout.key(b'W', &[&self.id]);
+        if look {
+            let done = trx.get(&marker, false).await?;
+            if done.and_then(|v| number(&v)) == Some(self.batch) {
+                return Ok(None);
+            }
+        }
+        let mut view = self.read(trx, jobs).await?;
+        let now = now_ms();
+        let outcomes = jobs
+            .iter()
+            .map(|job| self.take(trx, &mut view, job, now))
+            .collect();
+        trx.set(&marker, &self.batch.to_le_bytes());
+        Ok(Some(outcomes))
+    }
+
+    async fn read(&self, trx: &Transaction, jobs: &[Job]) -> Result<View, FdbError> {
+        let (inner, layout) = (&self.inner, &self.inner.layout);
+        let idempotency: HashSet<_> = jobs
+            .iter()
+            .filter_map(|j| j.req.idempotency_key.as_ref())
+            .map(|k| inner.secrets.idempotency(k))
+            .collect();
+        let groups: HashSet<_> = jobs
+            .iter()
+            .filter_map(|j| j.req.mls.as_ref())
+            .map(|m| inner.secrets.group(&m.group))
+            .collect();
+        let devices: HashSet<Tag> = jobs.iter().flat_map(|j| j.tags.iter().copied()).collect();
+        let sent = try_join_all(idempotency.into_iter().map(|id| async move {
+            let v = trx.get(&layout.key(b'I', &[&id]), false).await?;
+            Ok::<_, FdbError>((id, v.and_then(|v| Sent::decode(&v))))
+        }));
+        let epochs = try_join_all(groups.into_iter().map(|g| async move {
+            let v = trx.get(&layout.key(b'E', &[&g]), false).await?;
+            Ok::<_, FdbError>((g, v.and_then(|v| number(&v)).unwrap_or(0)))
+        }));
+        let counters = try_join_all(devices.into_iter().map(|d| async move {
+            let (last_key, acked_key) = (layout.key(b'C', &[&d]), layout.key(b'F', &[&d]));
+            // The ACK position is only for the limit: read so that an ACK never conflicts.
+            let (last, acked) =
+                try_join(trx.get(&last_key, false), trx.get(&acked_key, true)).await?;
+            let last = last.and_then(|v| Counter::decode(&v)).unwrap_or_default();
+            let acked = acked.and_then(|v| number(&v)).unwrap_or(0);
+            let mut pending = last.last.saturating_sub(acked);
+            // Expired entries leave holes: count before refusing anyone.
+            if pending >= inner.cfg.max_per_device {
+                pending = inner.pending(trx, &d).await?;
+            }
+            Ok::<_, FdbError>((d, last, pending))
+        }));
+        let ((sent, epochs), counters) = try_join(try_join(sent, epochs), counters).await?;
+        Ok(View {
+            sent: sent.into_iter().collect(),
+            epochs: epochs.into_iter().collect(),
+            last: counters.iter().map(|(d, last, _)| (*d, *last)).collect(),
+            pending: counters.iter().map(|(d, _, n)| (*d, *n)).collect(),
+        })
+    }
+
+    /// One send of the batch: refused without a trace, or written.
+    fn take(&self, trx: &Transaction, view: &mut View, job: &Job, now: u64) -> Outcome {
+        let (inner, layout) = (&self.inner, &self.inner.layout);
+        let recipients = inner.secrets.recipients(&job.tags);
+        let id = job
+            .req
+            .idempotency_key
+            .as_ref()
+            .map(|k| inner.secrets.idempotency(k));
+        if let Some(earlier) = id.and_then(|id| view.sent.get(&id)?.as_ref())
+            && earlier.expires_ms > now
+        {
+            if earlier.recipients != recipients {
+                return Err(MailboxError::IdempotencyConflict);
+            }
+            return Ok(StoreOutcome {
+                seqs: earlier.seqs.clone(),
+                replayed: true,
+            });
+        }
+        let group = job
+            .req
+            .mls
+            .map(|m| (inner.secrets.group(&m.group), m.epoch));
+        if let Some((g, epoch)) = &group
+            && view.epochs.get(g).copied().unwrap_or(0) != *epoch
+        {
+            return Err(MailboxError::StaleEpoch);
+        }
+        let mut added: HashMap<Tag, u64> = HashMap::with_capacity(job.tags.len());
+        for d in &job.tags {
+            *added.entry(*d).or_default() += 1;
+        }
+        let limit = inner.cfg.max_per_device;
+        if added
+            .iter()
+            .any(|(d, n)| view.pending.get(d).copied().unwrap_or(0) + n > limit)
+        {
+            return Err(MailboxError::Full);
+        }
+        // Everything that can fail comes before the first write: a send is stored whole or not.
+        let deadline_ms = Inner::deadline(now, job.req.expires_after);
+        let mut seqs = Vec::with_capacity(job.tags.len());
+        let mut last = HashMap::with_capacity(added.len());
+        for d in &job.tags {
+            let next = match last.entry(*d) {
+                hash_map::Entry::Occupied(e) => e.into_mut(),
+                hash_map::Entry::Vacant(e) => {
+                    e.insert(view.last.get(d).copied().unwrap_or_default())
+                }
+            };
+            next.last += 1;
+            if matches!(job.req.payload, Payload::Shared { .. }) {
+                next.last_shared = next.last;
+            }
+            seqs.push(next.last);
+        }
+        let mut writes: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(job.tags.len() + 2);
+        let shared: Option<BodyId> = match &job.req.payload {
+            Payload::PerDevice(_) => None,
+            Payload::Shared { body, .. } => {
+                let mut id = [0; 16];
+                rand::fill(&mut id).map_err(unavailable)?;
+                let place = layout.key(b'B', &[&id]);
+                let sealed = inner.secrets.seal(&place, body)?;
+                writes.push((place, sealed));
+                let refs = u64::try_from(job.tags.len()).map_err(unavailable)?;
+                writes.push((layout.key(b'R', &[&id]), refs.to_le_bytes().to_vec()));
+                Some(id)
+            }
+        };
+        for (i, (d, seq)) in job.tags.iter().zip(&seqs).enumerate() {
+            let place = layout.key(b'M', &[d, &seq.to_be_bytes()]);
+            let sealed;
+            let body = match shared {
+                Some(id) => {
+                    writes.push((layout.key(b'S', &[d, &seq.to_be_bytes()]), id.to_vec()));
+                    Body::Shared(id)
+                }
+                None => {
+                    let e = job
+                        .req
+                        .payload
+                        .envelope(i)
+                        .ok_or(MailboxError::Unavailable)?;
+                    sealed = inner.secrets.seal(&place, e)?;
+                    Body::Sealed(&sealed)
+                }
+            };
+            let entry = Entry {
+                stored_ms: now,
+                deadline_ms,
+                body,
+            };
+            writes.push((place, entry.encode()));
+            if job.req.expires_after.is_some() {
+                let due = [&deadline_ms.to_be_bytes(), d.as_slice(), &seq.to_be_bytes()].concat();
+                writes.push((layout.key(b'D', &[&due]), Vec::new()));
+            }
+        }
+        let hour = now / BUCKET_MS;
+        for (key, value) in &writes {
+            trx.set(key, value);
+        }
+        for (d, n) in last {
+            trx.set(&layout.key(b'C', &[&d]), &n.encode());
+            view.last.insert(d, n);
+            *view.pending.entry(d).or_default() += added.get(&d).copied().unwrap_or(0);
+            if self.noted.0 != hour || !self.noted.1.contains(&d) {
+                trx.set(&layout.key(b'T', &[&hour.to_be_bytes(), &d]), &[]);
+            }
+        }
+        if let Some((g, epoch)) = group {
+            trx.set(&layout.key(b'E', &[&g]), &(epoch + 1).to_le_bytes());
+            view.epochs.insert(g, epoch + 1);
+        }
+        if let Some(id) = id {
+            let sent = Sent {
+                expires_ms: Inner::sent_until(now),
+                recipients,
+                seqs: seqs.clone(),
+            };
+            trx.set(&layout.key(b'I', &[&id]), &sent.encode());
+            trx.set(
+                &layout.key(b'J', &[&sent.expires_ms.to_be_bytes(), &id]),
+                &[],
+            );
+            view.sent.insert(id, Some(sent));
+        }
+        Ok(StoreOutcome {
+            seqs,
+            replayed: false,
+        })
+    }
+}

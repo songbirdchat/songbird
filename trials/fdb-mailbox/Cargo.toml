@@ -1,0 +1,27 @@
+[package]
+name = "songbird-trial-fdb-mailbox"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "The mailbox on FoundationDB, to compare with Iggy. Not part of the server."
+
+# Standalone: its own lockfile, and it links FoundationDB's C client (libfdb_c), which nothing in
+# the server may need while this is a trial.
+[workspace]
+
+[dependencies]
+songbird-mailbox = { path = "../../crates/mailbox" }
+songbird-types = { path = "../../crates/types" }
+foundationdb = { version = "0.12.0", default-features = false, features = ["embedded-fdb-include", "fdb-7_3"] }
+aws-lc-rs = "1"
+bytes = "1"
+# Only the benchmark: the workload it shares with bench/stores runs Iggy too.
+iggy = "0.12.0"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
