@@ -6,7 +6,7 @@ use songbird_accounts::{
     Db, Registry,
     private_log::{Change, Keys, Position, ResultOfWrite},
 };
-use songbird_proto::private_group::{Class, VERSION, statement};
+use songbird_proto::private_group::{Class, VERSION, split_sealed, statement, with_sealed};
 use std::time::Duration;
 
 const G: [u8; 16] = [0x42; 16];
@@ -59,6 +59,11 @@ fn keys(id: u8, key: [u8; 16]) -> Keys {
     }
 }
 
+/// A change with the part that the members open. The service only sees that it is there.
+fn sealed(commit: &[u8]) -> Vec<u8> {
+    with_sealed(&[7; 64], commit).unwrap()
+}
+
 fn proof(id: u8, input: &[u8]) -> [u8; 64] {
     role(id).sign(input).as_ref().try_into().unwrap()
 }
@@ -102,7 +107,8 @@ async fn catch_up(r: &Registry, c: &Client, g: &mut MlsGroup, seq: u64, class: C
         .unwrap()
         .unwrap();
     assert!(class.matches(&G, epoch, &wire));
-    let msg = MlsMessageIn::tls_deserialize_exact(&wire)
+    let commit = split_sealed(&wire).map_or(&wire[..], |(_, commit)| commit);
+    let msg = MlsMessageIn::tls_deserialize_exact(commit)
         .unwrap()
         .try_into_protocol_message()
         .unwrap();
@@ -187,7 +193,7 @@ async fn scenario() {
     let (msg, _, _) = ga
         .remove_members(&a.provider, &a.signer, &[LeafNodeIndex::new(1)])
         .unwrap();
-    let body = msg.tls_serialize_detached().unwrap();
+    let body = sealed(&msg.tls_serialize_detached().unwrap());
     let change = Change {
         class: Class::Members,
         next: keys(11, read(&a, &ga)),
@@ -257,6 +263,7 @@ async fn rotate_without_removal(
         .commit()
         .tls_serialize_detached()
         .unwrap();
+    let body = sealed(&body);
     let change = Change {
         class: Class::Members,
         next: keys(21, read(a, ga)),
@@ -285,7 +292,7 @@ async fn rotate_without_removal(
         .unwrap()
         .unwrap();
     assert!(Class::Members.matches(&G, pos.epoch, &closing));
-    let msg = MlsMessageIn::tls_deserialize_exact(&closing)
+    let msg = MlsMessageIn::tls_deserialize_exact(split_sealed(&closing).unwrap().1)
         .unwrap()
         .try_into_protocol_message()
         .unwrap();

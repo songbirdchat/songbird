@@ -89,6 +89,12 @@ impl Server {
         (heads[&G].epoch, heads[&G].seq)
     }
 
+    /// The last entry of the group's log.
+    pub(super) fn last(&self) -> Vec<u8> {
+        let place = self.head().1;
+        self.log.borrow()[&(G, place)].body.clone()
+    }
+
     fn log(&self, frame: &rpc::Frame<'_>) -> (u16, Vec<u8>) {
         let due = self
             .hook

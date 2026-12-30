@@ -114,12 +114,21 @@ impl Capabilities {
         self.proof(4, input)
     }
 
+    /// The five keys and the permit to start calls.
+    const BODY: usize = 5 * 32 + 64;
+
     fn encode(&self, g: &Grant<'_>) -> Result<Zeroizing<Vec<u8>>> {
+        let mut packet = Zeroizing::new(g.header());
+        packet.extend_from_slice(&self.body(g)?);
+        Ok(packet)
+    }
+
+    /// What `g` may have of these keys.
+    fn body(&self, g: &Grant<'_>) -> Result<Zeroizing<Vec<u8>>> {
         if self.public != g.public {
             return Err(Error::Verify);
         }
-        let mut packet = Zeroizing::new(g.header());
-        packet.reserve_exact(5 * 32);
+        let mut packet = Zeroizing::new(Vec::with_capacity(Self::BODY));
         for (allowed, key) in g.allowed().into_iter().zip(&self.secrets) {
             if allowed {
                 packet.extend(key.as_ref().ok_or(Error::Verify)?.seed());
@@ -151,6 +160,12 @@ impl Capabilities {
         if r.take(header.len())? != header {
             return Err(Error::Verify);
         }
+        Self::open_body(g, r.rest())
+    }
+
+    /// Exactly the keys that `g` may have, checked against their public halves.
+    fn open_body(g: &Grant<'_>, body: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(body);
         let mut secrets = std::array::from_fn(|_| None);
         for ((slot, allowed), key) in secrets.iter_mut().zip(g.allowed()).zip(g.public) {
             if allowed {
@@ -570,14 +585,16 @@ fn config_with(
         .build())
 }
 pub(crate) mod admin;
-pub use admin::KeysWaiting;
 mod admission;
+mod ask;
+use admission::Offer;
 pub mod bootstrap;
 mod calls;
 mod client;
 mod community;
 pub(crate) mod deferred;
 pub mod gap;
+mod keys;
 mod review;
 pub use review::KeyReview;
 pub mod delivery;

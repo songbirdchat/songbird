@@ -7,8 +7,8 @@
 //! (`admin/handout.rs`), and that change may never be made. The group is shown only once its
 //! log says that it was.
 use super::{
-    Decrypted, Error, Public, Reader, Result, Zeroizing, delivery::Transport as _,
-    directory::Directory, enroll, transport::Log,
+    Decrypted, Error, Public, Reader, Result, Zeroizing, delivery::Transport as _, enroll,
+    transport::Log,
 };
 use crate::{
     messenger::{Messenger, Net, now_ms},
@@ -56,57 +56,6 @@ fn prune(store: &Store) -> Result<()> {
         [now_ms() / 1000],
     ))?;
     Ok(())
-}
-
-/// Keep supplements only for a still-pending invitation: from this very session peer, or from
-/// someone who is in the group as the invitation or an Add held since then has it. They may
-/// change the group again before this device is back to join it.
-/// Matching permits bounded storage, never admission or use.
-/// The invitation header was checked before hold. Both PG1I and PG1J start
-/// with the same group and recipient fields after the four-byte tag.
-pub(super) fn pending_until(
-    store: &Store,
-    sender: &Decrypted,
-    identity: &[u8; 32],
-    group: Id,
-    recipient: Id,
-) -> Result<Option<u64>> {
-    let conn = store.db_ref();
-    if !exists(store)? {
-        return Ok(None);
-    }
-    let mut stmt = db(conn.prepare(
-        "SELECT account,device,identity,body,expires FROM pg1_deferred WHERE expires>?1
-         AND substr(body,1,4) IN (?2,?3) AND substr(body,5,16)=?4 AND substr(body,21,16)=?5",
-    ))?;
-    let mut rows = db(stmt.query(params![now_ms() / 1000, b"PG1I", b"PG1J", group, recipient]))?;
-    let who = (sender.account, sender.device);
-    let mut until = None;
-    while let Some(row) = db(rows.next())? {
-        let from: (Id, Id) = (db(row.get(0))?, db(row.get(1))?);
-        let body: Vec<u8> = db(row.get(3))?;
-        let known = if from == who {
-            db(row.get::<_, [u8; 32]>(2))? == *identity
-        } else {
-            enroll::directory_in(&body)
-                .and_then(Directory::listed)
-                .is_some_and(|all| all.contains(&who))
-                || added_since(store, group, who)?
-        };
-        if known {
-            until = until.max(Some(db(row.get::<_, u64>(4))?));
-        }
-    }
-    Ok(until)
-}
-
-/// Whether an Add held for `group` names this device.
-fn added_since(store: &Store, group: Id, who: (Id, Id)) -> Result<bool> {
-    super::admin::held(store, group).map(|all| {
-        all.iter()
-            .filter_map(|body| Directory::listed(body))
-            .any(|all| all.contains(&who))
-    })
 }
 
 /// Whether an invitation back into `group`, a group this device still has, waits.
@@ -309,7 +258,15 @@ impl<N: Net> Messenger<N> {
         self.invited_since((now_ms() / 1000).saturating_sub(LOOKED_FOR))
     }
 
-    pub(super) fn invited_since(&self, since: u64) -> Result<bool> {
+    /// The same for the last minute: a phone that was woken for it waits a moment.
+    ///
+    /// # Errors
+    /// Storage.
+    pub fn invited_just_now(&self) -> Result<bool> {
+        self.invited_since((now_ms() / 1000).saturating_sub(60))
+    }
+
+    fn invited_since(&self, since: u64) -> Result<bool> {
         if !exists(&self.store)? {
             return Ok(false);
         }
@@ -392,43 +349,6 @@ impl<N: Net> Messenger<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    #[allow(clippy::unwrap_used, reason = "synthetic encrypted store")]
-    fn supplements_require_the_same_pending_inviter_and_recipient() {
-        let store = Store::memory(&[44; 32]).unwrap();
-        let mut msg = Decrypted {
-            account: [1; 16],
-            device: [2; 16],
-            plaintext: Zeroizing::new([b"PG1I".as_slice(), &[3; 16], &[4; 16]].concat()),
-            new_session: false,
-        };
-        let matches = |m: &Decrypted| {
-            pending_until(&store, m, &[5; 32], [3; 16], [4; 16])
-                .unwrap()
-                .is_some()
-        };
-        assert!(!matches(&msg));
-        hold(&store, &msg, [5; 32], |_, _| Ok(())).unwrap();
-        assert!(matches(&msg));
-        for (identity, group, recipient) in [(6, 3, 4), (5, 6, 4), (5, 3, 6)] {
-            assert_eq!(
-                pending_until(&store, &msg, &[identity; 32], [group; 16], [recipient; 16]).unwrap(),
-                None
-            );
-        }
-        msg.device = [6; 16];
-        assert!(!matches(&msg));
-        msg.device = [2; 16];
-        msg.account = [6; 16];
-        assert!(!matches(&msg));
-        msg.account = [1; 16];
-        store
-            .db_ref()
-            .execute("UPDATE pg1_deferred SET expires=0", [])
-            .unwrap();
-        assert!(!matches(&msg));
-    }
-
     #[test]
     #[allow(clippy::unwrap_used, reason = "synthetic encrypted store")]
     fn holding_an_invite_is_atomic_bounded_and_expires() {

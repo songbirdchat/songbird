@@ -16,6 +16,8 @@ use openmls::prelude::{
 use songbird_proto::{group_link::GroupLink, private_group::rpc};
 
 type Id = [u8; 16];
+/// The length of an encoded [`Offer`].
+pub(super) const OFFER: usize = 4 + 16 + 32 + 1 + 8 + 4;
 const YEAR: u64 = 365 * 86400;
 fn now() -> u64 {
     now_ms() / 1000
@@ -38,7 +40,7 @@ impl Drop for Offer {
     }
 }
 impl Offer {
-    fn encode(&self) -> Zeroizing<Vec<u8>> {
+    pub(super) fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut b = Zeroizing::new(b"PG1L".to_vec());
         b.extend(self.link.handle);
         b.extend(self.link.secret);
@@ -81,7 +83,17 @@ impl Offer {
         r.finish()?;
         Ok(Some(offer))
     }
-    fn eligible(&self, grant: &Grant<'_>) -> Result<bool> {
+    /// A link that `grant` may have.
+    pub(super) fn decode(data: &[u8], grant: &Grant<'_>) -> Result<Self> {
+        let mut r = Reader::new(data);
+        let offer = Self::parse(&mut r)?;
+        r.finish()?;
+        if !offer.eligible(grant)? {
+            return Err(Error::Verify);
+        }
+        Ok(offer)
+    }
+    pub(super) fn eligible(&self, grant: &Grant<'_>) -> Result<bool> {
         let role = grant.roles.role(&grant.account);
         Ok(grant.roles.links.get(&self.link.handle)
             == Some(&joins::proof(&self.link, self.approval)?)
@@ -120,17 +132,19 @@ pub(super) fn wrap(
     Ok(b)
 }
 pub(super) fn unpack(grant: &Grant<'_>, data: &[u8]) -> Result<(Capabilities, Option<Offer>)> {
-    let mut r = Reader::new(data);
     let offer = if data.starts_with(b"PG1L") {
-        let o = Offer::parse(&mut r)?;
-        if !o.eligible(grant)? {
-            return Err(Error::Verify);
-        }
-        Some(o)
+        Some(Offer::decode(
+            data.get(..OFFER).ok_or(Error::Malformed)?,
+            grant,
+        )?)
     } else {
         None
     };
-    Ok((Capabilities::decode(grant, r.rest())?, offer))
+    let rest = data.get(if offer.is_some() { OFFER } else { 0 }..);
+    Ok((
+        Capabilities::decode(grant, rest.ok_or(Error::Malformed)?)?,
+        offer,
+    ))
 }
 
 pub(super) fn save(store: &Store, grant: &Grant<'_>, offer: Option<&Offer>) -> Result<()> {
@@ -279,17 +293,6 @@ pub(super) fn stage_packages(
         return Err(Error::Verify);
     }
     Ok(staged)
-}
-
-/// The epoch the keys in a packet are for, if it is one with keys.
-pub(super) fn for_epoch(data: &[u8]) -> Option<u64> {
-    let mut r = Reader::new(data);
-    if data.starts_with(b"PG1L") {
-        Offer::parse(&mut r).ok()?;
-    }
-    (r.take(super::GRANT.len()).ok()? == super::GRANT).then_some(())?;
-    r.take(16).ok()?;
-    r.u64().ok()
 }
 
 impl<N: Net> Messenger<N> {

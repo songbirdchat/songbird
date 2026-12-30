@@ -244,7 +244,8 @@ name is the only variable-length field and is length-prefixed. Test vector: §13
 A newer authenticated connection for the same device closes the older one with 4001 (invariant 4).
 Newer means opened later: when an older connection's Auth arrives after a newer one was
 authenticated, the older one is closed.
-A client closed with 4001 does not reconnect by itself.
+A client closed with 4001 does not reconnect by itself. So a client that is stopped while it still
+connects hangs up at once: finishing later would close the newer connection of its own device.
 
 ### 2.4 Close codes and reconnecting
 
@@ -1711,7 +1712,7 @@ build generation and fresh groups. There is no downgrade negotiation.
   Sender retries reuse the stored sealed bytes and original creation deadline.
 - Someone who hasn't accepted the creator can't be invited yet (§10.3), and may never
   accept. The group doesn't wait for them: their invitation goes later, like any other
-  packet that a device can't take (below), until 30 days after the group was made. The
+  that a device can't take (below), until 30 days after the group was made. The
   creator's device tries at once when it learns their profile key. Meanwhile the group
   changes as usual, and what follows the invitation goes after it. Removing them ends the
   invitation, and they never hear of the group. The creator's app says which groups have
@@ -1751,44 +1752,73 @@ build generation and fresh groups. There is no downgrade negotiation.
   On a restored chat without a removal marker, only an authenticated later
   Add from another device on that account may reuse the local group history.
   Never reclassify a one-to-one conversation.
-- A sealed supplement starts with `PG1U`, group ID (16) and SHA-256 (32) of
-  the change's record as it was first signed. If a message took the place it was
-  signed for, the record that wins is the same change signed again for the next
-  one, and still matches. For Add the rest is the signed directory.
-  Existing members check that all original bindings remain and rebind their
-  unchanged permission keys. For a Members change the rest is a new grant
-  for just this device. Verify the record, MLS committer, session sender,
-  role change and grant before advancing. An evicted leaf verifies removal
-  without a new grant. Retain at most 128 pending controls and 16 MiB
-  across groups in the encrypted store for at most 30 days. A supplement for a
-  group this device doesn't have is kept only if an invitation to it waits, or if
-  its sender is an accepted contact, whose supplement can come before the creator's
-  invitation. Of the second kind keep at most 32 and 4 MiB. They admit to nothing:
-  each is verified against the log after the invitation, like any other.
-- A voluntary leave uses the same sealed prefix with a different tag in
-  the digest field. Hash ASCII `songbird private departure v1`, a zero byte,
-  group ID and current read-key hash, in that order. The body is an MLS
-  self-removal proposal. A current admin checks the sender's device, account
-  and proposing leaf against the removed leaf before committing. The
-  departing device stops sending while it waits for verified removal.
-- A membership change is handed out first and written second, so that the
-  device making it may die at any moment. Journal the candidate state and every
-  sealed packet, send the packets, and write the change once each device's
-  packet is taken. Dying before the write leaves the group as it was. Dying
-  after it, everyone already holds their keys. Retry with identical ciphertext.
-  - A device that can't take its packet holds nobody up. It gets it later,
+- A change of members carries what everyone needs to follow it, so nobody has to be
+  reached for it: not a member who never accepted the one who makes the change, and not
+  a phone that is off. The body of a change is `PG1K`, a big-endian u32 length of at most
+  2 MiB, that many sealed bytes, then the MLS commit. A Members change without the
+  sealed part is refused by the service, an Add may lack it. The service sees its
+  length. Its signature covers it.
+  - **Add and Admit:** a 12-byte nonce, then AES-256-GCM over the rows of the signed
+    directory for the devices that are new. The key is a 32-byte MLS export of the group
+    as it was before the change, label `songbird private joined devices v1`, context the
+    group ID. The associated data is the label, a zero byte, the group ID and the epoch.
+    Members check that all original bindings remain, verify the new ones, and rebind
+    their unchanged permission keys. The Add that creates a group has no sealed part.
+  - **Members:** new permission keys, sealed to the group as it is after the change, so
+    that a removed device can't open them. The export has the label
+    `songbird private permission keys v1`, and the associated data also has the five new
+    public keys. Inside are the keys for the least of the remaining roles, once, then a
+    u16 count and that many device IDs, filled up with zeros. Each of these devices may
+    do more, and has a place of its own after the common part: a 1,120-byte KEM output
+    and the keys for its role, sealed with HPKE to its key in the MLS tree. The number
+    of places is the next power of two, at least 8, and the spare ones are sealed to
+    keys that nobody has.
+  - Verify the record, the MLS committer, the role change and the keys before advancing.
+    An evicted leaf verifies its removal without new keys.
+  - See [sealed keys](../crates/app-core/src/mls/private/keys.rs).
+- A member asks the admins for a change in the group's log, with a POST that wakes nobody:
+  to leave, for a new key for their device, or that a lost device of theirs goes. So it
+  reaches an admin whom they never met. The MLS plaintext is `PG1Q`, a u16 count of at
+  most 64, that many places (device ID, 1,120-byte KEM output, 48 bytes), a 12-byte
+  nonce, then AES-256-GCM over the kind (1 or 2) and the body. Each place holds the same
+  fresh key, sealed with HPKE to one admin's device in the MLS tree. The associated data
+  is ASCII `songbird private request v1`, a zero byte, the group ID and the epoch.
+  - The other members see that this member asked the admins for something, and not what.
+    The service sees one more entry.
+  - A request is good for the epoch it was made in. It goes before what else waits, also
+    while its author's sending is held back. After another change it is made again.
+  - **Kind 1** is an MLS proposal, a self-removal or an Update. An admin checks the
+    author's device, account and proposing leaf, and that an Update keeps the device
+    and its verified key. A device asks for a new key at most once an hour. One that
+    leaves stops sending until it has verified its removal.
+  - **Kind 2** is a retirement, below.
+  - An admin answers up to 32 waiting proposals with one change: `PG1B`, a count (one
+    byte), each proposal with a u32 length, then the commit. So a member who was away
+    can follow it. If they are not possible together, the first goes alone.
+  - An admin keeps at most 1,024 requests and 16 MiB across groups, for at most 30 days.
+  - See [requests](../crates/app-core/src/mls/private/ask.rs).
+- In a group where only admins write, the others have no key to write with. Their request
+  goes to each admin as a sealed `PG1U` control: the group ID (16), SHA-256 (32) over ASCII
+  `songbird private departure v1` or `songbird private device retirement v1`, a zero
+  byte, the group ID and the current read-key hash, then the body. The service hands it over
+  only to an admin who accepted the sender. If no admin did, the request waits.
+- Whoever is being added is invited first, and the change is written second, so that the
+  device making it may die at any moment. Journal the candidate state and every sealed
+  invitation, send them, and write the change once each new device's invitation is taken.
+  Dying before the write leaves the group as it was. Dying after it, everyone has what they
+  need. Retry with identical ciphertext. A change that adds nobody sends no packets.
+  - A device that can't take its invitation holds nobody up. It gets it later,
     after 5 seconds and then twice as long each time, up to an hour. What waits
     for one device goes in its order, and at once when that device takes
     something again. While no device at all can, the service may be down: wait
     for it up to 10 minutes.
-  - A message may take the place first. A change that makes new keys is then
-    signed again for the next place and its packets stay good. An invitation
-    names the exact place, so an Add is made again with new keys and only the
-    people being added get a new packet.
-  - If another membership change wins, drop this one. Its packets match no
+  - A message may take the place first. A change that adds nobody is then signed again for
+    the next place. An invitation names the exact place, so an Add is made again
+    with new keys and the people being added get a new one.
+  - If another membership change wins, drop this one. Its invitations match no
     record and open nothing.
   - An invitation proves nothing by itself. Show the group only once its log
-    says that the change was made. Look for about 20 seconds after the packet
+    says that the change was made. Look for about 20 seconds after the invitation
     came, then at every connect and wake-up.
   - One change at a time for each device. Another waits for its end.
 
@@ -1796,8 +1826,8 @@ build generation and fresh groups. There is no downgrade negotiation.
   [invitations](../crates/app-core/src/mls/private/deferred.rs).
 - A recipient can take an explicit recipient action to resolve missing device
   lists. Opening Requests performs only local inspection. For an incumbent
-  use only a supplement matching the signed next Add. Verify the sender,
-  recipient and available bindings. Show the exact batch of up to eight
+  use only the devices sealed in the signed next Add. Verify its author
+  and the available bindings. Show the exact batch of up to eight
   account IDs and explain that lookups can reveal group relationships.
   Recheck the pending packet and batch before contacting the directory.
   Use the existing authenticated identity and signed list endpoints for
@@ -1868,29 +1898,17 @@ build generation and fresh groups. There is no downgrade negotiation.
   and match the exact signed record. EDIT carries no stamp.
   Match the inner group and message IDs. Advance local send status only
   after the exact signed log slot is read back. Network success alone is insufficient.
-- A device retirement request is a sealed `PG1U` control. Follow the
-  16-byte group ID with SHA-256 over ASCII `songbird private device retirement v1`,
-  a zero byte, the group ID and the current 32-byte read hash. Append the
+- A device retirement is a request of kind 2. Its body is the
   account's signed device list exactly as published. An unchanged request
   is retried at most once per minute during sync. The sending device must
-  be the verified primary, still listed and present in this group. Check
+  be the verified primary, still listed and present in this group. Seal it
+  only to admins above the account's role whom it hasn't blocked. Check
   the pinned account key, a strictly newer list version and the primary's
   identity. Never import new keys from this notice. Only exclude previously
   verified siblings omitted from the list. Keep a surviving device per
   account. An administrator may remove its own siblings or those of a
   lower role. Verify the winning commit and the resulting directory before
   clearing the local warning. Logout alone does not rotate group keys.
-- A readiness query is a sealed `PG1U` control packet. After the group ID
-  use SHA-256 over ASCII `songbird private refresh readiness v1`, a zero
-  byte, the group ID and current read hash as the 32-byte selector.
-  The body is a one-byte kind (1 request, 2 ready) followed by 16 random
-  bytes chosen by the requester. Verify the sealed sender and current
-  device membership. Check the responder's admin role, the exact selector
-  and nonce, and a local elapsed time under 90 seconds. No clock agreement
-  between devices is needed. A response alone cannot change membership.
-  Send a refresh proposal through the sealed departure channel. Check
-  that an Update preserves the sender's device and its verified key.
-  A commit includes the original encrypted proposal for offline members.
 - CALL (17) targets the group. In order, send big-endian epoch and
   revision (8 bytes each), current read key (16), mode (1), room (16),
   posting proof (64) and authority (64). Sign the codec's `call_input`
@@ -2513,8 +2531,8 @@ address with it, on the anonymous connection of §6, for one group at one revisi
   app asks iOS (`BGAppRefreshTask`) or Android (`JobScheduler`) for a moment, a random 4 to 8 hours
   after the last one, reads its groups with the same anonymous reads, shows what it missed and
   registers again. It makes no connection to `delivery` and sends nothing else. The system decides
-  whether and when it runs. A change of members whose keys still lie in the mailbox can't be followed
-  this way: that waits until the app is woken or opened.
+  whether and when it runs. A change of members carries its own keys, so it is followed here too. An
+  invitation to a group lies in the mailbox, and waits until the app is woken or opened.
 - **Computers** register nothing and get no pushes. While the app runs in the background it reads each
   group at a random moment every 30 to 90 seconds; in front, the open group every 2 seconds.
 

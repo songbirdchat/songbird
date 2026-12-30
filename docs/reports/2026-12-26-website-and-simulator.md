@@ -100,6 +100,16 @@ Found while the gaps below were closed, on 2026-12-29:
 | `tools/calls-harness` | The check of encrypted video stopped at its start on a Mac: a link flag was missing |
 | `mailbox`, `push`, `e2e` tests | Tests that shared one queue finished each other's work, and a memory limit ignored how a hash table grows |
 
+Found on 2026-12-30:
+
+| Where | What happened |
+| --- | --- |
+| `app-core/mls/private` | A change of members by an administrator who isn't one's contact cut one off: the keys came as mail, and an account takes mail only from people it accepted. The change carries the keys now, so nobody has to be reached for it |
+| `app-core/mls/private` | A request to leave, for new keys or for the end of a lost device reached only administrators who had accepted the one who asks. It is written in the group's log now. Open: groups where only administrators write |
+| `app-core/mls/private/client.rs` | One open invitation kept a new group from being changed at all, for up to 30 days |
+| Onboarding, both phones | It said that notifications never include messages unless one allows it. They do from the start, and it says so now, and where to hide them |
+| `sim-core` | A phone put away twice in a row stayed "about to look" for good, in the simulator only |
+
 PROTOCOL.md §2.3 now says which connection wins, §3.1 when a device's session is kept, and §9.3 how a
 failed read after a wake-up is repeated: the same read, without a name, up to four times. None of the
 fixes in these two tables shows a service a new frame or stored field. What the notifications for
@@ -114,7 +124,7 @@ The simulator shows these and the website says so. They are decisions for the ma
 - ~~A device away for more than 30 days misses deleted group entries and isn't told.~~ Fixed on
   2026-12-27: the chat says so and offers the way back.
 - ~~A group waits for the phone that changed its members if that phone dies before it hands out keys.~~
-  Fixed on 2026-12-29: the keys go out first and the change is made last
+  Fixed on 2026-12-29, and since 2026-12-30 the change carries the keys itself
   ([how](../proposals/unfinished-member-change.md)).
 
 What was left of the first point was decided and built the same day

@@ -30,6 +30,14 @@ struct Pin {
     key: [u8; 32],
     proof: [u8; 64],
 }
+impl Pin {
+    fn write(&self, d: &Id, out: &mut Vec<u8>) {
+        out.extend(d);
+        out.extend(self.account);
+        out.extend(self.key);
+        out.extend(self.proof);
+    }
+}
 #[derive(Default)]
 pub struct Directory(BTreeMap<Id, Pin>);
 impl std::fmt::Debug for Directory {
@@ -41,18 +49,36 @@ impl Directory {
     pub(super) fn addresses(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
         self.0.iter().map(|(device, pin)| (pin.account, *device))
     }
-    /// The (account, device) pairs an encoded directory names. Nothing is verified.
-    pub(super) fn listed(body: &[u8]) -> Option<std::collections::BTreeSet<(Id, Id)>> {
-        let (rows, []) = body.as_chunks::<ROW>() else {
-            return None;
-        };
-        let mut all = std::collections::BTreeSet::new();
-        for row in rows {
-            let mut r = Reader::new(row);
-            let device = r.array().ok()?;
-            all.insert((r.array().ok()?, device));
+    /// The rows of the devices that `pick` takes.
+    pub(super) fn rows(&self, pick: impl Fn(&Id) -> bool) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::new());
+        for (d, p) in self.0.iter().filter(|(d, _)| pick(d)) {
+            p.write(d, &mut out);
         }
-        (!all.is_empty()).then_some(all)
+        out
+    }
+    /// This directory with more `rows`, encoded. They aren't verified, and name no device that
+    /// it has.
+    pub(super) fn with_rows(&self, rows: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let (rows, []) = rows.as_chunks::<ROW>() else {
+            return Err(Error::Malformed);
+        };
+        if rows.is_empty() || self.0.len() + rows.len() > MAX_ENTRIES {
+            return Err(Error::Verify);
+        }
+        let own = self.encode();
+        let mut all = BTreeMap::new();
+        for row in own.as_chunks::<ROW>().0.iter().chain(rows) {
+            let d: Id = Reader::new(row).array()?;
+            if all.insert(d, row).is_some() {
+                return Err(Error::Verify);
+            }
+        }
+        let mut out = Zeroizing::new(Vec::with_capacity(all.len() * ROW));
+        for row in all.values() {
+            out.extend(row.as_slice());
+        }
+        Ok(out)
     }
     pub(super) fn len(&self) -> usize {
         self.0.len()
@@ -126,14 +152,7 @@ impl Directory {
     }
     #[must_use]
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(self.0.len() * ROW));
-        for (d, p) in &self.0 {
-            out.extend(d);
-            out.extend(p.account);
-            out.extend(p.key);
-            out.extend(p.proof);
-        }
-        out
+        self.rows(|_| true)
     }
     /// No network discovery from untrusted bytes. The identity lookup must
     /// return only keys from already verified device lists or the local device.
@@ -165,13 +184,6 @@ impl Directory {
 }
 
 impl Directory {
-    pub(super) fn includes(&self, older: &Self) -> bool {
-        older.0.iter().all(|(d, p)| {
-            self.0
-                .get(d)
-                .is_some_and(|v| v.account == p.account && v.key == p.key)
-        })
-    }
     pub(super) fn retain_group(&mut self, group: &openmls::prelude::MlsGroup) -> Result<()> {
         let devices = group
             .members()

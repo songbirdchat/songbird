@@ -13,7 +13,7 @@ export function thing(item: string | undefined): string {
   if (part === "receipt") return "a receipt";
   if (part === "offer") return "the call’s offer";
   if (part === "retire") return "word of the removed device";
-  if (part?.startsWith("epoch")) return item.includes(":keys") || item.includes(":welcome") ? "keys for the group" : "the change of members";
+  if (part?.startsWith("epoch")) return item.includes(":welcome") ? "an invitation to the group" : "the change of members";
   if (["hang-up", "answer", "decline", "busy", "here", "over"].includes(part ?? "")) return "word about the call";
   if (part) return "a small update";
   return `“${short(id)}”`;
@@ -57,7 +57,6 @@ export const LINES: Record<string, (e: SimEvent) => string> = {
   applied: (e) => `${A(e)} reads place ${e.seq} of the group’s log.`,
   held: (e) => `Someone joined after ${thing(e.item)} was written. ${A(e)} waits for its author.`,
   approved: (e) => `The author sends ${thing(e.item)} to everyone who is in now.`,
-  awaits_keys: (e) => `${A(e)} read that the group changed, and waits for the new keys.`,
   missed: (e) => (e.outcome === "certain" ? `${A(e)} finds that messages were thrown away before it read them, and says so in the chat.` : `${A(e)} was away for so long that messages may be missing, and says so in the chat.`),
   group_changed: (e) => `${nameOf(personOf(e.device ?? ""))} is ${e.outcome === "added" ? "in" : "out of"} the group from here on.`,
   epoch_seen: (e) => `${A(e)} knows the group’s new members.`,

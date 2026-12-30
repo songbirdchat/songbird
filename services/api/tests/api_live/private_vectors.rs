@@ -72,6 +72,10 @@ fn body(g: [u8; 16], class: Class, extra: &[u8]) -> Vec<u8> {
     ]);
     b.extend(extra);
     b.extend([1, 1, 1, 7]);
+    if class == Class::Members {
+        // What the members open. The service only sees that it is there.
+        b = songbird_proto::private_group::with_sealed(&[7; 64], &b).unwrap();
+    }
     b
 }
 fn create(g: [u8; 16]) -> Vec<u8> {

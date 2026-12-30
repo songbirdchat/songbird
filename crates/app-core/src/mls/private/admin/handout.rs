@@ -1,21 +1,19 @@
 //! A change of members, made so that this phone may die at any moment.
 //!
-//! Everyone else gets what they need for the change first, over their one-to-one sessions, and
-//! only then is it written in the group's log. Dying before that leaves the group as it was;
-//! dying after it, everyone already has their keys. What is planned is in the store with every
-//! sealed packet, so a restart goes on where this stopped, with the same bytes.
+//! What the members need to follow a change is in the change itself (`keys`). Only the people
+//! an Add brings in are written to: they get their invitation first, over their one-to-one
+//! sessions, and then the Add is written in the group's log. What is planned is in the store
+//! with every sealed invitation, so a restart goes on where this stopped, with the same bytes.
 //!
 //! The change must take the very next place in the log, and someone may write there meanwhile:
 //!
-//! - A message: a change that hands out new keys is signed again for the next place, and its
-//!   packets stay good, because what is in them is checked against the change and not against
-//!   its place. An invitation names the exact place, so an Add is made again and only the people
-//!   being added get a new packet. Its keys are new too: no invitation for a place that was lost
-//!   can ever open the group.
-//! - Another change of members: this one is dropped, and its packets are worthless.
+//! - A message: a change of anything but an Add is signed again for the next place. An
+//!   invitation names the exact place, so an Add is made again and the people being added get a
+//!   new one. Its keys are new too: no invitation for a place that was lost can ever open the
+//!   group.
+//! - Another change of members: this one is dropped, and its invitations are worthless.
 //!
-//! A device that can't take its packet doesn't hold up the others. It gets it later, and reads
-//! on then.
+//! A device that can't take its invitation doesn't hold up the others. It gets it later.
 use super::{
     Applicant, Checkpoint, Empty, Error, Id, Invitation, Log, MAX_ENTRY, Messenger, Net, Offer,
     Reader, Result, Roster, Store, Transport as _, Trial, Zeroizing, access, admission, clear, db,
@@ -48,7 +46,7 @@ pub(super) const TABLES: &str = "
         epoch INTEGER,seq INTEGER,snapshot BLOB,directory BLOB,grant_data BLOB,
         recipe BLOB,welcome BLOB,made INTEGER NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pg1_packet(g BLOB,device BLOB,account BLOB,wire BLOB,
-        newcomer INTEGER NOT NULL,sent INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(g,device));
+        sent INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(g,device));
     CREATE TABLE IF NOT EXISTS pg1_late(g BLOB,device BLOB,account BLOB,wire BLOB,
         tries INTEGER NOT NULL,next INTEGER NOT NULL,expires INTEGER NOT NULL);";
 
@@ -65,7 +63,6 @@ struct Plan {
 pub(super) struct Packet {
     pub account: Id,
     pub device: Id,
-    pub newcomer: bool,
     pub invite: Zeroizing<Vec<u8>>,
 }
 
@@ -250,26 +247,21 @@ impl<N: Net> Messenger<N> {
         })
     }
 
-    /// Everyone's packet, or only those of the people being added.
-    async fn packets(&mut self, g: Id, t: &Trial, only_newcomers: bool) -> Result<Vec<Packet>> {
+    /// The invitations of the people being added.
+    async fn packets(&mut self, g: Id, t: &Trial) -> Result<Vec<Packet>> {
+        let Some(welcome) = &t.welcome else {
+            return Ok(Vec::new());
+        };
         let old = self.private_directory(g)?;
-        let public = t.keys.public();
         let title = self.group_title(&g)?;
         let mut packets = Vec::new();
         let mut size = 0usize;
         for (a, d) in t
             .dir
             .addresses()
-            .filter(|(_, d)| *d != self.local.device)
+            .filter(|(_, d)| !old.addresses().any(|(_, id)| id == *d))
             .collect::<Vec<_>>()
         {
-            let invited = t
-                .welcome
-                .as_ref()
-                .filter(|_| !old.addresses().any(|(_, id)| id == d));
-            if only_newcomers && invited.is_none() {
-                continue;
-            }
             let ik = self
                 .store
                 .devices(&a)?
@@ -277,22 +269,8 @@ impl<N: Net> Messenger<N> {
                 .find(|(id, _)| *id == d)
                 .ok_or(Error::Verify)?;
             self.ensure_sessions(&a, &[ik]).await?;
-            let packet = if let Some(w) = invited {
-                let keys = (&t.keys, t.offer.as_ref());
-                enroll::later(&t.state, keys, &self.local, &t.dir, d, w, &title)?
-            } else {
-                let mut data = Zeroizing::new(b"PG1U".to_vec());
-                data.extend(g);
-                data.extend(t.echo);
-                if t.welcome.is_some() {
-                    data.extend_from_slice(&t.dir.encode());
-                } else {
-                    let view = Roster::verify(&t.state.group, |d, k| t.dir.resolve(d, k))?;
-                    let grant = view.grant(d, public)?;
-                    data.extend_from_slice(&admission::wrap(&t.keys, &grant, t.offer.as_ref())?);
-                }
-                data
-            };
+            let keys = (&t.keys, t.offer.as_ref());
+            let packet = enroll::later(&t.state, keys, &self.local, &t.dir, d, welcome, &title)?;
             let invite = Invitation::prepare(&self.net, &packet).await?.encode()?;
             size += invite.len();
             if size > 64 * 1024 * 1024 {
@@ -301,7 +279,6 @@ impl<N: Net> Messenger<N> {
             packets.push(Packet {
                 account: a,
                 device: d,
-                newcomer: invited.is_some(),
                 invite,
             });
         }
@@ -324,8 +301,8 @@ impl<N: Net> Messenger<N> {
             let sealed = sessions.encrypt(&self.local, &address, &p.invite)?;
             Store::write_sessions(&tx, &sessions, &address)?;
             db(tx.execute(
-                "INSERT INTO pg1_packet(g,device,account,wire,newcomer) VALUES(?1,?2,?3,?4,?5)",
-                params![g, p.device, p.account, sealed, p.newcomer],
+                "INSERT INTO pg1_packet(g,device,account,wire) VALUES(?1,?2,?3,?4)",
+                params![g, p.device, p.account, sealed],
             ))?;
         }
         db(tx.commit())?;
@@ -335,7 +312,7 @@ impl<N: Net> Messenger<N> {
 
     /// Saves a change with every packet, before anything leaves this phone.
     pub(super) async fn stage_trial(&mut self, g: Id, t: &Trial) -> Result<()> {
-        let packets = self.packets(g, t, false).await?;
+        let packets = self.packets(g, t).await?;
         let (cp, grant) = (&t.state.checkpoint, self.own_grant(t)?);
         let values = (
             cp.encode(&t.state.provider)?,
@@ -404,7 +381,7 @@ impl<N: Net> Messenger<N> {
                     t.offer,
                     Recipe::Add(packages),
                 )?;
-                let packets = self.packets(g, &t, true).await?;
+                let packets = self.packets(g, &t).await?;
                 (t, packets)
             }
             Recipe::Admit(a, companions) => {
@@ -425,7 +402,7 @@ impl<N: Net> Messenger<N> {
                     Some(o),
                     Recipe::Admit(a, companions),
                 )?;
-                let packets = self.packets(g, &t, true).await?;
+                let packets = self.packets(g, &t).await?;
                 (t, packets)
             }
         };
@@ -434,7 +411,7 @@ impl<N: Net> Messenger<N> {
         let again = !packets.is_empty();
         self.seal_packets(g, packets, |_, tx| {
             if again {
-                db(tx.execute("DELETE FROM pg1_packet WHERE g=?1 AND newcomer", [g]))?;
+                db(tx.execute("DELETE FROM pg1_packet WHERE g=?1", [g]))?;
             }
             db(tx.execute(
                 "UPDATE pg1_plan SET request=?2,echo=?3,seq=?4,snapshot=?5,grant_data=?6,
@@ -508,9 +485,9 @@ impl<N: Net> Messenger<N> {
         db(tx.commit())
     }
 
-    /// Hands out the packets that no server has yet: those of the members, or those of the
-    /// people being added. Done, every device has its packet or gets it later.
-    async fn hand_out(&self, g: Id, newcomers: bool, made: u64) -> Result<()> {
+    /// Hands out the packets that no server has yet. Done, every device has its packet or gets it
+    /// later.
+    async fn hand_out(&self, g: Id, made: u64) -> Result<()> {
         let conn = self.store.db_ref();
         let mut unable: Vec<Id> = Vec::new();
         for _ in 0..2 {
@@ -518,10 +495,9 @@ impl<N: Net> Messenger<N> {
             let waiting: Vec<(Id, Id)> = {
                 let mut stmt = db(conn.prepare(
                     "SELECT account,device FROM pg1_packet
-                     WHERE g=?1 AND newcomer=?2 AND sent=0 ORDER BY rowid",
+                     WHERE g=?1 AND sent=0 ORDER BY rowid",
                 ))?;
-                let rows =
-                    db(stmt.query_map(params![g, newcomers], |r| Ok((r.get(0)?, r.get(1)?))))?;
+                let rows = db(stmt.query_map([g], |r| Ok((r.get(0)?, r.get(1)?))))?;
                 db(rows.collect())?
             };
             for some in waiting.chunks(AT_ONCE) {
@@ -719,8 +695,8 @@ impl<N: Net> Messenger<N> {
         t.state.checkpoint.save(&t.state.provider, &self.store)?;
         self.store.save_verified_directory(g, &t.dir)?;
         self.settle_group(&g)?;
-        super::drop_dead(&tx, g, t.state.checkpoint.epoch)?;
         end_invitations(&tx, g, &t.dir)?;
+        super::forget_requests(&self.store, &tx, &old.checkpoint)?;
         db(tx.execute("DELETE FROM pg1_packet WHERE g=?1", [g]))?;
         db(tx.execute(
             "UPDATE pg1_plan SET request=NULL,snapshot=NULL,directory=NULL,grant_data=NULL,
@@ -739,7 +715,7 @@ impl<N: Net> Messenger<N> {
     /// again, with the same invitation.
     async fn tell_newcomers_again(&mut self, g: Id) -> Result<()> {
         let told: Option<u64> = db(self.store.db_ref().query_row(
-            "SELECT min(sent) FROM pg1_packet WHERE g=?1 AND newcomer AND sent>0",
+            "SELECT min(sent) FROM pg1_packet WHERE g=?1 AND sent>0",
             [g],
             |r| r.get(0),
         ))?;
@@ -747,9 +723,9 @@ impl<N: Net> Messenger<N> {
             return Ok(());
         }
         let t = self.planned(g)?;
-        let packets = self.packets(g, &t, true).await?;
+        let packets = self.packets(g, &t).await?;
         self.seal_packets(g, packets, |_, tx| {
-            db(tx.execute("DELETE FROM pg1_packet WHERE g=?1 AND newcomer", [g]))?;
+            db(tx.execute("DELETE FROM pg1_packet WHERE g=?1", [g]))?;
             Ok(())
         })
     }
@@ -767,7 +743,7 @@ impl<N: Net> Messenger<N> {
                 return Err(Error::Verify);
             }
             let Some(request) = plan.request else {
-                self.hand_out(g, false, plan.made).await?;
+                self.hand_out(g, plan.made).await?;
                 return self.finish_plan(g).await;
             };
             let state = Checkpoint::load(g, &self.store)?;
@@ -789,10 +765,9 @@ impl<N: Net> Messenger<N> {
                 }
                 continue;
             }
-            self.hand_out(g, false, plan.made).await?;
             let key = access(&state.provider, &state.group)?;
             let adds: bool = db(self.store.db_ref().query_row(
-                "SELECT EXISTS(SELECT 1 FROM pg1_packet WHERE g=?1 AND newcomer)",
+                "SELECT EXISTS(SELECT 1 FROM pg1_packet WHERE g=?1)",
                 [g],
                 |r| r.get(0),
             ))?;
@@ -803,7 +778,7 @@ impl<N: Net> Messenger<N> {
                     continue;
                 }
                 self.tell_newcomers_again(g).await?;
-                self.hand_out(g, true, plan.made).await?;
+                self.hand_out(g, plan.made).await?;
             }
             let sent = Log(&self.net).offer(request).await;
             if self.place_taken(cp, next, &key).await? {

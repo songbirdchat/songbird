@@ -28,7 +28,7 @@ pub const DEFECTS: [&str; 11] = [
     "keeps-old-rooms",
     "trusts-silence",
     "forgets-addresses",
-    "changes-first",
+    "keys-come-after",
     "forgets-closing",
 ];
 
@@ -45,7 +45,7 @@ pub fn defect(name: &str) -> Option<Defect> {
         "keeps-old-rooms" => Some(Defect::KeepsOldRooms),
         "trusts-silence" => Some(Defect::TrustsSilence),
         "forgets-addresses" => Some(Defect::ForgetsAddresses),
-        "changes-first" => Some(Defect::ChangesFirst),
+        "keys-come-after" => Some(Defect::KeysComeAfter),
         "forgets-closing" => Some(Defect::ForgetsClosing),
         _ => None,
     }

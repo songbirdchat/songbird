@@ -7,8 +7,8 @@ Building it showed two gaps the design had missed. Neither needed more on the wi
 
 - An app put away seconds after a change of members had lost its address and not yet left a new one.
   It now reads its groups and registers before it closes.
-- The keys of a change can reach a phone after it has read the change. It then had nothing that made
-  it look again. Now the arrival of the keys does.
+- The keys of a change could reach a phone after it had read the change, and nothing made it look
+  again. Since 2026-12-30 a change carries its keys itself.
 - An app that was closed while it caught up sent its receipts before it left its address, and could run
   out of time in between. The address now goes first.
 
@@ -71,8 +71,8 @@ No new dependency.
 ## What stays imperfect
 
 - If the last wake after a member change is lost, that phone has no address left. It looks by itself a
-  few times a day (D below), but can't follow a change whose keys still lie in its mailbox. Keeping addresses across changes would fix this, but the server would need a lasting
-  pseudonym for each member's device, and would see who is removed. Not recommended.
+  few times a day (D below). Keeping addresses across changes would close that gap, but the server
+  would need a lasting pseudonym for each member's device, and would see who is removed. Not recommended.
 - An iPhone cannot drop a push. A wake with nothing to show repeats the last notice without a sound,
   as muted chats do now. Apple's notification filtering entitlement solves it; Apple must grant it.
 - A group has at most 1,024 addresses. Devices past that are not notified.
@@ -98,9 +98,8 @@ maintainer approved **B to G**, which are built as described here, and declined 
 What building them showed:
 
 - D makes no connection to delivery, because that would show delivery a closed phone coming by itself.
-  So it can't fetch keys that wait there. Letting it connect would close that last gap and needs its own
-  yes.
-- G covers mail with the server's stamp. A call's offer, or keys, handed over as an app closes don't
+  It doesn't need one: a change of members now carries the keys that everyone needs to follow it.
+- G covers mail with the server's stamp. A call's offer, or an invitation, handed over as an app closes don't
   bring a wake-up of their own, and a delivery node that crashes forgets its waits.
 - Services that were stopping dropped the wake-ups they still held back. They now queue them first.
 

@@ -105,7 +105,7 @@ use openmls::prelude::{
 };
 use openmls_traits::OpenMlsProvider as _;
 use songbird_proto::private_group::{
-    ADD_RECORD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD, VOID, statement,
+    ADD_RECORD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD, VOID, split_sealed, statement, unbundle,
 };
 use songbird_types::AccountId;
 use zeroize::Zeroizing;
@@ -126,7 +126,10 @@ impl std::fmt::Debug for Advance {
 }
 
 struct Transition<'a> {
+    /// The commit, with the proposal it refers to if it has one.
     record: &'a [u8],
+    /// What the members need to follow it. Empty in the Add that makes a group.
+    sealed: &'a [u8],
     class: Class,
     next: Checkpoint,
 }
@@ -151,13 +154,38 @@ impl Checkpoint {
     pub(super) fn verify_echo(&self, record: &[u8]) -> Result<()> {
         self.transition(record).map(|_| ())
     }
+    /// What the change `record` brings along for the members.
+    pub(super) fn sealed<'a>(&self, record: &'a [u8]) -> Result<&'a [u8]> {
+        Ok(self.transition(record)?.sealed)
+    }
+    /// What members asked for, that the change `record` does.
+    pub(super) fn proposals<'a>(&self, record: &'a [u8]) -> Result<Vec<&'a [u8]>> {
+        let change = self.transition(record)?.record;
+        Ok(unbundle(change).map_or_else(Vec::new, |(proposals, _)| proposals))
+    }
+    /// The device that made the change `record`. Only its signature is checked, not the change.
+    pub(super) fn author(&self, current: &DeviceProvider, record: &[u8]) -> Result<[u8; 16]> {
+        let t = self.transition(record)?;
+        let provider = DeviceProvider::restore(&current.snapshot()?)?;
+        let mut group = self.checked_group(&provider)?;
+        let wire = MlsMessageIn::tls_deserialize_exact(t.record)
+            .map_err(|_| Error::Malformed)?
+            .try_into_protocol_message()
+            .map_err(|_| Error::Malformed)?;
+        let processed = group
+            .process_message(&provider, wire)
+            .map_err(|_| Error::Verify)?;
+        super::device(processed.credential())
+    }
     fn transition<'a>(&self, record: &'a [u8]) -> Result<Transition<'a>> {
         let seq = self.seq.checked_add(1).ok_or(Error::Verify)?;
         let epoch = self.epoch.checked_add(1).ok_or(Error::Verify)?;
         if record.starts_with(REPAIR) {
             let c = self.repair(record)?;
+            let (sealed, change) = split_sealed(c.commit).ok_or(Error::Malformed)?;
             return Ok(Transition {
-                record: c.commit,
+                record: change,
+                sealed,
                 class: Class::Members,
                 next: Self {
                     group: self.group,
@@ -219,8 +247,13 @@ impl Checkpoint {
         {
             return Err(Error::Verify);
         }
+        let (sealed, record) = match class {
+            Class::Add | Class::Members => split_sealed(body).unwrap_or((&[], body)),
+            _ => (&[][..], body),
+        };
         Ok(Transition {
-            record: body,
+            record,
+            sealed,
             class,
             next,
         })
@@ -284,7 +317,7 @@ impl Checkpoint {
         Ok(group)
     }
 
-    // Process the referenced proposal before its commit. Its author already
+    // Process the referenced proposals before their commit. The author of one already
     // has the exact proposal in local storage and cannot decrypt its own frame.
     fn process(
         provider: &DeviceProvider,
@@ -292,17 +325,14 @@ impl Checkpoint {
         t: &Transition<'_>,
         resolve: impl Fn(&[u8; 16], &[u8]) -> Option<AccountId>,
     ) -> Result<openmls::prelude::ProcessedMessage> {
-        let (frame, reference) =
-            if let Some((proposal, commit)) = songbird_proto::private_group::unbundle(t.record) {
-                (
-                    commit,
-                    Some(super::leaves::reference(
-                        group, provider, proposal, &resolve,
-                    )?),
-                )
-            } else {
-                (t.record, None)
-            };
+        let (proposals, frame) = unbundle(t.record).unwrap_or((Vec::new(), t.record));
+        let mut asked = std::collections::BTreeSet::new();
+        for proposal in proposals {
+            let reference = super::leaves::reference(group, provider, proposal, &resolve)?;
+            if !asked.insert(reference) {
+                return Err(Error::Verify);
+            }
+        }
         let wire = MlsMessageIn::tls_deserialize_exact(frame)
             .map_err(|_| Error::Malformed)?
             .try_into_protocol_message()
@@ -312,16 +342,15 @@ impl Checkpoint {
             .map_err(|_| Error::Verify)?;
         super::Roster::verify(group, &resolve)?.authorize(t.class, &processed, &resolve)?;
         if let ProcessedMessageContent::StagedCommitMessage(c) = processed.content() {
-            let mut referenced = c
-                .queued_proposals()
-                .filter(|q| q.sender() != processed.sender());
-            if let Some(reference) = reference {
-                let q = referenced.next().ok_or(Error::Verify)?;
-                if reference != q.proposal_reference_ref().as_slice() {
+            // Exactly those that came along.
+            for q in c.queued_proposals() {
+                if q.sender() != processed.sender()
+                    && !asked.remove(q.proposal_reference_ref().as_slice())
+                {
                     return Err(Error::Verify);
                 }
             }
-            if referenced.next().is_some() {
+            if !asked.is_empty() {
                 return Err(Error::Verify);
             }
         }

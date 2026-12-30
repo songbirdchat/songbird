@@ -20,9 +20,7 @@ use songbird_proto::frame::SendStatus;
 use crate::engine::settings::{
     KEYS_MS, KEYS_RETRY_MS, PASS_BUDGET_MS, PASS_QUIET_MS, PUSH_KEPT_MS, PUSH_MS, PUSH_WINDOW_MS,
 };
-use crate::engine::{
-    App, Ask, Body, Chat, Engine, Left, Reply, Target, Task, device_id, device_of, ms,
-};
+use crate::engine::{App, Ask, Body, Engine, Left, Reply, Task, device_id, device_of, ms};
 use crate::event::Kind;
 use crate::groups::Op;
 
@@ -152,18 +150,10 @@ impl Engine {
             let owner = self.world.groups[g].members.first().copied();
             if owner == Some(person) {
                 self.change(by, g, Op::DropDevice(device), cause);
-            } else if let Some(owner) = owner {
-                // Only an admin can take a device out: the owner's devices are told.
+            } else if owner.is_some() {
+                // Only an admin can take a device out: they are asked, in the group's log.
                 let label = format!("{}:retire", self.world.devices[device].alias);
-                self.enqueue(
-                    by,
-                    Body::Retire { group: g, device },
-                    label,
-                    Chat::Direct(owner),
-                    Target::Person(owner),
-                    true,
-                    cause,
-                );
+                self.post(by, g, Body::Retire { group: g, device }, label, cause);
             }
         }
     }

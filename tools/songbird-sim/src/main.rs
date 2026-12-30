@@ -560,7 +560,7 @@ const REHEARSALS: [(&str, &str, &str); 11] = [
         "four-weeks-asleep",
         "closed-phone-woken",
     ),
-    ("changes-first", "the-admin-leaves", "progress"),
+    ("keys-come-after", "the-admin-leaves", "progress"),
     ("forgets-closing", "closed-too-soon", "closed-phone-woken"),
 ];
 

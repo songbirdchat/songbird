@@ -96,8 +96,6 @@ kinds! {
     Held = "held" @ Endpoint,
     /// Its author looked at who is in the group now, and sent it.
     Approved = "approved" @ Endpoint,
-    /// A device read a change of members and waits for the keys that go with it.
-    AwaitsKeys = "awaits_keys" @ Endpoint,
     /// A chat says that messages of its group are gone (`certain`) or may be (`possible`).
     Missed = "missed" @ Endpoint,
     /// A change of members took its place in the log. Its author knows what it was.

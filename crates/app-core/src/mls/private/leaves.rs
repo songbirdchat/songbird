@@ -10,7 +10,7 @@ use openmls::prelude::{
     tls_codec::{Deserialize as _, Serialize as _},
 };
 use openmls_traits::OpenMlsProvider as _;
-use songbird_proto::private_group::{BUNDLE, MAX_POST, VERSION};
+use songbird_proto::private_group::{MAX_POST, VERSION, bundle};
 
 const DAY: u64 = 86400;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +93,8 @@ impl Roster<'_> {
     }
 }
 
-/// Deliver this encrypted proposal to a current admin through a sealed
-/// session. Persist the provider first, including the pending proposal.
+/// Deliver this encrypted proposal to the admins (`ask`). Keep the provider, with the pending
+/// proposal, for the change that is made of it.
 pub fn propose(
     group: &mut MlsGroup,
     provider: &DeviceProvider,
@@ -223,7 +223,7 @@ pub fn commit(
     group: &mut MlsGroup,
     provider: &DeviceProvider,
     signer: &DeviceSigner,
-    wire: &[u8],
+    wires: &[&[u8]],
     resolve: impl Fn(&[u8; 16], &[u8]) -> Option<AccountId>,
 ) -> Result<Vec<u8>> {
     let view = Roster::verify(group, &resolve)?;
@@ -234,7 +234,9 @@ pub fn commit(
     if view.roles.role(a) < Role::Admin || group.pending_proposals().next().is_some() {
         return Err(Error::Verify);
     }
-    accept(group, provider, wire, &resolve)?;
+    for wire in wires {
+        accept(group, provider, wire, &resolve)?;
+    }
     group.set_aad(vec![VERSION, Class::Members.code()]);
     let removed = group
         .pending_proposals()
@@ -244,14 +246,10 @@ pub fn commit(
         })
         .collect::<Vec<_>>();
     let commit = finish(group, provider, signer, &removed, true, &resolve)?;
-    let mut body = BUNDLE.to_vec();
-    crate::crypto::put_bytes32(&mut body, wire)?;
-    body.extend(
-        commit
-            .tls_serialize_detached()
-            .map_err(|_| Error::Malformed)?,
-    );
-    Ok(body)
+    let commit = commit
+        .tls_serialize_detached()
+        .map_err(|_| Error::Malformed)?;
+    bundle(wires, &commit).ok_or(Error::Malformed)
 }
 
 /// Prepare an admin removal or a corrective commit. A removed device

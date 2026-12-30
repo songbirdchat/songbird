@@ -53,7 +53,7 @@ to test the checker are behind the `planted-defects` feature, which only the nat
   received a message, and it doesn't use the shared production rules.
 - A run ends `passed`, `failed`, `blocked`, `inconclusive`, `cancelled` or `unsupported`.
 
-`verify` also plants nine mistakes, one at a time, and fails unless the checker catches each. The
+`verify` also plants eleven mistakes, one at a time, and fails unless the checker catches each. The
 checker has 25 tests of its own with histories that are wrong on purpose.
 
 ## Reproduce a failure
@@ -106,14 +106,18 @@ These are how the product works now. The website says so where a visitor would r
   one that was on its way as the app closed. It asks nothing of a phone whose own last wake-up was
   lost: that one looks by itself, and only the phone's system decides when. So a look is a command
   (`look`), and nothing in a run counts on one.
-- Keys that reach an open connection just before the app closes, unread, wake nobody. They are read at
-  the next wake-up or when the app is opened. A delivery service that crashes forgets which mail it
-  had just handed over.
+- An invitation that reaches an open connection just before the app closes, unread, wakes nobody. It
+  is read at the next wake-up or when the app is opened. A delivery service that crashes forgets which
+  mail it had just handed over.
+- An app writes to its groups one request at a time. If the answer to one is lost in the two seconds
+  before the app closes, right after a change of members, the phone may close without leaving its
+  address. It then comes back like one whose last wake-up was lost.
 - Computers get no wake-ups. One whose app is behind other windows (`background`) looks at each group
   every 30 to 90 seconds.
 - Muting, stories and what a notice says are not modelled. The tests over real services cover them.
-- Every group exists from the start, and everyone in it has accepted the others. Making a group, and
-  an invitation that isn't accepted yet, are not modelled. The tests of `app-core` and
+- Every group exists from the start, and everyone in it has accepted the others. Making a group, an
+  invitation that isn't accepted yet, and an administrator whom someone never accepted are not
+  modelled. The tests of `app-core` and
   [`group_admin.rs`](../../crates/songbird-ffi/tests/group_admin.rs) cover them.
 - A device that was away for more than 30 days misses a group's entries that have been deleted. When
   that is certain, the chat says that messages are missing, and nothing newer is read or sent until

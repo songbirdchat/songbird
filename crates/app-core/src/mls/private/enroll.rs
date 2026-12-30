@@ -239,19 +239,6 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     })
 }
 
-/// The encoded directory in an invitation. Nothing is verified.
-pub(super) fn directory_in(body: &[u8]) -> Option<&[u8]> {
-    let mut r = Reader::new(body);
-    let counters = match r.take(4).ok()? {
-        b"PG1J" => 24,
-        prefix if prefix == PREFIX => 0,
-        _ => return None,
-    };
-    r.take(32 + counters + 160).ok()?;
-    r.bytes32(TITLE).ok()?;
-    r.bytes32(MAX_ENTRIES * 128).ok()
-}
-
 pub(super) fn preview<'a>(
     body: &'a [u8],
     store: &Store,

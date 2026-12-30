@@ -120,7 +120,8 @@ ${summary(last)}
 <li>When two people wrote to a group at the same moment, the second message waited at least two seconds for its turn. It now goes next at once.</li>
 <li>On a linked device, one’s own group message could say “delivered” before anyone else had it.</li>
 <li>One direct message that couldn’t be sent held up all others, to everybody.</li>
-<li>When the phone of whoever changed a group’s members died in the middle of it, the group waited until that phone was back. Everyone now gets the new keys first, and the change is made last.</li>
+<li>When the phone of whoever changed a group’s members died in the middle of it, the group waited until that phone was back. The change now carries the new keys for everyone, so nobody waits for a phone.</li>
+<li>When an administrator you had never accepted changed a group, your phone didn’t get the new keys and lost the group. The same change fixed that.</li>
 <li>A phone whose app was closed just as it caught up with a group could stay silent for that group until it was opened again.</li>
 <li>A message that arrived in the moment an app closed gave no notice. The phone is now woken for it a few seconds later.</li>
 <li>A phone whose last wake-up for a group was lost stayed silent for that group. It now looks by itself a few times a day, when the phone allows it.</li>

@@ -1,7 +1,9 @@
 //! A single `SQLCipher` writer drives one verified group. Only the winning
 //! log record acknowledges a send. Transport responses are advisory.
+use super::ask::ASK;
 use super::{
-    AccountId, Checkpoint, Class, DeviceSigner, Error, Local, Reader, Result, Roster, Zeroizing,
+    AccountId, Advance, Checkpoint, Class, DeviceSigner, Error, Local, Reader, Result, Roster,
+    Zeroizing,
 };
 use crate::{
     crypto::{random, sha256},
@@ -99,6 +101,16 @@ fn audience(view: &Roster<'_>, local: &Local, class: Class) -> Result<Vec<u8>> {
     ids.sort_unstable();
     Ok(ids.concat())
 }
+/// What members decrypt: a message with its ID, or a request as it is.
+fn framed(id: Id, body: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut plain = Zeroizing::new(Vec::with_capacity(20 + body.len()));
+    if !body.starts_with(ASK) {
+        plain.extend(PREFIX);
+        plain.extend(id);
+    }
+    plain.extend(body);
+    plain
+}
 fn decode_post(plain: &[u8]) -> Option<(Id, &[u8])> {
     let mut r = Reader::new(plain);
     if r.take(4).ok()? != PREFIX {
@@ -168,7 +180,7 @@ impl<'a> Delivery<'a> {
         Ok(delivery)
     }
     fn kind(&self, body: &[u8]) -> Result<Kind> {
-        if self.native.is_none() {
+        if self.native.is_none() || body.starts_with(ASK) {
             return Ok(Kind {
                 class: Class::Post,
                 call: false,
@@ -191,14 +203,15 @@ impl<'a> Delivery<'a> {
     fn application_aad(&self, class: Class, body: &[u8]) -> Result<Vec<u8>> {
         let mut aad = vec![VERSION, class.code()];
         if class == Class::Post {
-            let commitment = if self.native.is_some() {
+            let commitment = if self.native.is_some() && !body.starts_with(ASK) {
                 let opened = songbird_content::open(body).map_err(|_| Error::Malformed)?;
                 songbird_content::commitment(
                     &opened.franking_key.ok_or(Error::Verify)?,
                     &opened.content_bytes,
                 )
             } else {
-                // Raw benchmark payloads have no Content frame or report UI.
+                // A request to the admins, or a raw benchmark payload: there is nothing to
+                // report, and a random commitment looks like any other.
                 songbird_content::commitment(&*random::<32>()?, body)
             };
             aad.extend(commitment);
@@ -278,7 +291,9 @@ impl<'a> Delivery<'a> {
         } else {
             *random::<16>()?
         };
-        let branch = call.then_some(state.checkpoint.read_hash);
+        // A call and a request are for the group as it is now, or for nobody.
+        let bound = call || body.starts_with(ASK);
+        let branch = bound.then_some(state.checkpoint.read_hash);
         let expires = now
             .checked_add(if call { 60 } else { TTL })
             .ok_or(Error::Malformed)?;
@@ -399,8 +414,9 @@ impl<'a> Delivery<'a> {
             call,
             notify,
         } = self.kind(&body)?;
-        // A room cannot be carried forward to a different epoch.
-        if call && old != Some(cp.read_hash) {
+        // A room cannot be carried forward to a different epoch, nor can a request.
+        let ask = body.starts_with(ASK);
+        if (call || ask) && old != Some(cp.read_hash) {
             return Ok(Next::Expired(id));
         }
         view.issuer(local)?;
@@ -422,10 +438,7 @@ impl<'a> Delivery<'a> {
         let wire = if let Some(w) = wire.filter(|_| old == Some(branch)) {
             w
         } else {
-            let mut plain = Zeroizing::new(Vec::with_capacity(20 + body.len()));
-            plain.extend(PREFIX);
-            plain.extend(id);
-            plain.extend_from_slice(&body);
+            let plain = framed(id, &body);
             state.group.set_aad(self.application_aad(class, &body)?);
             let w = state
                 .group
@@ -511,6 +524,41 @@ impl<'a> Delivery<'a> {
         db(tx.commit())
     }
 
+    /// Puts a request to the admins in front of everything else that waits to be written.
+    pub(super) fn ask(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        local: &Local,
+        state: &Advance,
+        view: &Roster<'_>,
+        sealed: &[u8],
+    ) -> Result<()> {
+        db(tx.execute(
+            "INSERT INTO pg1_pending(rowid,g,id,author,audience,expires,body,branch)
+             SELECT coalesce(min(rowid),1)-1,?1,?2,?3,?4,?5,?6,?7 FROM pg1_pending",
+            params![
+                self.group,
+                *random::<16>()?,
+                local.device,
+                audience(view, local, Class::Post)?,
+                crate::messenger::now_ms() / 1000 + TTL,
+                sealed,
+                state.checkpoint.read_hash
+            ],
+        ))?;
+        Ok(())
+    }
+
+    /// Whether what goes next is a request to the admins.
+    pub(super) fn asks(&self) -> Result<bool> {
+        db(self.store.db_ref().query_row(
+            "SELECT coalesce((SELECT substr(body,1,4)=?2 FROM pg1_pending
+             WHERE g=?1 ORDER BY rowid LIMIT 1),0)",
+            params![self.group, ASK],
+            |r| r.get(0),
+        ))
+    }
+
     pub(super) fn fail_head(&self, id: Id) -> Result<()> {
         let account = self.native.ok_or(Error::Verify)?;
         let tx = db(self.store.db_ref().unchecked_transaction())?;
@@ -544,7 +592,8 @@ impl<'a> Delivery<'a> {
         resolve: impl Fn(&Id, &[u8]) -> Option<AccountId>,
     ) -> Result<()> {
         let (_, record) = split_receipt(record)?;
-        self.apply_with(record, resolve, |_, _, _, _, _| Err(Error::Verify))
+        let none = |_: &rusqlite::Transaction<'_>, _: &Advance, _: (Id, Id), _: &[u8]| Ok(());
+        self.apply_with(record, resolve, none, |_, _, _, _, _| Err(Error::Verify))
             .map(|_| ())
     }
 
@@ -552,6 +601,7 @@ impl<'a> Delivery<'a> {
         &self,
         record: &[u8],
         resolve: impl Fn(&Id, &[u8]) -> Option<AccountId>,
+        asked: impl FnOnce(&rusqlite::Transaction<'_>, &Advance, (Id, Id), &[u8]) -> Result<()>,
         receive: impl FnOnce(&rusqlite::Transaction<'_>, Id, Id, Class, &[u8]) -> Result<Received>,
     ) -> Result<Received> {
         let mut event = Received::Nothing;
@@ -589,8 +639,21 @@ impl<'a> Delivery<'a> {
             cp.seq = cp.seq.checked_add(1).ok_or(Error::Verify)?;
             cp.save(&state.provider, self.store)?;
         } else {
-            let next = cp.advance(&state.provider, record, &resolve)?;
-            if let Some((class, plain)) = next.event {
+            let mut next = cp.advance(&state.provider, record, &resolve)?;
+            if let Some((class, plain)) = next.event.take() {
+                if class == Class::Post && plain.starts_with(ASK) {
+                    let sender = next.sender.ok_or(Error::Verify)?;
+                    let view = Roster::verify(&next.group, &resolve)?;
+                    let account = view
+                        .leaves
+                        .values()
+                        .find_map(|(d, a)| (*d == sender).then_some(*a.as_bytes()))
+                        .ok_or(Error::Verify)?;
+                    asked(&tx, &next, (account, sender), &plain)?;
+                    next.checkpoint.save(&next.provider, self.store)?;
+                    db(tx.commit())?;
+                    return Ok(Received::Nothing);
+                }
                 if class == Class::Edit && self.native.is_none() {
                     db(tx.execute(
                         "INSERT INTO pg1_edits(g,slot,author,body) VALUES(?1,?2,?3,?4)",

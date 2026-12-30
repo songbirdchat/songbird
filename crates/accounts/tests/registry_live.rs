@@ -1517,6 +1517,10 @@ mod private_log {
             1,
             n,
         ]);
+        if class == Class::Members {
+            // What the members open. The service only sees that it is there.
+            b = songbird_proto::private_group::with_sealed(&[7; 64], &b).unwrap();
+        }
         b
     }
     fn sig(n: u8, statement: &[u8]) -> [u8; 64] {

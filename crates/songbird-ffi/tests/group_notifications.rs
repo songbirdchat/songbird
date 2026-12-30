@@ -259,10 +259,11 @@ async fn a_phone_put_away_right_after_a_change_is_still_reached() {
     t.stop().await;
 }
 
-/// The keys of a change can come after the phone looked at it. Here the app runs on in the
-/// background, where it doesn't look at its groups by itself, and is closed after they came.
+/// The app runs on in the background, as during a call, where it doesn't look at its groups by
+/// itself. The change comes then. Both apps hand the push to the core that runs, and the phone
+/// has left its address again by the time the app is closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn late_keys_of_a_change_leave_no_phone_behind() {
+async fn a_change_while_the_app_runs_away_leaves_no_phone_behind() {
     let Some(mut t) = trip().await else { return };
     let ben = t.ben.open(&t.stack.endpoint).await;
     ben.core.set_app_focused(false);
@@ -271,6 +272,7 @@ async fn late_keys_of_a_change_leave_no_phone_behind() {
     let cara = vec![t.c.0.id];
     t.ana.core.remove_members(t.g, cara).await.unwrap();
     t.push.wakes(t.b.1, b, 20).await;
+    ben.core.woken().unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
     t.ben = ben.close().await;
     t.push.settles().await;
@@ -316,7 +318,7 @@ async fn a_muted_group_shows_nothing_and_its_calls_still_ring() {
     t.stop().await;
 }
 
-/// The phone is woken for a change of members while the api is down. It gets the keys and can't
+/// The phone is woken for a change of members while the api is down. It can't
 /// read the group, and that was the last wake-up of its old address. Nobody opens the app: the
 /// phone comes back by looking at its groups when the system lets it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

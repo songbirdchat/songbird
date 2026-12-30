@@ -1528,8 +1528,7 @@ impl CoreInbox {
                 let label = calls.device_label(device, "").await;
                 crate::calls_log::merge(&hooks.actor, &hooks.views.calls, label, sync).await;
             }
-            // Nothing to show. It may have been the keys of a change in a private group.
-            Received::Nothing => hooks.views.wakes.changed(),
+            Received::Nothing => {}
             other => {
                 match &other {
                     Received::GroupUpdated { group, .. } | Received::Joined { group } => {

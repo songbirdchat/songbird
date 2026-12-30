@@ -91,8 +91,6 @@ pub(crate) struct Member {
     pub(crate) seq: u64,
     /// This device is in it.
     pub(crate) active: bool,
-    /// It has said that it waits for a change's keys.
-    waits_keys: bool,
     /// When it last knew that it had read everything.
     known_at: u64,
     /// What its chat says about messages that are gone.
@@ -138,8 +136,9 @@ pub(crate) struct Post {
     cause: u64,
 }
 
-/// A change of members on its way, durable until its entry is read back. Everyone else gets what
-/// they need for it first, and only then is it written (`admin/handout.rs`).
+/// A change of members on its way, durable until its entry is read back. Whoever is new is
+/// invited first, and only then is it written (`admin/handout.rs`). Everyone else finds in it
+/// what they need to follow it.
 #[derive(Debug, Clone)]
 pub(crate) struct Change {
     pub(crate) group: usize,
@@ -150,7 +149,7 @@ pub(crate) struct Change {
     cause: u64,
 }
 
-/// What was handed out for a change.
+/// The invitations that went out for a change.
 #[derive(Debug, Clone)]
 struct Told {
     /// The epoch the change makes, and the slot it was meant for.
@@ -254,7 +253,6 @@ impl Engine {
             epoch: 1,
             seq: 0,
             active: true,
-            waits_keys: false,
             known_at: 0,
             gap: None,
             registered: 1,
@@ -886,7 +884,9 @@ impl Engine {
                 continue;
             }
             let label = self.packets[post.packet].label.clone();
-            if post.held || !now.leaves.is_subset(&post.leaves) {
+            // Only the admins can open a request to them, whoever joined since.
+            let asks = matches!(self.packets[post.packet].body, Body::Retire { .. });
+            if post.held || (!asks && !now.leaves.is_subset(&post.leaves)) {
                 if matches!(self.packets[post.packet].body, Body::Message(_)) {
                     if !post.held {
                         self.devices[d].disk.posts[i].held = true;
@@ -998,13 +998,10 @@ impl Engine {
             members: after,
             position: seq + 1,
         };
-        // What everyone needs for it goes first: this device may die at any moment.
-        let told = c.told.as_ref().map(|t| t.slot);
-        if told.is_none() && !self.changes_first() {
-            self.hand_out(d, g, now, &change, false, c.cause);
-        } else if add && told.is_some() && told != Some(seq + 1) {
-            // An invitation names the very slot, and a post took it.
-            self.hand_out(d, g, now, &change, true, c.cause);
+        // Who is new is invited first: this device may die at any moment. An invitation names
+        // the very slot, so they are told again when a post took it.
+        if add && c.told.as_ref().map(|t| t.slot) != Some(seq + 1) {
+            self.invite(d, now, &change, c.cause);
         }
         if self.still_telling(d) {
             self.end_sync(d, c.cause);
@@ -1038,17 +1035,11 @@ impl Engine {
         self.write(d, Stage::Changing, wire, id);
     }
 
-    /// Seals to every other device what it needs to follow a change that isn't made yet: a
-    /// welcome to who is new, keys to the rest.
-    fn hand_out(
-        &mut self,
-        d: usize,
-        g: usize,
-        before: &Leaves,
-        change: &Packet,
-        only_new: bool,
-        cause: u64,
-    ) {
+    /// Seals an invitation to every device that a change brings in.
+    fn invite(&mut self, d: usize, before: &Leaves, change: &Packet, cause: u64) {
+        let Chat::Group(group) = change.chat else {
+            return;
+        };
         let me = self.world.devices[d].person;
         let mut packets = BTreeSet::new();
         for p in &change.members.people {
@@ -1059,11 +1050,9 @@ impl Engine {
                 .copied()
                 .filter(|x| self.world.devices[*x].person == *p && *x != d)
                 .collect();
-            let welcome = !theirs.is_subset(&before.leaves);
-            if theirs.is_empty() || (only_new && !welcome) {
+            if theirs.is_subset(&before.leaves) {
                 continue;
             }
-            let kind = if welcome { "welcome" } else { "keys" };
             let who = self.world.people[*p].alias.clone();
             let target = if *p == me {
                 Target::Own
@@ -1071,8 +1060,8 @@ impl Engine {
                 Target::Person(*p)
             };
             let sealed = Packet {
-                body: Body::Keys { group: g, welcome },
-                label: format!("{}:{kind}:{who}", change.label),
+                body: Body::Welcome { group },
+                label: format!("{}:welcome:{who}", change.label),
                 chat: Chat::Direct(*p),
                 ..change.clone()
             };
@@ -1089,8 +1078,8 @@ impl Engine {
         }
     }
 
-    /// Whether something handed out for its change is still on its way. A device without keys
-    /// holds nobody up: it gets its packet later.
+    /// Whether an invitation for its change is still on its way. A device without keys holds
+    /// nobody up: it is invited later.
     fn still_telling(&self, d: usize) -> bool {
         let disk = &self.devices[d].disk;
         let told = disk.change.as_ref().and_then(|c| c.told.as_ref());
@@ -1147,7 +1136,7 @@ impl Engine {
         let (label, epoch) = (packet.label.clone(), packet.epoch);
         let alias = self.world.groups[g].alias.clone();
         let change = matches!(packet.body, Body::Commit);
-        if change && !self.may_follow(d, g, &packet, cause) {
+        if change && self.lacks_keys(d, &packet) {
             self.end_sync(d, cause);
             return false;
         }
@@ -1188,7 +1177,8 @@ impl Engine {
                 revision,
             } => self.edited(d, message, &fixture, revision, id),
             Body::Call { call, signal, from } => self.on_signal(d, call, signal, from, id),
-            Body::Transcript(_) | Body::Keys { .. } | Body::Retire { .. } => {}
+            Body::Transcript(_) | Body::Welcome { .. } => {}
+            Body::Retire { group, device } => self.asked_to_retire(d, group, device, id),
         }
         if let Some((_, _, hit)) = self.fault(Hook::AfterLocalSave, d, &[label], id) {
             self.crash(d, hit);
@@ -1231,33 +1221,6 @@ impl Engine {
         }
     }
 
-    /// Whether the device can check a change: its author has it, someone removed needs nothing
-    /// more, and everyone else needs what the author sends each of them with it.
-    fn may_follow(&mut self, d: usize, g: usize, packet: &Packet, cause: u64) -> bool {
-        let ready = packet.from == d
-            || !packet.members.leaves.contains(&d)
-            || self.devices[d]
-                .disk
-                .keys
-                .contains(&(g, packet.epoch, packet.from));
-        if ready {
-            return true;
-        }
-        let alias = self.world.groups[g].alias.clone();
-        let said = self.devices[d]
-            .disk
-            .groups
-            .get_mut(&g)
-            .is_none_or(|m| std::mem::replace(&mut m.waits_keys, true));
-        if !said {
-            self.see_at(Kind::AwaitsKeys, d, &[cause], |e| {
-                e.chat = Some(alias);
-                e.n = Some(packet.epoch);
-            });
-        }
-        false
-    }
-
     /// Moves to the epoch a verified change makes.
     fn follow(&mut self, d: usize, g: usize, packet: &Packet, cause: u64) {
         let now = packet.members.clone();
@@ -1266,11 +1229,7 @@ impl Engine {
             .map(|m| m.leaves.clone())
             .unwrap_or_default();
         self.learn_group(d, g, &now, packet.epoch, cause);
-        // Those of a change that lost its place are worthless.
-        let keys = &mut self.devices[d].disk.keys;
-        keys.retain(|(x, epoch, _)| *x != g || *epoch > packet.epoch);
         if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
-            m.waits_keys = false;
             m.active = now.leaves.contains(&d);
         }
         // A call's room is for the members it began with.
@@ -1300,20 +1259,49 @@ impl Engine {
                 leaves: before,
                 ..Leaves::default()
             };
-            self.hand_out(d, g, &before, packet, !self.changes_first(), cause);
+            self.invite(d, &before, packet, cause);
         }
         self.next_change(d, cause);
     }
 
+    /// Whether a change came without what this device needs to follow it. It never does, unless
+    /// a mistake is planted: then its author sends that by itself, once it has made the change.
     #[cfg_attr(
         not(feature = "planted-defects"),
-        allow(clippy::unused_self, reason = "a planted defect reads it")
+        allow(
+            clippy::unused_self,
+            unused_variables,
+            reason = "a planted defect reads them"
+        )
     )]
-    fn changes_first(&self) -> bool {
+    fn lacks_keys(&self, d: usize, change: &Packet) -> bool {
         #[cfg(feature = "planted-defects")]
-        return self.has(crate::engine::Defect::ChangesFirst);
-        #[cfg(not(feature = "planted-defects"))]
+        if self.has(crate::engine::Defect::KeysComeAfter)
+            && change.from != d
+            && change.members.leaves.contains(&d)
+        {
+            let author = &self.devices[change.from];
+            let Chat::Group(g) = change.chat else {
+                return false;
+            };
+            let made = author
+                .disk
+                .groups
+                .get(&g)
+                .is_some_and(|m| m.epoch >= change.epoch);
+            return author.app != App::Running || !made;
+        }
         false
+    }
+
+    /// A member's device is no longer on its account's list, says another of theirs. The
+    /// owner's main device takes it out.
+    fn asked_to_retire(&mut self, d: usize, g: usize, device: usize, cause: u64) {
+        let owner = self.world.groups[g].members.first();
+        let main = owner.and_then(|p| self.world.people[*p].devices.first());
+        if main == Some(&d) && self.rosters[g].leaves.contains(&device) {
+            self.change(d, g, Op::DropDevice(device), cause);
+        }
     }
 
     fn invited(&self, d: usize, g: usize) -> bool {
@@ -1391,34 +1379,22 @@ impl Engine {
         self.read_slot(d);
     }
 
-    /// The sealed packet for a change that is about to be made: a welcome to who is new, keys to
-    /// the rest.
-    pub(crate) fn take_keys(&mut self, d: usize, g: usize, p: usize, cause: u64) {
-        let packet = self.packets[p].clone();
-        if !packet.members.leaves.contains(&d) {
-            return;
-        }
+    /// An invitation, for a change that is about to be made. It may never be, so the log is asked
+    /// first. A member who follows the log needs none; one whose entries are gone starts again.
+    pub(crate) fn take_welcome(&mut self, d: usize, g: usize, p: usize, cause: u64) {
+        let (epoch, listed) = {
+            let packet = &self.packets[p];
+            (packet.epoch, packet.members.leaves.contains(&d))
+        };
         let known = self.devices[d].disk.groups.get(&g);
-        if known.is_some_and(|m| m.epoch >= packet.epoch) {
+        let follows =
+            known.is_some_and(|m| m.epoch >= epoch || (m.active && m.gap != Some(Gap::Certain)));
+        if !listed || follows {
             return;
         }
-        // With entries gone, only an invitation goes on: the keys of a change can't be checked.
-        let lost = known.is_some_and(|m| m.active && m.gap == Some(Gap::Certain));
-        let welcome = matches!(packet.body, Body::Keys { welcome: true, .. });
-        if lost && !welcome {
-            return;
-        }
-        if known.is_some_and(|m| m.active) && !lost {
-            self.devices[d]
-                .disk
-                .keys
-                .insert((g, packet.epoch, packet.from));
-        } else {
-            // New here, or back. The change may never be made, so the log is asked first.
-            let at = self.now;
-            let invite = Invite { packet: p, at };
-            self.devices[d].disk.invites.insert(g, invite);
-        }
+        let at = self.now;
+        let invite = Invite { packet: p, at };
+        self.devices[d].disk.invites.insert(g, invite);
         if self.devices[d].pass {
             self.look(d, g, cause);
         } else {

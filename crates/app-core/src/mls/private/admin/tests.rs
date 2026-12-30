@@ -13,6 +13,7 @@ enum Kind {
     Remove,
     Add,
     Promote,
+    Moderate,
 }
 
 /// Ana (owner), Bo (admin), Cy and Di are in the group. Eva isn't.
@@ -26,6 +27,7 @@ fn change(by: &Phone, kind: Kind, w: &World) -> Result<()> {
         Kind::Remove => run(m.remove_members(&G, &[di])),
         Kind::Add => run(m.add_members(&G, &[eva])),
         Kind::Promote => run(m.set_role(&G, &w.phones[2].account, Role::Admin)),
+        Kind::Moderate => run(m.set_role(&G, &w.phones[2].account, Role::Moderator)),
     })
 }
 
@@ -46,7 +48,7 @@ fn at_every_step(kind: Kind, then: impl Fn(&World, &str) + Sync) {
         change(&w.phones[0], kind, &w).unwrap();
         w.phones[0].requests()
     };
-    assert!(requests > 5, "there is something to interrupt");
+    assert!(requests > 3, "there is something to interrupt: {requests}");
     let next = AtomicU32::new(0);
     std::thread::scope(|s| {
         for _ in 0..3 {
@@ -152,33 +154,23 @@ fn five(w: &World) -> [&Phone; 5] {
     std::array::from_fn(|i| &w.phones[i])
 }
 
+/// Nobody in the group is written to: what they need is in the change.
 #[test]
-fn everyone_has_their_keys_before_the_change_is_made() {
-    for (kind, told) in [(Kind::Remove, 2), (Kind::Add, 4), (Kind::Promote, 3)] {
+fn only_the_invited_are_written_to_and_right_before_the_change() {
+    for kind in [Kind::Remove, Kind::Add, Kind::Promote, Kind::Moderate] {
         let w = group();
         let place = w.server.head().1;
         w.server.packets.borrow_mut().clear();
         change(&w.phones[0], kind, &w).unwrap();
         let packets = w.server.packets.borrow();
-        assert_eq!(packets.len(), told, "{kind:?}: one each");
-        assert!(
-            packets.iter().all(|(_, at, _)| *at == place),
-            "{kind:?}: before it"
-        );
-        let di = w.phones[3].device;
-        let told_di = packets.iter().any(|(d, ..)| *d == di);
-        assert_eq!(
-            told_di,
-            !matches!(kind, Kind::Remove),
-            "never to who is removed"
-        );
-        if matches!(kind, Kind::Add) {
-            let last = packets.last().unwrap().0;
-            assert_eq!(
-                last, w.phones[4].device,
-                "the invitation goes right before the change"
-            );
-        }
+        let told: Vec<_> = packets.iter().map(|(d, at, _)| (*d, *at)).collect();
+        let eva = (w.phones[4].device, place);
+        let expected = if matches!(kind, Kind::Add) {
+            vec![eva]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(told, expected, "{kind:?}");
     }
 }
 
@@ -253,19 +245,19 @@ fn interrupt(w: &World, kind: u8, times: usize) {
 }
 
 #[test]
-fn messages_that_come_first_dont_stop_a_change_nor_send_everything_again() {
-    for (kind, write, once, invitations) in [
-        (Kind::Remove, rpc::MEMBERS, 2, 0),
-        (Kind::Promote, rpc::MEMBERS, 3, 0),
-        (Kind::Add, rpc::ADD, 3, 1),
+fn messages_that_come_first_dont_stop_a_change() {
+    for (kind, write, invitations) in [
+        (Kind::Remove, rpc::MEMBERS, 0),
+        (Kind::Promote, rpc::MEMBERS, 0),
+        (Kind::Add, rpc::ADD, 6),
     ] {
         let w = group();
         interrupt(&w, write, 5);
         w.server.packets.borrow_mut().clear();
         change(&w.phones[0], kind, &w).unwrap();
-        // The members got one packet. Only an invitation names the place.
+        // Only an invitation names the place, and is made again for the next one.
         let sent = w.server.packets.borrow().len();
-        assert_eq!(sent, once + 6 * invitations, "{kind:?}");
+        assert_eq!(sent, invitations, "{kind:?}");
         w.settle();
         goes_on(&w, "after five messages in between");
         assert!(w.phones[0].has_read("message 4"));
@@ -340,31 +332,29 @@ fn of_two_changes_at_once_one_is_made_and_the_other_is_dropped() {
     }
 }
 
+/// Eva hasn't accepted Ana, or her mailbox is full, when Ana adds her and Di.
 #[test]
-fn a_device_that_cant_take_its_packet_holds_up_nobody() {
+fn a_device_that_cant_take_its_invitation_holds_up_nobody() {
     for full in [false, true] {
-        let w = group();
-        let [ana, bo, cy, di, _] = five(&w);
+        let w = World::group(5, 3);
+        let [ana, bo, cy, di, eva] = five(&w);
         let stuck = if full {
             &w.server.full
         } else {
             &w.server.refuses
         };
-        stuck.borrow_mut().insert(cy.device);
-        ana.with(|m| run(m.remove_members(&G, &[di.account])))
+        stuck.borrow_mut().insert(eva.device);
+        ana.with(|m| run(m.add_members(&G, &[di.account, eva.account])))
             .unwrap();
-        for _ in 0..3 {
-            ana.sync();
-            bo.sync();
-            cy.sync();
-        }
-        bo.say("without Cy for now").unwrap();
-        ana.sync();
-        assert!(ana.has_read("without Cy for now"));
-        assert!(!cy.has_read("without Cy for now"), "it has no keys yet");
+        w.settle();
+        bo.say("without Eva for now").unwrap();
+        w.settle();
+        assert!(ana.has_read("without Eva for now") && di.has_read("without Eva for now"));
+        assert!(!eva.in_group());
         // Nor does it hold up the next change by the same phone.
-        ana.with(|m| run(m.add_members(&G, &[di.account]))).unwrap();
-        // Room again: Cy gets everything that was kept, in order.
+        ana.with(|m| run(m.set_role(&G, &cy.account, Role::Moderator)))
+            .unwrap();
+        // Room again: Eva joins, and reads on from where she was added.
         stuck.borrow_mut().clear();
         ana.restart();
         ana.with(|m| {
@@ -372,8 +362,9 @@ fn a_device_that_cant_take_its_packet_holds_up_nobody() {
             m.store.db_ref().execute(all, []).unwrap();
         });
         w.settle();
-        assert!(cy.has_read("without Cy for now"));
-        goes_on(&w, "Cy is back");
+        assert!(eva.has_read("without Eva for now"));
+        agree(&[ana, bo, cy, di, eva]);
+        goes_on(&w, "Eva is back");
     }
 }
 
@@ -426,17 +417,14 @@ fn an_open_invitation_holds_up_nobody() {
     goes_on(&w, "Cy accepted");
 }
 
-/// Bo changes the group before Cy has the invitation. What Cy gets for it comes first.
+/// Bo changes the group before Cy has the invitation.
 #[test]
-fn keys_that_come_before_the_invitation_are_kept() {
+fn a_change_from_before_the_invitation_came_is_followed() {
     let w = with_an_open_invitation();
     let [ana, bo, cy, di, _] = five(&w);
     ana.with(|m| run(m.set_role(&G, &bo.account, Role::Admin)))
         .unwrap();
     w.settle();
-    // Cy knows Bo, and nobody else in the group.
-    cy.with(|m| m.store.set_accepted(&bo.account)).unwrap();
-    w.server.refuses.borrow_mut().clear();
     bo.with(|m| run(m.remove_members(&G, &[di.account])))
         .unwrap();
     cy.sync();
@@ -515,22 +503,21 @@ fn a_new_group_survives_a_phone_that_dies_with_an_open_invitation() {
 }
 
 #[test]
-fn while_the_service_takes_no_packet_at_all_the_change_waits() {
+fn while_the_service_takes_no_invitation_the_add_waits_and_nothing_else_does() {
     let w = group();
-    let [ana, bo, cy, di, _] = five(&w);
-    let all = [bo.device, cy.device, di.device];
-    w.server.full.borrow_mut().extend(all);
+    let [ana, _, _, _, eva] = five(&w);
+    let everyone = w.phones.iter().map(|p| p.device);
+    w.server.full.borrow_mut().extend(everyone);
     let before = w.server.head();
-    let e = change(ana, Kind::Promote, &w);
+    change(ana, Kind::Moderate, &w).unwrap();
+    assert_eq!(w.server.head().0, before.0 + 1, "it is in the group's log");
+    let e = change(ana, Kind::Add, &w);
     assert!(matches!(e, Err(Error::Network)));
-    assert_eq!(
-        w.server.head(),
-        before,
-        "nobody would have been able to follow"
-    );
+    assert_eq!(w.server.head().0, before.0 + 1, "Eva doesn't know yet");
     w.server.full.borrow_mut().clear();
     w.settle();
-    assert_eq!(w.server.head().0, before.0 + 1);
+    assert_eq!(w.server.head().0, before.0 + 2);
+    assert!(eva.in_group());
     goes_on(&w, "the service is back");
 }
 
@@ -578,17 +565,22 @@ fn someone_let_in_by_link_joins_however_the_admins_phone_dies() {
     goes_on(&w, "let in");
 }
 
-/// Cy and Di haven't accepted Bo, so no server takes a packet from him to them. They are all in
-/// the group, and follow what he changes there.
+/// Cy and Di haven't accepted Ana or Bo, so no server takes a packet from them. They are all in
+/// the group, and follow what is changed there.
 #[test]
 fn a_change_by_an_admin_who_is_a_stranger_reaches_everyone() {
-    for kind in [Kind::Promote, Kind::Add, Kind::Remove] {
+    for (by, kind) in [
+        (1, Kind::Moderate),
+        (1, Kind::Add),
+        (1, Kind::Remove),
+        (0, Kind::Promote),
+    ] {
         let w = group();
         let [ana, bo, cy, di, eva] = five(&w);
         let strangers = [cy.device, di.device];
         w.server.refuses.borrow_mut().extend(strangers);
-        change(bo, kind, &w).unwrap();
-        bo.say("after the change").unwrap();
+        change(&w.phones[by], kind, &w).unwrap();
+        w.phones[by].say("after the change").unwrap();
         w.settle();
         assert!(cy.has_read("after the change"), "{kind:?}");
         agree(&[ana, bo, cy]);
@@ -604,4 +596,180 @@ fn a_change_by_an_admin_who_is_a_stranger_reaches_everyone() {
         w.server.refuses.borrow_mut().clear();
         goes_on(&w, "after a stranger's change");
     }
+}
+
+/// Neither admin has accepted Cy, so no server takes a packet from her to them.
+fn with_admins_who_are_strangers() -> World {
+    let w = group();
+    let admins = [w.phones[0].device, w.phones[1].device];
+    w.server.refuses.borrow_mut().extend(admins);
+    w
+}
+
+const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
+
+/// `time` passes (s), as far as the keys in the group go.
+fn pass(w: &World, time: u64) {
+    const ENTRY: usize = 32 + 8;
+    let g = crate::messenger::hex(&G);
+    let back = |at: &mut [u8]| {
+        let then = u64::from_be_bytes((&*at).try_into().unwrap());
+        at.copy_from_slice(&(then - time).to_be_bytes());
+    };
+    for p in w.phones.iter().filter(|p| p.in_group()) {
+        p.with(|m| {
+            let (ages, asked) = (format!("pg1-age-{g}"), format!("pg1-asked-{g}"));
+            let mut data = m.store.secret(&ages).unwrap().unwrap().to_vec();
+            back(&mut data[..8]);
+            for entry in data[18..].as_chunks_mut::<ENTRY>().0 {
+                back(&mut entry[32..]);
+            }
+            m.store.put_secret(&ages, &data).unwrap();
+            if let Some(data) = m.store.secret(&asked).unwrap() {
+                let mut data = data.to_vec();
+                back(&mut data[..8]);
+                m.store.put_secret(&asked, &data).unwrap();
+            }
+        });
+    }
+}
+
+#[test]
+fn anyone_can_leave_a_group_whose_admins_dont_know_them() {
+    for who in [1, 2] {
+        let w = with_admins_who_are_strangers();
+        let leaver = &w.phones[who];
+        leaver.with(|m| run(m.private_depart(G))).unwrap();
+        w.settle();
+        assert!(!leaver.in_group());
+        let left: BTreeSet<u8> = (1..=4).filter(|n| usize::from(*n) != who + 1).collect();
+        assert_eq!(w.phones[0].people(), left);
+        assert_eq!(w.phones[3].people(), left);
+    }
+}
+
+#[test]
+fn whoever_uses_the_group_is_never_dropped_for_old_keys() {
+    let w = with_admins_who_are_strangers();
+    w.settle();
+    for _ in 0..3 {
+        pass(&w, 30 * DAY);
+        for _ in 0..3 {
+            w.settle();
+            pass(&w, HOUR);
+        }
+    }
+    let everyone = BTreeSet::from([1, 2, 3, 4]);
+    for p in &w.phones[..4] {
+        assert!(p.in_group());
+        assert_eq!(p.people(), everyone);
+    }
+    goes_on(&w, "three months later");
+}
+
+#[test]
+fn a_member_whose_keys_are_due_can_write_while_no_admin_is_there() {
+    let w = with_admins_who_are_strangers();
+    let [.., cy, di, _] = five(&w);
+    w.settle();
+    pass(&w, 30 * DAY);
+    for _ in 0..3 {
+        cy.sync();
+        di.sync();
+    }
+    cy.say("is anyone there?").unwrap();
+    di.sync();
+    assert!(di.has_read("is anyone there?"));
+    // The admins are back, and everyone has new keys.
+    for _ in 0..3 {
+        w.settle();
+    }
+    goes_on(&w, "the admins are back");
+}
+
+/// One change does everything that was asked while no admin was there.
+#[test]
+fn what_several_people_asked_for_is_one_change() {
+    let w = with_admins_who_are_strangers();
+    let [ana, bo, cy, di, _] = five(&w);
+    cy.with(|m| run(m.private_depart(G))).unwrap();
+    di.sync();
+    di.with(|m| run(m.private_depart(G))).unwrap();
+    let epoch = w.server.head().0;
+    ana.sync();
+    assert_eq!(w.server.head().0, epoch + 1);
+    w.settle();
+    assert!(!cy.in_group() && !di.in_group());
+    assert_eq!(agree(&[ana, bo]), BTreeSet::from([1, 2]));
+}
+
+#[test]
+fn of_two_owners_who_leave_at_once_one_stays() {
+    let w = group();
+    let [ana, bo, cy, di, _] = five(&w);
+    for p in [bo, cy] {
+        ana.with(|m| run(m.set_role(&G, &p.account, Role::Owner)))
+            .unwrap();
+    }
+    w.settle();
+    // Ana makes the change, and one of the others is enough of an owner after her.
+    bo.with(|m| run(m.private_depart(G))).unwrap();
+    cy.sync();
+    cy.with(|m| run(m.private_depart(G))).unwrap();
+    w.settle();
+    assert!(ana.in_group() && !bo.in_group() && !cy.in_group());
+    assert_eq!(agree(&[ana, di]), BTreeSet::from([1, 4]));
+}
+
+/// The phone of whoever leaves dies after every possible request, and is started again.
+#[test]
+fn whoever_leaves_is_out_however_their_phone_dies() {
+    for step in 1.. {
+        for arrives in [false, true] {
+            let w = with_admins_who_are_strangers();
+            let [ana, bo, cy, di, _] = five(&w);
+            cy.die_after(step, arrives);
+            let asked = cy.with(|m| run(m.private_depart(G)));
+            let died = cy.died();
+            cy.restart();
+            w.settle();
+            if cy.in_group() {
+                assert!(asked.is_err(), "request {step}: said it was asked");
+                cy.with(|m| run(m.private_depart(G))).unwrap();
+                w.settle();
+            }
+            assert!(!cy.in_group(), "request {step}, arrives: {arrives}");
+            agree(&[ana, bo, di]);
+            di.say("without Cy").unwrap();
+            w.settle();
+            assert!(ana.has_read("without Cy"));
+            if !died && arrives {
+                assert!(step > 2, "there is something to interrupt");
+                return;
+            }
+        }
+    }
+}
+
+/// Where only admins write, a request goes to those who take it.
+#[test]
+fn in_a_group_where_only_admins_write_the_others_can_leave_and_renew() {
+    let w = group();
+    let [ana, bo, cy, di, _] = five(&w);
+    ana.with(|m| run(m.set_policy(&G, |p| p.send = Role::Admin)))
+        .unwrap();
+    w.settle();
+    for _ in 0..3 {
+        pass(&w, 30 * DAY);
+        for _ in 0..4 {
+            w.settle();
+            pass(&w, HOUR);
+        }
+    }
+    assert_eq!(agree(&[ana, bo, cy, di]), BTreeSet::from([1, 2, 3, 4]));
+    cy.with(|m| run(m.private_depart(G))).unwrap();
+    w.settle();
+    assert!(!cy.in_group());
+    assert_eq!(agree(&[ana, bo, di]), BTreeSet::from([1, 2, 4]));
 }

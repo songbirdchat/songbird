@@ -1,8 +1,9 @@
 //! Device logout precedes group rotation. Retain the old binding only
 //! for reading an existing checkpoint until a verified commit excludes it.
+use super::super::delivery::Delivery;
 use super::{
-    AccountId, Advance, Change, Directory, Error, Id, Messenger, Net, Result, Role, Roster, Store,
-    db, hex, now_ms, params, sha256,
+    AccountId, Advance, Change, Directory, Error, Id, Invitation, Kind, Log, Messenger, Net,
+    Result, Role, Roster, Store, ask, db, hex, now_ms, params, rpc, sha256,
 };
 use crate::messenger::{DeviceList, unhex};
 use openmls::prelude::LeafNodeIndex;
@@ -181,11 +182,7 @@ impl<N: Net> Messenger<N> {
     pub(super) async fn process_retirements(&mut self, state: &Advance) -> Result<Option<bool>> {
         let cp = &state.checkpoint;
         let g = cp.group;
-        let echo = sha256(&[
-            b"songbird private device retirement v1\0",
-            &g,
-            &cp.read_hash,
-        ]);
+        let echo = Kind::Retire.name(cp);
         let conn = self.store.db_ref();
         let incoming=db(conn.query_row("SELECT account,device,body FROM pg1_control WHERE g=?1 AND echo=?2 ORDER BY rowid LIMIT 1",params![g,echo],|r|Ok((r.get::<_,Id>(0)?,r.get::<_,Id>(1)?,r.get::<_,Vec<u8>>(2)?))).optional())?;
         if incoming.is_none() && !self.private_removal_pending(g)? {
@@ -232,19 +229,86 @@ impl<N: Net> Messenger<N> {
                     role(a) >= Role::Admin && role(a) > mine && !retired.contains(&(a, d))
                 })
                 .collect::<Vec<_>>();
-            self.request_retirement(g, echo, &admins).await?;
+            self.request_retirement(state, &admins).await?;
         }
         Ok(Some(false))
     }
 
-    async fn request_retirement(
+    async fn send_notice(&mut self, addr: (Id, Id), body: &[u8]) -> Result<()> {
+        let invite = Invitation::prepare(&self.net, body).await?.encode()?;
+        let mut sessions = self.sessions.clone();
+        let sealed = sessions.encrypt(&self.local, &addr, &invite)?;
+        let tx = db(self.store.db_ref().unchecked_transaction())?;
+        Store::write_sessions(&tx, &sessions, &addr)?;
+        db(tx.commit())?;
+        self.sessions = sessions;
+        let access = self.welcome_access(addr.0)?;
+        Log(&self.net)
+            .request(rpc::encode(rpc::WELCOME, addr.1, &[&access, &sealed]))
+            .await?;
+        Ok(())
+    }
+
+    /// The signed list of this account's devices, if this is the device that may show it.
+    fn own_list(&self) -> Result<Option<Vec<u8>>> {
+        let me = self.local.account;
+        let Some(proof) = self.store.secret("pg1-own-list")? else {
+            return Ok(None);
+        };
+        let owner = self.store.account_key(&me)?.ok_or(Error::Verify)?;
+        let list = DeviceList::verify(&proof, &me, &owner)?;
+        let mine = list.version == self.store.list_version(me)?
+            && list.devices.iter().any(|(d, _, ik, primary)| {
+                *primary && *d == self.local.device && *ik == self.local.identity.public()
+            });
+        Ok(mine.then(|| proof.to_vec()))
+    }
+
+    /// Asks the admins to remove a lost device of this account.
+    async fn request_retirement(&mut self, state: &Advance, admins: &[(Id, Id)]) -> Result<()> {
+        let g = state.checkpoint.group;
+        let echo = Kind::Retire.name(&state.checkpoint);
+        let dir = self.private_directory(g)?;
+        let view = Roster::verify(&state.group, |d, k| dir.resolve(d, k))?;
+        if !ask::may_write(&view, &self.local) {
+            return self.notify_retirement(g, echo, admins).await;
+        }
+        let Some(proof) = self.own_list()? else {
+            return Ok(());
+        };
+        let (name, key) = (format!("pg1-retire-{}", hex(&g)), sha256(&[&echo, &proof]));
+        let previous = self.store.secret(&name)?;
+        if previous.as_deref().and_then(|p| p.get(8..40)) == Some(key.as_slice()) {
+            return Ok(()); // It is in the group's log, or goes there next.
+        }
+        let mut to = Vec::new();
+        for (a, d) in admins {
+            if !self.store.is_blocked(a)? {
+                to.push(*d);
+            }
+        }
+        if to.is_empty() {
+            return Ok(());
+        }
+        let sealed = ask::seal(state, &to, Kind::Retire, &proof)?;
+        let delivery = Delivery::native(g, &self.store, self.local.account)?;
+        let tx = db(self.store.db_ref().unchecked_transaction())?;
+        delivery.ask(&tx, &self.local, state, &view, &sealed)?;
+        let stamp = notice_stamp(None, &key, now_ms() / 1000, true);
+        self.store.put_secret(&name, &stamp)?;
+        db(tx.commit())?;
+        self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
+        self.read_group(g).await.map(|_| ())
+    }
+
+    /// The same, one by one: this account has no key to write in the group.
+    async fn notify_retirement(
         &mut self,
         g: Id,
         echo: [u8; 32],
         admins: &[(Id, Id)],
     ) -> Result<()> {
-        let me = self.local.account;
-        let Some(proof) = self.store.secret("pg1-own-list")? else {
+        let Some(proof) = self.own_list()? else {
             return Ok(());
         };
         let name = format!("pg1-retire-{}", hex(&g));
@@ -252,15 +316,6 @@ impl<N: Net> Messenger<N> {
         let previous = self.store.secret(&name)?;
         if let Some(old) = previous.as_deref()
             && throttled(old, &key, now_ms() / 1000)
-        {
-            return Ok(());
-        }
-        let owner = self.store.account_key(&me)?.ok_or(Error::Verify)?;
-        let list = DeviceList::verify(&proof, &me, &owner)?;
-        if list.version != self.store.list_version(me)?
-            || !list.devices.iter().any(|(d, _, ik, primary)| {
-                *primary && *d == self.local.device && *ik == self.local.identity.public()
-            })
         {
             return Ok(());
         }
@@ -279,7 +334,7 @@ impl<N: Net> Messenger<N> {
                 continue;
             };
             if self.ensure_sessions(&a, &[ik]).await.is_ok()
-                && self.send_leaf_notice((a, d), &body).await.is_ok()
+                && self.send_notice((a, d), &body).await.is_ok()
             {
                 accepted = true;
             }
@@ -452,7 +507,7 @@ fn cancelled_retirement_does_not_consume_the_admin_retry() {
     let mut m = Messenger::create(db, Paused(Cell::new(0)), primary, None).unwrap();
     let mut cx = Context::from_waker(Waker::noop());
     let admins = [admin];
-    let mut attempt = || pin!(m.request_retirement([7; 16], [8; 32], &admins)).poll(&mut cx);
+    let mut attempt = || pin!(m.notify_retirement([7; 16], [8; 32], &admins)).poll(&mut cx);
     assert!(attempt().is_pending());
     assert!(matches!(attempt(), std::task::Poll::Ready(Ok(()))));
     assert!(matches!(attempt(), std::task::Poll::Ready(Ok(()))));

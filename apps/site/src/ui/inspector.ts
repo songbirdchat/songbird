@@ -236,7 +236,7 @@ export class Inspector {
 
   static readonly #MINOR = new Set(["dialing", "ack_sent", "ack_applied", "drain", "session_open", "session_closed", "replied", "applied", "receipt_sent", "receipt_applied", "epoch_seen", "address_kept", "discarded", "notice_repeat"]);
   /** Of receipts, keys and other small things, only what went wrong or changed the group. */
-  static readonly #TELLING = new Set(["request_lost", "offer_lost", "hook_hit", "list_refused", "slot_taken", "rejected", "awaits_keys", "missed", "group_changed"]);
+  static readonly #TELLING = new Set(["request_lost", "offer_lost", "hook_hit", "list_refused", "slot_taken", "rejected", "missed", "group_changed"]);
   #trace(v: View) {
     if (this.#sign !== "trace") {
       this.#sign = "trace";

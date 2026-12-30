@@ -5298,13 +5298,7 @@ impl<N: Net> Messenger<N> {
         // A newly linked device may not yet have cached its own account's
         // signed list. Only that account can be fetched without a key review.
         let group = if msg.plaintext.starts_with(b"PG1U") {
-            crate::mls::private::admin::receive_control(
-                &self.store,
-                &msg,
-                &identity,
-                self.local.device,
-                persist,
-            )?;
+            crate::mls::private::admin::receive_control(&self.store, &msg, persist)?;
             None
         } else {
             let me = self.local.account;

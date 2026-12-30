@@ -168,13 +168,12 @@ pub(crate) enum Body {
     },
     /// The group's members after a change, and its epoch: an entry of its log.
     Commit,
-    /// What one device needs to follow that change, or to join: sealed to it.
-    Keys {
+    /// An invitation: what a device needs to join with that change, sealed to it.
+    Welcome {
         group: usize,
-        /// For someone who wasn't in it, or can't follow it any more.
-        welcome: bool,
     },
-    /// To an admin: this device is no longer on its account's list, take it out.
+    /// To the admins, in the group's log: this device is no longer on its account's list, take
+    /// it out.
     Retire {
         group: usize,
         device: usize,
@@ -285,8 +284,6 @@ pub(crate) struct Disk {
     pub(crate) change: Option<Change>,
     /// Those after it.
     pub(crate) changes: std::collections::VecDeque<Change>,
-    /// Changes whose keys arrived before it read them: group, epoch and who makes the change.
-    pub(crate) keys: BTreeSet<(usize, u64, usize)>,
     /// Groups it is invited to, until their logs say that it was added.
     pub(crate) invites: BTreeMap<usize, Invite>,
     /// People's devices, as last read.
@@ -755,8 +752,9 @@ pub enum Defect {
     TrustsSilence,
     /// A group's addresses end, at a change of members or after 25 days, without a last wake-up.
     ForgetsAddresses,
-    /// A change of members is made first, and the others get its keys after.
-    ChangesFirst,
+    /// A change of members doesn't carry what the others need to follow it: its author sends
+    /// them that after.
+    KeysComeAfter,
     /// Mail handed to an app as it closes counts as arrived: nobody is woken for it.
     ForgetsClosing,
 }
@@ -1839,6 +1837,7 @@ impl Engine {
             return;
         }
         dev.pass = true;
+        dev.behind = false;
         dev.open = None;
         dev.woken_at = self.now;
         dev.leaves_by = Some(self.now + LEAVING_MS);
@@ -2260,18 +2259,9 @@ impl Engine {
                 }
                 id
             }
-            Body::Keys { group, .. } => {
+            Body::Welcome { group } => {
                 let id = self.see_at(Kind::Saved, d, &[cause], fill);
-                self.take_keys(d, group, p, id);
-                id
-            }
-            Body::Retire { group, device } => {
-                let id = self.see_at(Kind::Saved, d, &[cause], fill);
-                // The owner's main device acts on it.
-                let first = self.world.people[me].devices.first() == Some(&d);
-                if first && self.rosters[group].leaves.contains(&device) {
-                    self.change(d, group, Op::DropDevice(device), id);
-                }
+                self.take_welcome(d, group, p, id);
                 id
             }
             Body::React {
@@ -2298,7 +2288,7 @@ impl Engine {
                 id
             }
             // Never in a mailbox.
-            Body::Commit => cause,
+            Body::Commit | Body::Retire { .. } => cause,
         }
     }
 
@@ -2906,8 +2896,8 @@ impl Engine {
                 .collect(),
         );
         let (loud, offer) = match &self.packets[e.packet].body {
-            // A group's keys go through the api's own send, which wakes too.
-            Body::Message(_) | Body::Keys { .. } => (true, false),
+            // An invitation goes through the api's own send, which wakes too.
+            Body::Message(_) | Body::Welcome { .. } => (true, false),
             Body::Call { signal, .. } => (*signal == Signal::Offer, true),
             _ => (false, false),
         };

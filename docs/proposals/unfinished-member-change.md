@@ -1,17 +1,28 @@
 # A phone dies in the middle of changing a group's members
 
-Status: **design 1 was chosen and built** on 2026-12-29. The rules are in
-[PROTOCOL](../PROTOCOL.md) §6 and the code is in
-[handout.rs](../../crates/app-core/src/mls/private/admin/handout.rs). The other designs stay here as the
-record of the choice.
+Status: **design 2 is built** since 2026-12-30, for everyone who is in the group already. Design 1 was
+chosen and built on 2026-12-29 and stays for the people who are being added: they are invited first,
+and the change is made second. The rules are in [PROTOCOL](../PROTOCOL.md) §6. The keys are sealed in
+[keys.rs](../../crates/app-core/src/mls/private/keys.rs) and invitations go out in
+[handout.rs](../../crates/app-core/src/mls/private/admin/handout.rs).
+
+Why design 1 wasn't enough: it needs every member to take a sealed packet from whoever makes the
+change. The service hands such a packet over only to someone who accepted its sender. So a change by an
+admin who isn't your contact cut you off from the group. It was the same the other way round: a request
+to leave, or for new keys, didn't reach an admin who had never accepted you.
 
 What building it settled:
 
-- **A device whose mailbox refuses its packet** doesn't block the change. It gets the packet later and
-  reads on then.
-- **A message that takes the change's place in the log.** A removal is signed again for the next place
-  and its packets stay good: a packet names the change as it was first signed. An invitation names the
-  exact place, so an addition is made again and only the new people get another packet.
+- **The higher keys** rest on each device's key in the group, as described below, and stay in the log
+  for 30 days. Someone who takes an admin's unlocked phone in that time finds the current keys there
+  anyway, and each change of members makes the ones before it worthless.
+- **The size of an entry** hints at the number of devices that may do more than others. The places for
+  them are filled up to the next power of two, and to at least 8.
+- **Requests to the admins** go through the group's log too, sealed to the admins. The members see that
+  someone asked for something, not what.
+- **A device whose mailbox refuses its invitation** doesn't block the change. It is invited later.
+- **A message that takes the change's place in the log.** A removal is signed again for the next place.
+  An invitation names the exact place, so an addition is made again and the new people get another.
 - **An invitation to a change that was never made.** The app keeps it and shows the group only once the
   group's log says that the change was made.
 
@@ -28,7 +39,7 @@ that made it sends every other device a sealed packet over the one-to-one sessio
 
 `VOID` and `REPAIR` do not help with a removal: both need the current admin key.
 
-## Design 1: hand out first, then change (recommended)
+## Design 1: hand out first, then change
 
 The phone prepares the change, sends every packet, and submits the change only once the servers hold
 all of them. A packet already names the hash of the change it belongs to, so a receiver keeps it until
@@ -70,8 +81,7 @@ within 10 minutes, a change signed with the previous key is accepted.
 - **Costs:** the group still stands still during the wait, and a phone that comes back late must accept
   that its change is gone.
 
-## Recommendation
+## The recommendation then
 
-**Design 1.** It removes the bad state instead of repairing it, gives nobody new power, tells the server
-nothing new and reuses the packets and checks that exist. Design 2 is worth it only if groups become so
-large that sending the packets first is too slow. Design 3 should not be built.
+**Design 1**, because it told the server nothing new and reused the packets and checks that existed. It
+missed that members of a group needn't know each other. Design 3 should not be built.

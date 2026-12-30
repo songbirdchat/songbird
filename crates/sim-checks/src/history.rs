@@ -1525,8 +1525,8 @@ impl<'a> History<'a> {
         }
     }
 
-    /// What a member device has not read of its groups' logs. Nobody away is an excuse: the keys
-    /// of a change go out before it is made.
+    /// What a member device has not read of its groups' logs. Nobody away is an excuse: a
+    /// change carries the keys for it.
     fn unread(&self, d: &DeviceState) -> Vec<(u64, String, u64, u64)> {
         let mut owed = Vec::new();
         for (g, at) in &d.cursors {

@@ -195,8 +195,8 @@ impl Core {
             self.read_groups(&session, &collected, &groups),
         );
         let (reached, frames) = quiet?;
-        // Keys and invitations come right before the change they are for.
-        let news = group_wakes::follow_changes(&session.actor, &groups).await || news;
+        // An invitation comes right before the change it is for.
+        let news = group_wakes::follow_invitation(&session.actor, &groups).await || news;
         if news && !cut_now() {
             tokio::time::sleep(SETTLE).await;
         }

@@ -74,7 +74,7 @@ pub struct Counts {
     pub messages: u64,
     /// Of those, stored by the service.
     pub accepted: u64,
-    /// Envelopes stored in mailboxes: one per device, receipts and group keys included.
+    /// Envelopes stored in mailboxes: one per device, receipts and invitations to groups included.
     pub envelopes: u64,
     /// Entries appended to groups' logs, receipts and changes included.
     pub entries: u64,
