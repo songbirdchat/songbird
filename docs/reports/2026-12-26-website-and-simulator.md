@@ -106,6 +106,7 @@ Found on 2026-12-30:
 | --- | --- |
 | `app-core/mls/private` | A change of members by an administrator who isn't one's contact cut one off: the keys came as mail, and an account takes mail only from people it accepted. The change carries the keys now, so nobody has to be reached for it |
 | `app-core/mls/private` | A request to leave, for new keys or for the end of a lost device reached only administrators who had accepted the one who asks. It is written in the group's log now. Open: groups where only administrators write |
+| `app-core/mls/private/leaves.rs` | In a group where only administrators write, readers whom none of them had accepted were removed after 60 days: they couldn't ask for the new keys they were removed for lacking |
 | `app-core/mls/private/client.rs` | One open invitation kept a new group from being changed at all, for up to 30 days |
 | Onboarding, both phones | It said that notifications never include messages unless one allows it. They do from the start, and it says so now, and where to hide them |
 | `sim-core` | A phone put away twice in a row stayed "about to look" for good, in the simulator only |

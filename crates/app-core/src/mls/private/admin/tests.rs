@@ -773,3 +773,35 @@ fn in_a_group_where_only_admins_write_the_others_can_leave_and_renew() {
     assert!(!cy.in_group());
     assert_eq!(agree(&[ana, bo, di]), BTreeSet::from([1, 2, 4]));
 }
+
+/// Readers whom no admin has accepted can't ask for new keys there. They keep reading all the
+/// same, and nobody is dropped the moment everyone may write again.
+#[test]
+fn whoever_only_reads_is_never_dropped_for_keys_they_cant_renew() {
+    let w = with_admins_who_are_strangers();
+    let [ana, bo, cy, di, _] = five(&w);
+    ana.with(|m| run(m.set_policy(&G, |p| p.send = Role::Admin)))
+        .unwrap();
+    w.settle();
+    let months = || {
+        for _ in 0..3 {
+            pass(&w, 30 * DAY);
+            for _ in 0..4 {
+                w.settle();
+                pass(&w, HOUR);
+            }
+        }
+    };
+    months();
+    let everyone = BTreeSet::from([1, 2, 3, 4]);
+    assert_eq!(agree(&[ana, bo, cy, di]), everyone);
+    ana.say("three months later").unwrap();
+    w.settle();
+    assert!(cy.has_read("three months later") && di.has_read("three months later"));
+    ana.with(|m| run(m.set_policy(&G, |p| p.send = Role::Member)))
+        .unwrap();
+    w.settle();
+    months();
+    assert_eq!(agree(&[ana, bo, cy, di]), everyone);
+    goes_on(&w, "everyone writes again");
+}

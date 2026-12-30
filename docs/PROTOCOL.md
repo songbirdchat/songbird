@@ -1802,6 +1802,11 @@ build generation and fresh groups. There is no downgrade negotiation.
   `songbird private departure v1` or `songbird private device retirement v1`, a zero
   byte, the group ID and the current read-key hash, then the body. The service hands it over
   only to an admin who accepted the sender. If no admin did, the request waits.
+- **Old keys.** A device's key in the group is due after 30 days: an admin's device makes the
+  change, any other asks for it. An admin removes a device whose key is 60 days old. That time
+  counts only while the account may write, because one that only reads may be unable to ask:
+  it starts when the account may write again. Each device keeps these times for itself, from
+  when it first saw a key.
 - Whoever is being added is invited first, and the change is written second, so that the
   device making it may die at any moment. Journal the candidate state and every sealed
   invitation, send them, and write the change once each new device's invitation is taken.

@@ -74,7 +74,10 @@ impl Roster<'_> {
         for m in self.group.members() {
             let (d, account) = self.leaves.get(&m.index).ok_or(Error::Verify)?;
             let digest = sha256(&[d, account.as_bytes(), &m.encryption_key]);
-            let first = old.get(&digest).copied().unwrap_or(now);
+            // Whoever may not write can't ask for new keys, unless an admin has accepted them.
+            // Their time starts once they may: a reader isn't dropped for what they can't do.
+            let asks = m.index == own || self.roles.may_send(account);
+            let first = old.get(&digest).copied().filter(|_| asks).unwrap_or(now);
             let age = now.checked_sub(first).ok_or(Error::Verify)?;
             data.extend(digest);
             data.extend(first.to_be_bytes());
