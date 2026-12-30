@@ -124,6 +124,12 @@ if [ -n "${SONGBIRD_GIPHY_KEY:-}" ]; then
   tr -d ' \r\n' < "$SONGBIRD_GIPHY_KEY" | r "umask 077; cat > $remote/secrets/giphy-key"
   echo "  GIPHY key"
 fi
+
+# This deployment's own abuse limits, never printed. Without the file the public defaults hold.
+if [ -n "${SONGBIRD_ABUSE_LIMITS:-}" ]; then
+  r "umask 077; cat > $remote/secrets/abuse.toml" < "$SONGBIRD_ABUSE_LIMITS"
+  echo "  abuse limits"
+fi
 if [ -n "${SONGBIRD_APPLE_IAP_KEY:-}" ]; then
   echo "== the App Store Server API key (billing)"
   : "${SONGBIRD_APPLE_IAP_KEY_ID:?with SONGBIRD_APPLE_IAP_KEY}" "${SONGBIRD_APPLE_IAP_ISSUER_ID:?with SONGBIRD_APPLE_IAP_KEY}"

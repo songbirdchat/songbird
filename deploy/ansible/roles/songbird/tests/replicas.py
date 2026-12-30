@@ -53,6 +53,7 @@ def render(root, count, environment, invalid=None):
             "push_apns_team_id": "ABCDE12345",
             "push_apns_key_id": "ABCDE12345",
             "backup_s3_bucket": "example-journal",
+            "abuse_limits": {"reports": 9, "limit_days": 3},
         },
     }
     if count == 1:

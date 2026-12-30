@@ -57,6 +57,7 @@ mod preview;
 mod profile;
 mod push;
 mod records;
+mod reports;
 mod scenes;
 mod security;
 mod services;
@@ -140,6 +141,7 @@ pub use crate::prefs::ServerSettings;
 pub use crate::presence::{PresenceChoice, Seen};
 pub use crate::profile::{Known, MyProfile, NO_NAME, StatusLine, first_word};
 pub use crate::profile::{MAX_ABOUT_CHARS, MAX_NAME_CHARS, MAX_STATUS_CHARS};
+pub use crate::reports::{Reportable, ReportableMessage};
 pub use crate::scenes::{
     DEFAULT_PACK_STRENGTH, MAX_LIVE_SCENE_BYTES, MAX_LIVE_SCENE_SECS, MAX_SCENE_BYTES,
     MAX_TITLE_CHARS as MAX_SCENE_TITLE_CHARS, SceneChoice, SceneFrame, SceneImage, is_live,

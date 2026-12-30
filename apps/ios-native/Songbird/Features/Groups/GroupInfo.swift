@@ -173,9 +173,6 @@ struct GroupInfoScreen: View {
                             }
                         }
                     }
-                    DangerRow(title: details?.channel == true ? "Report channel" : "Report group", icon: .flag, confirm: ("Report \u{201C}\(chat.displayTitle)\u{201D}?", "The last five messages in this chat are sent to Songbird so we can review them. Nobody in the group is told.", "Report")) {
-                        Task { if await model.ask({ try await $0.reportGroup(group: chatId, reason: ReportReason.other.rawValue, messages: 5) }) != nil { toast("Reported. Thank you.") } }
-                    }
                 }
             }
             .padding(.top, 20)

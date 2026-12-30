@@ -517,7 +517,6 @@ struct ConversationScreen: View {
             if chat.kind == .direct {
                 BlockButton(account: chat.id, name: chat.displayTitle, blocked: chat.blocked)
             }
-            ReportButton(chat: chat)
         }
     }
 

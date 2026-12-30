@@ -995,7 +995,7 @@ impl Conversation {
                     )))
                     .child(
                         button("request-report", "Report")
-                            .on_click(cx.listener(|this, _, window, cx| this.ask_report(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.report_request(window, cx))),
                     )
                     .child(button("request-accept", "Accept").primary().on_click(cx.listener(
                         move |_, _, _, cx| {

@@ -47,11 +47,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import chat.songbird.app.chat.ReportSheet
 import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.ChatActions
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
-import chat.songbird.app.core.ReportReason
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
@@ -69,7 +69,6 @@ import chat.songbird.design.EmptyState
 import chat.songbird.design.Footnote
 import chat.songbird.design.Icon
 import chat.songbird.design.IconButton
-import chat.songbird.design.RadioRow
 import chat.songbird.design.SBButton
 import chat.songbird.design.SBCard
 import chat.songbird.design.SBField
@@ -218,7 +217,7 @@ private fun RequestRow(chat: ChatEntry) {
     val t = sb
     val scope = rememberCoroutineScope()
     var confirmBlock by remember { mutableStateOf(false) }
-    var confirmReport by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
     val who = chat.title.trim().ifEmpty { "Someone new" }
     val name = handle(AppModel.person(chat.id)?.username)
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -246,7 +245,7 @@ private fun RequestRow(chat: ChatEntry) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SBButton("Block", { confirmBlock = true }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
-            SBButton("Report", { confirmReport = true }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
+            SBButton("Report", { reporting = true }, kind = ButtonKind.Secondary, size = ButtonSize.Small, fill = false)
             SBButton("Accept", {
                 scope.launch {
                     if (AppModel.run { it.acceptRequest(chat.id) }) toast("Request accepted. They can now see that you read their messages.")
@@ -269,38 +268,7 @@ private fun RequestRow(chat: ChatEntry) {
             containerColor = t.card, titleContentColor = t.fg, textContentColor = t.mutedFg,
         )
     }
-    if (confirmReport) {
-        var reason by remember { mutableStateOf<ReportReason?>(null) }
-        AlertDialog(
-            onDismissRequest = { confirmReport = false },
-            title = { Text("Report $who?") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("Their messages in this request are sent to Songbird for review, and they're blocked. They won't be told.")
-                    Spacer(Modifier.height(8.dp))
-                    ReportReason.entries.forEach { r -> RadioRow(r.label, reason == r, { reason = r }) }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    {
-                        val r = reason ?: return@TextButton
-                        confirmReport = false
-                        scope.launch {
-                            val ok = AppModel.run {
-                                it.report(chat.id, r.code, 10u)
-                                it.block(chat.id)
-                            }
-                            if (ok) toast("Reported and blocked")
-                        }
-                    },
-                    enabled = reason != null,
-                ) { Text("Report and block", color = if (reason != null) t.destructive else t.mutedFg) }
-            },
-            dismissButton = { TextButton({ confirmReport = false }) { Text("Cancel", color = t.primary) } },
-            containerColor = t.card, titleContentColor = t.fg, textContentColor = t.mutedFg,
-        )
-    }
+    if (reporting) ReportSheet(chat) { reporting = false }
 }
 
 // MARK: - Locked chats

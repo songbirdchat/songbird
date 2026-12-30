@@ -184,6 +184,9 @@ pub struct ApiSettings {
     /// 503.
     #[serde(default)]
     pub reports: Option<ReportSettings>,
+    /// `[api.abuse]`: when reports and blocks limit an account. Defaults to the public limits.
+    #[serde(default)]
+    pub abuse: crate::abuse::AbuseLimits,
     /// `[api.calls]`: LiveKit rooms and tokens. Absent: `/v1/calls…` answers
     /// 503.
     #[serde(default)]
@@ -795,6 +798,7 @@ impl Validate for ApiSettings {
                 "needs [api.send] with the delivery nodes' franking_key",
             );
         }
+        v.section("abuse", &self.abuse);
         if let Some(r) = &self.reports {
             v.section("reports", r);
             v.check(
@@ -2081,4 +2085,81 @@ fn profiles_default_to_sealed_delivery_but_allow_explicit_opt_out() {
     assert!(!parse(
         serde_json::json!({"secret":{"env":"TEST_PROFILE_SECRET"},"sealed_sender":false})
     ));
+}
+
+#[test]
+fn abuse_limits_default_to_the_public_ones_and_one_person_never_limits_another() {
+    use crate::abuse::AbuseLimits;
+    let parse = |value| serde_json::from_value::<AbuseLimits>(value);
+    let ok = |l: &AbuseLimits| {
+        let mut v = Validator::default();
+        l.validate(&mut v);
+        v.violations().is_empty()
+    };
+    let public = parse(serde_json::json!({})).unwrap();
+    assert_eq!(public, AbuseLimits::default());
+    assert!(ok(&public));
+    // One setting changes alone.
+    let one = parse(serde_json::json!({"reports": 9})).unwrap();
+    assert_eq!((one.reports, one.blocks), (9, public.blocks));
+    // A misspelt setting is refused, never silently the public default.
+    assert!(parse(serde_json::json!({"report": 9})).is_err());
+    for bad in [
+        serde_json::json!({"reports": 1}),
+        serde_json::json!({"blocks": 1}),
+        serde_json::json!({"reports": 1_001}),
+        serde_json::json!({"blocks": 1_001}),
+        serde_json::json!({"block_share_pct": 0}),
+        serde_json::json!({"block_share_pct": 101}),
+        serde_json::json!({"limit_days": 0}),
+        serde_json::json!({"limit_days": 31}),
+    ] {
+        assert!(!ok(&parse(bad.clone()).unwrap()), "{bad}");
+    }
+}
+
+#[test]
+fn abuse_limits_are_read_and_checked_with_the_service_settings() {
+    let load = |abuse: &str| {
+        let text = format!(
+            r#"
+[common]
+environment = "dev"
+admin_listen = "127.0.0.1:0"
+[api]
+listen = "127.0.0.1:0"
+server_name = "api.example.test"
+push_public_key = "{key}"
+push_index_secret = {{ env = "X" }}
+[api.surrealdb]
+addr = "127.0.0.1:1"
+host = "localhost"
+user = "root"
+pass = {{ env = "X" }}
+[api.valkey_hot]
+addr = "127.0.0.1:1"
+pass = {{ env = "X" }}
+[api.jobs]
+secret = {{ env = "X" }}
+[api.jobs.valkey]
+addr = "127.0.0.1:1"
+pass = {{ env = "X" }}
+[api.s3]
+addr = "127.0.0.1:1"
+bucket = "attachments"
+access_key = {{ env = "X" }}
+secret_key = {{ env = "X" }}
+[api.registration]
+secret = {{ env = "X" }}
+{abuse}
+"#,
+            key = "09".repeat(32),
+        );
+        songbird_types::config::load_from_parts::<ApiConfig, _>(&text, [], "SONGBIRD")
+    };
+    let limits = |abuse| load(abuse).unwrap().api.unwrap().abuse;
+    assert_eq!(limits(""), crate::abuse::AbuseLimits::default());
+    assert_eq!(limits("[api.abuse]\nreports = 9").reports, 9);
+    let refused = load("[api.abuse]\nreports = 1").unwrap_err().to_string();
+    assert!(refused.contains("api.abuse.reports"), "{refused}");
 }

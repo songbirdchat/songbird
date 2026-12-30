@@ -77,6 +77,12 @@ if [ -s "$sec/giphy-key" ]; then
   gifs='[api.media.gifs]
 api_key = { file = "/run/songbird/giphy-key" }'
 fi
+# The deployment's own abuse limits, once deploy.sh was given them; absent, the public defaults.
+abuse=""
+if [ -s "$sec/abuse.toml" ]; then
+  abuse="[api.abuse]
+$(cat "$sec/abuse.toml")"
+fi
 
 # The stack's internal CA, once; leaves (at most 90 days) re-issued every run, so a redeploy renews them.
 if [ ! -s "$base/ca/int/intermediate.key" ]; then
@@ -175,6 +181,7 @@ $gifs
 secret = { file = "/run/songbird/requests.hex" }
 [api.reports]
 moderation_key = "$(cat "$base/offline/moderation.public")"
+$abuse
 [api.send]
 $mailbox
 cluster_secret = { file = "/run/songbird/cluster.hex" }

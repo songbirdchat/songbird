@@ -1,21 +1,6 @@
 import SongbirdCore
 import SwiftUI
 
-/// Why someone is reported (proto `report::Reason`).
-enum ReportReason: UInt8, CaseIterable, Identifiable {
-    case spam = 1, harassment, illegal, impersonation, other
-    var id: UInt8 { rawValue }
-    var label: String {
-        switch self {
-        case .spam: "Spam or scam"
-        case .harassment: "Harassment or threats"
-        case .illegal: "Content that may be illegal"
-        case .impersonation: "Pretending to be someone else"
-        case .other: "Something else"
-        }
-    }
-}
-
 /// The archived chats, or the message requests.
 struct ChatListPage: View {
     enum Scope { case archived, requests }
@@ -148,7 +133,7 @@ struct ChatListPage: View {
 struct RequestRow: View {
     let chat: ChatEntry
     @State private var confirmBlock = false
-    @State private var confirmReport = false
+    @State private var reporting = false
     @Environment(\.sb) private var sb
 
     var body: some View {
@@ -175,7 +160,7 @@ struct RequestRow: View {
             }
             HStack(spacing: 8) {
                 Button("Block") { confirmBlock = true }.buttonStyle(.sb(.secondary, .small))
-                Button("Report") { confirmReport = true }.buttonStyle(.sb(.secondary, .small))
+                Button("Report") { reporting = true }.buttonStyle(.sb(.secondary, .small))
                 Button("Accept") {
                     Task {
                         if await AppModel.shared.run({ try await $0.acceptRequest(account: chat.id) }) {
@@ -192,19 +177,7 @@ struct RequestRow: View {
                 Task { if await AppModel.shared.run({ try await $0.block(account: chat.id) }) { toast("Blocked") } }
             }
         } message: { Text("They won't be able to message or call you, and they won't be told.") }
-        .confirmationDialog("Report \(who)?", isPresented: $confirmReport, titleVisibility: .visible) {
-            ForEach(ReportReason.allCases) { reason in
-                Button(reason.label, role: .destructive) {
-                    Task {
-                        let ok = await AppModel.shared.run {
-                            _ = try await $0.report(account: chat.id, reason: reason.rawValue, messages: 10)
-                            try await $0.block(account: chat.id)
-                        }
-                        if ok { toast("Reported and blocked") }
-                    }
-                }
-            }
-        } message: { Text("Their messages in this request are sent to Songbird for review, and they're blocked. They won't be told.") }
+        .sheet(isPresented: $reporting) { ReportSheet(chat: chat) }
     }
 }
 

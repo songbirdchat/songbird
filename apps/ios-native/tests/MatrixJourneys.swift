@@ -58,7 +58,7 @@ extension FreshJourneys {
         await refused("vault") { _ = try await c.backUpNow() }
         await refused("plan") { _ = try await c.familyInvite(name: "Pending") }
         await refused("discover") { try await c.acceptRequest(account: missing) }
-        await refused("report") { _ = try await c.report(account: missing, reason: 1, messages: 0) }
+        await refused("report") { _ = try await c.reportAndBlock(account: missing, reason: 1, messages: []) }
         XCTAssertFalse(c.supportLog().contains("No account test text"))
         XCTAssertTrue(c.chatList().chats.isEmpty && model.contacts.isEmpty)
         XCTAssertNil(c.account())

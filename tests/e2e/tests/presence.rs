@@ -217,6 +217,7 @@ async fn stack(limits: RequestLimits) -> Option<Stack> {
         support: None,
         requests: Some(songbird_api::requests::Requests::new(
             keys.clone(),
+            songbird_api::abuse::AbuseLimits::default(),
             songbird_api::requests::RequestsMetrics::default(),
         )),
         server_name: API.into(),

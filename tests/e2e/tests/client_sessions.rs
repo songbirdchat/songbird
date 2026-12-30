@@ -96,6 +96,8 @@ struct TestNet {
     sealed: std::sync::atomic::AtomicUsize,
     /// Sealed sends the server refused, sent identified instead.
     unsealed: std::sync::atomic::AtomicUsize,
+    /// Fails the next report as a dropped connection would.
+    fail_report: std::sync::atomic::AtomicBool,
     /// Sealed ephemeral batches the server took.
     sealed_batches: std::sync::atomic::AtomicUsize,
 }
@@ -174,6 +176,13 @@ impl Net for TestNet {
             .await
             .map(|(code, bytes)| (code, bytes.to_vec()))
             .map_err(|_| songbird_app_core::Error::Network);
+        }
+        if path == "/v1/reports"
+            && self
+                .fail_report
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(songbird_app_core::Error::Network);
         }
         if path == "/v1/devices/list/fetch"
             && self
@@ -489,6 +498,7 @@ async fn person(r: Registered, api: std::net::SocketAddr, ws: std::net::SocketAd
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
         unsealed: std::sync::atomic::AtomicUsize::new(0),
+        fail_report: std::sync::atomic::AtomicBool::new(false),
         sealed_batches: std::sync::atomic::AtomicUsize::new(0),
     };
     let local = Local {
@@ -709,6 +719,7 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
         },
         requests: Some(songbird_api::requests::Requests::new(
             keys.clone(),
+            songbird_api::abuse::AbuseLimits::default(),
             songbird_api::requests::RequestsMetrics::default(),
         )),
         reports: Some(songbird_api::reports::Reports::new(
@@ -725,6 +736,7 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
                 per_hour: 100,
                 burst: 20,
             },
+            songbird_api::abuse::AbuseLimits::default(),
             songbird_api::reports::ReportMetrics::default(),
         )),
         support: None,
@@ -2087,8 +2099,77 @@ async fn next_ephemeral(p: &mut Person) -> Received {
     }
 }
 
+/// Alice writes to Bob, who never answered her: he can report her without showing a word, or
+/// show the messages he picks. Once he answers, what she writes can't be reported.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn typing_reports_and_blocks_work_for_real() {
+async fn a_stranger_is_reported_without_a_word_of_what_they_wrote() {
+    use songbird_app_core::Error;
+    use songbird_proto::report::Reason::{Harassment, Spam};
+    let Some((app, mut alice, mut bob, _stop)) = stack().await else {
+        return;
+    };
+    let queued = async || app.registry.report_count().await.unwrap();
+    let first = alice.core.send_text(&bob.account, "hey you").await.unwrap();
+    assert!(matches!(pump(&mut bob).await, Received::Message(_)));
+    // Bob changes his profile: a stranger isn't told, and doesn't get the key to it.
+    bob.core.announce_profile(1).await.unwrap();
+    assert!(matches!(pump(&mut alice).await, Received::Status { .. }));
+    let second = alice.core.send_text(&bob.account, "answer").await.unwrap();
+    assert!(matches!(pump(&mut bob).await, Received::Message(_)));
+    let key = alice.core.store.profile_key(&bob.account).unwrap();
+    assert!(key.is_none(), "she can't write to him as a contact");
+
+    // The connection drops, then it works; again counts once and is no error.
+    bob.core
+        .net()
+        .fail_report
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let lost = bob.core.report(&alice.account, Spam, &[]).await;
+    assert_eq!(lost, Err(Error::Network));
+    for _ in 0..2 {
+        bob.core.report(&alice.account, Spam, &[]).await.unwrap();
+    }
+    assert_eq!(queued().await, 0, "nothing for anyone to read");
+    // Only the message he picks is sent, once.
+    for _ in 0..2 {
+        let shown = bob.core.report(&alice.account, Harassment, &[second]).await;
+        shown.unwrap();
+    }
+    assert_eq!(queued().await, 1);
+    // One that isn't hers stops the report before anything goes.
+    let wrong = bob
+        .core
+        .report(&alice.account, Spam, &[first, [9; 16]])
+        .await;
+    assert_eq!(wrong, Err(Error::Malformed));
+    assert_eq!(queued().await, 1);
+
+    // She takes the first back: its words are gone here, that she wrote is still proven.
+    alice
+        .core
+        .delete_for_everyone(&bob.account, &first)
+        .await
+        .unwrap();
+    while !matches!(pump(&mut bob).await, Received::Deleted { .. }) {}
+    let shown = bob.core.report(&alice.account, Spam, &[first]).await;
+    assert_eq!(shown, Err(Error::Malformed));
+    bob.core.report(&alice.account, Spam, &[]).await.unwrap();
+
+    // He answers: from here on she writes as a contact, sealed.
+    bob.core.send_text(&alice.account, "hi").await.unwrap();
+    while !matches!(pump(&mut alice).await, Received::Message(_)) {}
+    alice.core.send_text(&bob.account, "at last").await.unwrap();
+    while !matches!(pump(&mut bob).await, Received::Message(_)) {}
+    let kept: Vec<_> = bob.core.proofs(&alice.account).unwrap();
+    let ids: Vec<_> = kept.iter().map(|p| p.id).collect();
+    assert_eq!(ids, [first, second]);
+    // Bob never was a stranger to her.
+    let back = alice.core.report(&bob.account, Spam, &[]).await;
+    assert_eq!(back, Err(Error::Malformed));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typing_and_blocks_work_for_real() {
     let Some((_app, mut alice, mut bob, _stop)) = stack().await else {
         return;
     };
@@ -2108,14 +2189,6 @@ async fn typing_reports_and_blocks_work_for_real() {
             account: alice.account,
             started: true
         }
-    );
-
-    // Bob reports Alice's message: the server verifies the franking proof and accepts it once.
-    assert_eq!(bob.core.report(&alice.account, 2, 5).await.unwrap(), 1);
-    assert_eq!(
-        bob.core.report(&alice.account, 2, 5).await.unwrap(),
-        1,
-        "a repeat is 409, counted"
     );
 
     // Bob blocks Alice: the server records it; Alice's later messages never reach Bob's chat.
@@ -4060,6 +4133,7 @@ async fn linked(
         stale_access: std::sync::atomic::AtomicBool::new(false),
         sealed: std::sync::atomic::AtomicUsize::new(0),
         unsealed: std::sync::atomic::AtomicUsize::new(0),
+        fail_report: std::sync::atomic::AtomicBool::new(false),
         sealed_batches: std::sync::atomic::AtomicUsize::new(0),
     };
     let local = Local {

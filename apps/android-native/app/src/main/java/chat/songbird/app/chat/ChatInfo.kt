@@ -43,7 +43,6 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.ChatActions
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
-import chat.songbird.app.core.ReportReason
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Times
@@ -109,6 +108,9 @@ private fun PersonRoot(account: ByteArray) {
     val key = Id.of(account)
     var safety by remember(key) { mutableStateOf<SafetyNumber?>(null) }
     var verifying by remember { mutableStateOf(false) }
+    // They wrote as a stranger lately: only then can they be reported.
+    var reportable by remember(key) { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
     var common by remember(key) { mutableStateOf<List<GroupDetails>>(emptyList()) }
     var commonLoaded by remember(key) { mutableStateOf(false) }
 
@@ -120,6 +122,7 @@ private fun PersonRoot(account: ByteArray) {
     LaunchedEffect(key) {
         AppModel.refreshPerson(account)
         safety = runCatching { AppModel.core?.safetyNumber(account) }.getOrNull()
+        reportable = runCatching { AppModel.core?.reportable(account)?.provable }.getOrNull() ?: false
     }
     val groupIds = AppModel.chats.filter { it.isGroup }.joinToString(",") { Id.of(it.id).hex }
     LaunchedEffect(key, groupIds) {
@@ -243,13 +246,7 @@ private fun PersonRoot(account: ByteArray) {
                             }
                         }
                     }
-                    item {
-                        DangerRow("Report $first", Icon.Flag, Confirm("Report this contact?", "The last five messages are sent to Songbird so we can look into it. They won't be told.", "Report")) {
-                            AppModel.scope.launch {
-                                if (AppModel.ask { it.report(account, ReportReason.Other.code, 5u) } != null) toast("Reported. Thank you.")
-                            }
-                        }
-                    }
+                    if (reportable) item { DangerRow("Report $first", Icon.Flag) { reporting = true } }
                     item {
                         DangerRow("Delete chat", Icon.Trash, Confirm("Delete chat with ${chat.displayTitle}?", "Its messages are deleted from this device. Others in the chat keep their copy.", "Delete chat")) {
                             ChatActions.delete(chat)
@@ -262,6 +259,7 @@ private fun PersonRoot(account: ByteArray) {
         }
     }
 
+    if (reporting && chat != null) ReportSheet(chat) { reporting = false }
     if (verifying) {
         SafetyNumberSheet(account, name, changed = { safety = it }, onDismiss = { verifying = false })
     }

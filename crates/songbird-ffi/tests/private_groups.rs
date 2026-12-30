@@ -59,10 +59,7 @@ async fn fresh_group_over_http_and_delivery() {
     b.core.reconnect().unwrap();
     wait_for_message(&b, alice.id, id).await;
     assert!(b.core.message(alice.id, id).await.unwrap().is_some());
-    // No other posts yet. Only the recipient holds this message's report proof.
-    assert_eq!(a.core.report_group(g, 1, 1).await.unwrap(), 0);
-    assert_eq!(b.core.report_group(g, 1, 1).await.unwrap(), 1);
-    assert_eq!(b.core.report_group(g, 1, 1).await.unwrap(), 1);
+    only_the_stranger_is_reportable(&a, alice.id, &b, bob.id).await;
     a.core.set_app_focused(true);
     b.core.set_app_focused(true);
     a.core.open_chat(g, 50).await.unwrap();
@@ -111,6 +108,17 @@ async fn fresh_group_over_http_and_delivery() {
     assert!(a.core.message(bob.id, before).await.unwrap().is_some());
     b.stop().await;
     a.stop().await;
+}
+
+/// Bob wrote to Anna as a stranger, so she could report him. She never was one to him, and what
+/// she writes in a group proves nothing.
+async fn only_the_stranger_is_reportable(a: &Phone, anna: [u8; 16], b: &Phone, bob: [u8; 16]) {
+    let by_bob = a.core.reportable(bob).await.unwrap();
+    assert!(by_bob.provable);
+    let texts: Vec<_> = by_bob.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["hello"]);
+    let by_anna = b.core.reportable(anna).await.unwrap();
+    assert!(!by_anna.provable && by_anna.messages.is_empty());
 }
 
 async fn wait_for_message(phone: &Phone, author: [u8; 16], id: [u8; 16]) {

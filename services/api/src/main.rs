@@ -336,6 +336,7 @@ async fn requests(
     Ok((
         Some(songbird_api::requests::Requests::new(
             keys,
+            s.abuse,
             metrics.blocks.clone(),
         )),
         Some((gate, r.limits)),
@@ -376,6 +377,7 @@ fn reports(
         keys,
         moderation,
         r.clone(),
+        s.abuse,
         metrics.reports.clone(),
     )))
 }

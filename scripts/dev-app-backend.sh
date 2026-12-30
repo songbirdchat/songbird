@@ -47,6 +47,17 @@ push_public() {
   cat "$dir/push-public.hex"
 }
 
+# The moderators' key pair for reports, made once (it is offline in a real deployment). Read a
+# report with: songbird-admin reports open … --key target/dev-app-backend/moderation-key.hex
+moderation_public() {
+  [ -s "$dir/moderation-public.hex" ] || {
+    rm -f "$dir/moderation-key.hex"
+    cargo run -q -p songbird-admin -- reports keygen --out "$dir/moderation-key.hex" \
+      | tr -d '\r\n' > "$dir/moderation-public.hex"
+  }
+  cat "$dir/moderation-public.hex"
+}
+
 if [ "${1:-}" = "invite" ]; then
   # Into the backend's own database when SONGBIRD_DEV_DATABASE names one.
   db=${SONGBIRD_DEV_DATABASE:-songbird}
@@ -159,6 +170,7 @@ curl -fsS -o /dev/null -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
   --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" http://127.0.0.1:47900/songbird-vault 2>/dev/null || true
 
 push_pub=$(push_public)
+moderation_pub=$(moderation_public)
 cat > "$dir/api.toml" <<TOML
 [common]
 environment = "dev"
@@ -213,6 +225,8 @@ secret = { file = "$(secret storage)" }
 secret = { file = "$(secret media)" }
 [api.requests]
 secret = { file = "$(secret requests)" }
+[api.reports]
+moderation_key = "$moderation_pub"
 [api.send]
 franking_key = { file = "$(secret franking)" }
 stream = "$stream"

@@ -20,6 +20,9 @@ struct PersonScreen: View {
     let account: Data
     @State private var safety: SafetyNumber?
     @State private var verifying = false
+    /// They wrote as a stranger lately: only then can they be reported.
+    @State private var reportable = false
+    @State private var reporting = false
     @State private var exported: URL?
     @State private var common: [GroupDetails] = []
     @State private var commonLoaded = false
@@ -125,10 +128,9 @@ struct PersonScreen: View {
                             Task { if await model.run({ try await $0.block(account: account) }) { toast("\(name) blocked") } }
                         }
                     }
-                    DangerRow(title: "Report \(firstWord(name))", icon: .flag, confirm: ("Report this contact?", "The last five messages are sent to Songbird so we can look into it. They won't be told.", "Report")) {
-                        Task {
-                            if await model.ask({ try await $0.report(account: account, reason: ReportReason.other.rawValue, messages: 5) }) != nil { toast("Reported. Thank you.") }
-                        }
+                    if reportable {
+                        SBRow("Report \(firstWord(name))", icon: .flag, danger: true) { reporting = true }
+                            .sheet(isPresented: $reporting) { ReportSheet(chat: chat) }
                     }
                     DangerRow(title: "Delete chat", icon: .trash, confirm: ("Delete chat with \(chat.displayTitle)?", "Its messages are deleted from this device. Others in the chat keep their copy.", "Delete chat")) { ChatActions.delete(chat); Nav.shared.pop() }
                 }
@@ -141,6 +143,7 @@ struct PersonScreen: View {
         .task {
             model.refreshPerson(account)
             safety = try? await model.core?.safetyNumber(account: account)
+            reportable = await (try? model.core?.reportable(account: account))?.provable ?? false
         }
         .task(id: model.chats.filter(\.isGroup).map(\.id)) {
             common = await GroupsInCommon.with(account)

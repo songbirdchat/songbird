@@ -73,6 +73,12 @@ secret = { file = "/run/songbird/secrets/{{ feature }}_secret" }
 {% endfor %}
 [api.reports]
 moderation_key = {{ secrets.moderation_public_key | to_json }}
+{% if secrets.abuse_limits is defined %}
+[api.abuse]
+{% for name, value in secrets.abuse_limits | dictsort %}
+{{ name }} = {{ value | int }}
+{% endfor %}
+{% endif %}
 [api.send]
 {{ mailbox() }}
 cluster_secret = { file = "/run/songbird/secrets/cluster_secret" }

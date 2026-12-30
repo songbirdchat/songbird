@@ -221,10 +221,12 @@ async fn stack(limits: RequestLimits) -> Option<Stack> {
             keys.clone(),
             moderation.public(),
             report_settings,
+            songbird_api::abuse::AbuseLimits::default(),
             songbird_api::reports::ReportMetrics::default(),
         )),
         requests: Some(songbird_api::requests::Requests::new(
             keys.clone(),
+            songbird_api::abuse::AbuseLimits::default(),
             songbird_api::requests::RequestsMetrics::default(),
         )),
         server_name: API.into(),
@@ -820,11 +822,13 @@ async fn franked_request(
 
 fn report_of(stamp: Stamp, sender: &Person, fk: [u8; 32], content: &[u8]) -> Vec<u8> {
     songbird_proto::report::Report {
-        reason: songbird_proto::report::Reason::Harassment,
         stamp,
         sender: *sender.account.as_bytes(),
-        franking_key: fk,
-        content: content.to_vec(),
+        shown: Some(songbird_proto::report::Shown {
+            reason: songbird_proto::report::Reason::Harassment,
+            franking_key: fk,
+            content: content.to_vec(),
+        }),
     }
     .encode()
 }
@@ -918,14 +922,12 @@ async fn a_recipient_reports_a_message_and_only_moderators_can_read_it() {
     let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
     assert_eq!(v["reason"], "harassment");
     assert_eq!(v["sender"], carol.hex());
-    assert_eq!(v["sender_attested"], true);
-    assert_eq!(v["conversation"], "direct");
     assert_eq!(v["stamped_at_ms"], stamp.stamped_at_ms);
     assert_eq!(v["content"], hex::encode(&content));
     // Nothing names the reporter, and nothing else about the conversation is there.
     let text = String::from_utf8(plain).unwrap();
     assert!(!text.contains(&bob.hex()));
-    assert_eq!(v.as_object().unwrap().len(), 8, "{text}");
+    assert_eq!(v.as_object().unwrap().len(), 6, "{text}");
     // A moderator deletes it once dealt with.
     s.registry.delete_report(&queued[0].id).await.unwrap();
     assert_eq!(s.registry.report_count().await.unwrap(), 0);
