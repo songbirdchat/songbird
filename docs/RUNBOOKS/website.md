@@ -47,8 +47,8 @@ open may have to be reloaded.
 4. Open `/`, `/sim/` and `/reliability/`. Take Lia offline, send, bring her back. The console stays
    empty.
 
-`/assets/*` has the content's hash in its name and may be kept for a year. Pages may be kept for
-five minutes. Keep the assets of the previous version for a day, for tabs that are still open.
+`/assets/*` has the content's hash in its name and may be kept for a year. Pages are
+asked about each time (`no-cache`): one from before a deployment names scripts that are gone. Keep the assets of the previous version for a day, for tabs that are still open.
 
 ## Roll back
 

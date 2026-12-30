@@ -6,6 +6,6 @@
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
   Strict-Transport-Security: max-age=31536000
-  Cache-Control: public, max-age=300
+  Cache-Control: no-cache
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
