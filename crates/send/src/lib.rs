@@ -33,7 +33,9 @@ pub mod config;
 pub mod directory;
 pub mod franking;
 pub mod gate;
+pub mod notices;
 pub mod push;
+mod shards;
 pub mod system;
 
 use std::time::{Duration, Instant};

@@ -662,7 +662,6 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(50),
         stop_rx.clone(),
     ));

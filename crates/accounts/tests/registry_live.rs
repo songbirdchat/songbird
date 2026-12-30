@@ -79,6 +79,116 @@ async fn replicas_install_the_registry_together_on_a_fresh_database() {
 }
 
 #[tokio::test]
+async fn the_change_log_names_what_changed_and_nothing_else() {
+    use songbird_accounts::{DirectoryRow, DirectoryStep};
+    let Some(r) = registry().await else { return };
+    let [a, b, idle] = [(); 3].map(|()| AccountId::random().unwrap());
+    let (d1, d2, d3) = (dev(1), dev(2), dev(3));
+    r.create_account(&idle, &[d3]).await.unwrap();
+    let start = r.directory_version().await.unwrap();
+    assert_eq!(
+        r.directory_changes(start).await.unwrap().step,
+        DirectoryStep::Unchanged
+    );
+    let mut told = r.directory_changed_here();
+    r.create_account(&a, &[d1]).await.unwrap();
+    r.create_account(&b, &[d2]).await.unwrap();
+    r.set_requests_off(&a, true).await.unwrap();
+    assert!(told.has_changed().unwrap(), "this process is told");
+    told.mark_unchanged();
+    let poll = r.directory_changes(start).await.unwrap();
+    assert_eq!(poll.version, r.directory_version().await.unwrap());
+    assert_eq!(poll.generation, r.store_generation().await.unwrap());
+    let DirectoryStep::Changed {
+        accounts,
+        devices,
+        access,
+    } = poll.step
+    else {
+        panic!("three changes are in the log")
+    };
+    // `a` changed twice and is named once; `idle` is not named.
+    assert_eq!(accounts, [a, b]);
+    let row = |d: (DeviceId, [u8; 32]), account| DirectoryRow {
+        device: d.0,
+        account,
+        key: d.1,
+        pending: false,
+    };
+    assert_eq!(devices.len(), 2);
+    assert!(devices.contains(&row(d1, a)) && devices.contains(&row(d2, b)));
+    assert_eq!(access.len(), 2);
+    assert!(access.iter().all(|x| x.requests_off == (x.account == a)));
+
+    // A deleted account is named, with nothing left.
+    let job = Job {
+        id: songbird_types::JobId::random().unwrap(),
+        work: Work::DeleteAccount { account: b },
+        attempt: 0,
+    };
+    assert!(r.begin_account_deletion(&b, &job).await.unwrap());
+    let poll = r.directory_changes(poll.version).await.unwrap();
+    assert_eq!(
+        poll.step,
+        DirectoryStep::Changed {
+            accounts: vec![b],
+            devices: Vec::new(),
+            access: Vec::new(),
+        }
+    );
+    // Once its rows go, the log no longer names it, and a node that missed its end is told to
+    // load everything.
+    r.delete_account_rows(&b).await.unwrap();
+    assert_eq!(r.remnants(&b, &[d2.0]).await.unwrap().account, 0);
+    let step = r.directory_changes(start).await.unwrap().step;
+    assert_eq!(step, DirectoryStep::Unknown);
+    let poll = r.directory_changes(poll.version).await.unwrap();
+    assert!(
+        matches!(&poll.step, DirectoryStep::Changed { accounts, .. } if accounts.is_empty()),
+        "nothing left to do for a node that saw it"
+    );
+    // A refused change is not one.
+    told.mark_unchanged();
+    assert!(r.create_account(&a, &[d1]).await.is_err());
+    assert!(!told.has_changed().unwrap());
+
+    // A version with no row (written by something that does not log), one from the future (a
+    // registry restored from a backup) and one older than the log all ask for a full load.
+    r.db()
+        .exec("UPDATE directory:v SET version += 1;", Vec::new())
+        .await
+        .unwrap();
+    for since in [poll.version, poll.version + 9, poll.version - 5_000] {
+        let step = r.directory_changes(since).await.unwrap().step;
+        assert_eq!(step, DirectoryStep::Unknown, "since {since}");
+    }
+}
+
+#[tokio::test]
+async fn the_change_log_keeps_a_bounded_tail() {
+    let Some(r) = registry().await else { return };
+    let a = AccountId::random().unwrap();
+    r.create_account(&a, &[dev(1)]).await.unwrap();
+    // Near the end of the log's reach, without a thousand transactions.
+    r.db()
+        .exec("UPDATE directory:v SET version += 1022;", Vec::new())
+        .await
+        .unwrap();
+    let rows = async || {
+        let v = r
+            .db()
+            .query1("RETURN count(SELECT id FROM dirlog);", Vec::new())
+            .await
+            .unwrap();
+        v.as_i64().unwrap()
+    };
+    r.set_requests_off(&a, true).await.unwrap();
+    assert_eq!(rows().await, 2);
+    r.set_requests_off(&a, false).await.unwrap();
+    assert_eq!(rows().await, 2, "the oldest row left as the newest came");
+}
+
+#[tokio::test]
 async fn accounts_devices_and_the_directory() {
     let Some(r) = registry().await else { return };
     let v0 = r.directory_version().await.unwrap();
@@ -110,7 +220,7 @@ async fn accounts_devices_and_the_directory() {
             .is_none()
     );
     let mut dir = r.load_directory().await.unwrap();
-    dir.sort_by_key(|(d, _, _)| *d.as_bytes());
+    dir.sort_by_key(|r| *r.device.as_bytes());
     assert_eq!(dir.len(), 2);
     let mut devs = r.account_devices(&a).await.unwrap();
     devs.sort_by_key(|d| *d.as_bytes());
@@ -154,7 +264,7 @@ async fn deletion_disables_writes_the_outbox_and_leaves_nothing() {
     // Disabled devices leave the directory at once; the other account stays.
     let dir = r.load_directory().await.unwrap();
     assert_eq!(dir.len(), 1);
-    assert_eq!(dir[0].0, d3.0);
+    assert_eq!(dir[0].device, d3.0);
     // The job is in the outbox, exactly once even if deletion is asked twice.
     assert!(r.begin_account_deletion(&a, &job).await.unwrap());
     let jobs = r.take(10).await.unwrap();
@@ -171,7 +281,8 @@ async fn deletion_disables_writes_the_outbox_and_leaves_nothing() {
     let devices = r.account_devices(&a).await.unwrap();
     let index: Vec<[u8; 32]> = devices.iter().map(|d| push_index(&secret, d)).collect();
     let before = r.remnants(&a, &devices).await.unwrap();
-    assert_eq!(before.account, 1);
+    // Its row, and the change log's three: created, and deletion asked for twice.
+    assert_eq!(before.account, 1 + 3);
     assert_eq!(before.devices, 2);
     assert_eq!(p.count(&index).await.unwrap(), 2);
     assert_eq!(before.grants, 1);

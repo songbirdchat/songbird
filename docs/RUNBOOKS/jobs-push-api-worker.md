@@ -164,11 +164,22 @@ into `songbird-push` alone. `cargo xtask secret-scope` fails CI if anything else
 - Impact: attachments cannot be sent or fetched; messages unaffected; deletion jobs retry.
 - Recovery: restore RustFS; clients retry uploads with a new grant after expiry.
 
-## Directory reload failing (delivery logs "directory version poll failed")
+## Directory not following the registry (logs "directory poll failed")
 
-- Impact: new accounts cannot connect, and a deleted device could still authenticate until the
-  registry is reachable (its open sessions were already closed by the deletion).
-- Recovery: restore SurrealDB connectivity; the directory reloads within `poll_ms`.
+Every `api` and delivery node keeps the device directory in memory and patches it with what
+changed. A change through `api` publishes an empty notice on `songbird:directory` in
+`valkey-hot`, and the other nodes read the change from SurrealDB at once. Every node also polls
+every `poll_ms` (`directory_poll_ms` in `api`), which finds changes whose notice was lost and
+those the worker makes.
+
+- Registry unreachable. Impact: new accounts cannot connect, and a deleted device could still
+  authenticate until the registry is reachable (its open sessions were already closed by the
+  deletion). Recovery: restore SurrealDB connectivity; nodes catch up within `poll_ms`.
+- `valkey-hot` unreachable. Impact: directory changes take up to `poll_ms` instead of a few
+  milliseconds; nothing is lost. Recovery: none needed for the directory. Nodes subscribe again
+  by themselves and look once when they do.
+- After a restore, bump the store generation as the restore runbook says: a node that sees it
+  move loads the whole directory instead of patching it.
 
 ## Registration refusing or throttling sign-ups
 

@@ -470,9 +470,9 @@ The server checks, cheapest first: length and decoding; throttles; the challenge
 both keys and signatures; then spends the challenge (single use); then verifies the work; then
 consumes the invite and creates the account in one transaction.
 
-**Right after registering**, delivery nodes may not know the new device yet: they reload the
-directory from the registry within `directory_poll_ms` (1 s by default). A client that connects
-in that window gets 4000 like any unknown device. Apps therefore treat 4000 as retryable, with
+**Right after registering**, delivery nodes may not know the new device yet: a notice makes them
+read the change within milliseconds, and if it is lost they find it within `directory_poll_ms`
+(1 s by default). A client that connects in that window gets 4000 like any unknown device. Apps therefore treat 4000 as retryable, with
 backoff, for 10 seconds after registering (`ClientConfig::new_device_grace` in the Rust client).
 The server never looks a device up on behalf of an unauthenticated connection.
 

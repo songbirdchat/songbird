@@ -409,6 +409,22 @@ pub struct ValkeyRouterSettings {
     pub subscribers: usize,
 }
 
+impl ValkeyRouterSettings {
+    /// The connection alone, for the node's other uses of the same Valkey.
+    #[must_use]
+    pub fn connection(&self) -> songbird_valkey::ValkeySettings {
+        songbird_valkey::ValkeySettings {
+            addr: self.addr.clone(),
+            tls_domain: self.tls_domain.clone(),
+            tls_ca: self.tls_ca.clone(),
+            user: self.user.clone(),
+            pass: self.pass.clone(),
+            tls_cert: self.tls_cert.clone(),
+            tls_key: self.tls_key.clone(),
+        }
+    }
+}
+
 const fn default_subscribers() -> usize {
     4
 }

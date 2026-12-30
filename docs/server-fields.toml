@@ -109,6 +109,12 @@ operational = "One row: the version of the device directory every node follows."
 fields = ["version"]
 
 [[table]]
+name = "dirlog"
+schema = "crates/accounts/src/lib.rs"
+rows = ["The accounts whose devices or send settings changed in the last 1,024 directory changes"]
+fields = ["accounts"]
+
+[[table]]
 name = "ent"
 schema = "crates/accounts/src/lib.rs"
 rows = ["**Entitlements**"]

@@ -121,6 +121,7 @@ impl Registry {
         primary: bool,
     ) -> Result<(), RegistryError> {
         // `field` is one of this module's constants, never input.
+        let changed = directory_changed!("[$a]");
         let sql = format!(
             "BEGIN TRANSACTION;
              IF account:[$a].deleting != false {{ THROW 'songbird:gone' }};
@@ -129,7 +130,7 @@ impl Registry {
              IF $loosens AND !$primary AND (account:[$a].{field} ?? false) != $v {{
                THROW 'songbird:primary' }};
              UPDATE account:[$a] SET {field} = $v RETURN NONE;
-             UPDATE directory:v SET version += 1 RETURN NONE;
+             {changed}
              COMMIT TRANSACTION;"
         );
         let r = self
@@ -143,7 +144,8 @@ impl Registry {
                     var("primary", Value::Bool(primary)),
                 ],
             )
-            .await;
+            .await
+            .inspect(|_| self.note_directory_change());
         match r {
             Ok(_) => Ok(()),
             Err(DbError::Statement(k)) if k == "Thrown:primary" => Err(RegistryError::NotPrimary),

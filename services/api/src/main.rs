@@ -112,7 +112,6 @@ async fn build_messages(
         songbird_router::valkey::ValkeyRouter::publisher(s.valkey.client()?, &cluster_secret)
             .await?;
     // The directory, followed like the delivery nodes follow it.
-    let version = registry.directory_version().await?;
     let directory = Arc::new(songbird_send::LiveDirectory::from(
         songbird_send::Directory::from_registry(registry).await?,
     ));
@@ -122,8 +121,12 @@ async fn build_messages(
         // The store generation is the delivery nodes' business; followed here only because the
         // follower updates both.
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        version,
         Duration::from_millis(s.directory_poll_ms),
+        stop.clone(),
+    ));
+    let listener = tokio::spawn(songbird_send::notices::listen(
+        s.valkey.client()?,
+        Arc::clone(&directory),
         stop.clone(),
     ));
     let (push, rx) = songbird_send::Pusher::new(metrics.push.clone());
@@ -136,7 +139,7 @@ async fn build_messages(
     ));
     let groups =
         songbird_api::groups::Groups::new(&cluster_secret).ok_or("groups key derivation failed")?;
-    let mut tasks = vec![follower, pusher];
+    let mut tasks = vec![follower, listener, pusher];
     #[cfg(feature = "private-groups")]
     let groups = {
         use songbird_api::group_wake::{Dispatcher, GroupWaker};
@@ -429,6 +432,12 @@ async fn build(
         }
         None => (None, Vec::new()),
     };
+    // Every node's directory follows this one's changes at once, not at its next poll.
+    tasks.push(tokio::spawn(songbird_send::notices::announce(
+        Arc::clone(&registry),
+        songbird_valkey::ValkeyConn::connect(s.valkey_hot.client()?).await?,
+        stop.clone(),
+    )));
     let registration = match &s.registration {
         Some(r) => {
             let reg = songbird_api::registration::Registration::new(

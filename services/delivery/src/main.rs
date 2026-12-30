@@ -425,7 +425,7 @@ impl Service for Delivery {
             pusher_task = Some(task);
         }
         let shared = Arc::new(shared);
-        let follower = follow.map(|(registry, version, generation, every)| {
+        let follower = follow.map(|(registry, generation, every)| {
             shared
                 .generation
                 .store(generation, std::sync::atomic::Ordering::Release);
@@ -433,11 +433,20 @@ impl Service for Delivery {
                 registry,
                 Arc::clone(&shared.directory),
                 Arc::clone(&shared.generation),
-                version,
                 every,
                 stop_rx.clone(),
             ))
         });
+        // Changes the api makes arrive as notices over the router's Valkey; without it (one
+        // node, development) the poll alone finds them.
+        let listener = match (&follower, &shared.config.router.valkey) {
+            (Some(_), Some(valkey)) => Some(tokio::spawn(songbird_send::notices::listen(
+                valkey.connection().client()?,
+                Arc::clone(&shared.directory),
+                stop_rx.clone(),
+            ))),
+            _ => None,
+        };
         let internal = match self.internal {
             Some(i) => Some(start_internal(i, Arc::clone(&shared), stop_rx.clone()).await?),
             None => None,
@@ -522,7 +531,7 @@ impl Service for Delivery {
         let _ = stop_tx.send(true);
         let panicked = serve.await?;
         let _ = served_tx.send(true);
-        for t in [pusher_task, follower, internal, standings_task]
+        for t in [pusher_task, follower, listener, internal, standings_task]
             .into_iter()
             .flatten()
         {
@@ -542,7 +551,7 @@ impl Service for Delivery {
     }
 }
 
-type Follow = (Arc<songbird_accounts::Registry>, i64, u64, Duration);
+type Follow = (Arc<songbird_accounts::Registry>, u64, Duration);
 
 /// The directory: from the registry when configured, else the static file.
 async fn load_directory(
@@ -558,7 +567,6 @@ async fn load_directory(
     if !registry.legacy_groups_empty().await? {
         return Err("prelaunch groups remain, refusing to start on this registry".into());
     }
-    let version = registry.directory_version().await?;
     let generation = registry.store_generation().await?;
     let directory = Directory::from_registry(&registry).await?;
     tracing::info!(
@@ -566,7 +574,7 @@ async fn load_directory(
         "device directory loaded from the registry"
     );
     tracing::info!(generation, "store generation from the registry");
-    Ok((directory, Some((registry, version, generation, every))))
+    Ok((directory, Some((registry, generation, every))))
 }
 
 /// Push jobs for offline devices.

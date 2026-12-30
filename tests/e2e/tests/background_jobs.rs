@@ -215,7 +215,7 @@ async fn account_deletion_is_verified_across_every_store() {
     let addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
-        Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))),
+        Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account))),
         test_mailbox().await,
         LocalRouter::new(),
         DeliveryMetrics::default(),
@@ -231,7 +231,6 @@ async fn account_deletion_is_verified_across_every_store() {
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(100),
         stop_rx.clone(),
     ));
@@ -572,7 +571,6 @@ async fn device_removal_is_verified_across_every_store_and_spares_the_rest() {
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(100),
         stop_rx.clone(),
     ));
@@ -837,7 +835,7 @@ async fn an_offline_device_receives_a_push_end_to_end() {
     let shared = Arc::new(
         Shared::new(
             cfg,
-            Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))),
+            Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account))),
             test_mailbox().await,
             LocalRouter::new(),
             metrics.clone(),

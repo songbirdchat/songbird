@@ -312,13 +312,11 @@ mod publication_tests {
             timeout: Duration::ZERO,
             max_message_bytes: 0,
         };
-        Registry {
-            db: Db {
-                cfg,
-                current: tokio::sync::Mutex::new(None),
-                failures: Some(tokio::sync::Mutex::new(failures.into_iter().collect())),
-            },
-        }
+        Registry::over(Db {
+            cfg,
+            current: tokio::sync::Mutex::new(None),
+            failures: Some(tokio::sync::Mutex::new(failures.into_iter().collect())),
+        })
     }
 
     fn rpc_conflict() -> DbError {

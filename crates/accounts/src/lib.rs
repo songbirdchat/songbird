@@ -1,6 +1,7 @@
 //! The account registry in SurrealDB.
 //!
-//! Delivery nodes poll the directory version to detect changes to accounts and devices.
+//! Every change to accounts and devices raises the directory version and logs whose devices or
+//! send settings changed ([`directory`]), so delivery nodes follow it without reading it whole.
 //! The registry stores the fields listed in the threat model.
 //!
 //! | Table | Key | Holds | Gone |
@@ -11,6 +12,7 @@
 //! | `upload_grant` | object key | uploading device, exact size, fetches due, expiry | at upload, expiry, or with the device |
 //! | `attachment` | object key | size, fetches left, expiry (30 days) | at the last fetch or expiry |
 //! | `outbox` | job ID | the job (IDs only) | relayed to the queue |
+//! | `dirlog` | directory version | the accounts that change touched; **no time, no kind** | after 1,024 later changes, or with the account |
 //! | `invite` | SHA-256 of the code | uses left, expiry; **no issuer** | at its last use, revocation, or expiry |
 //! | `username` | `k·hash`: the Ristretto hash under `api`'s store key | its account, or none while held after release; `kv` once keyed | held [`USERNAME_HOLD`] after release, then swept |
 //! | `ulink` | random link handle | its account, the link's ciphertext | replaced, deleted, at a username change, or with the account |
@@ -22,6 +24,8 @@
 //! row).
 #![forbid(unsafe_code)]
 
+#[macro_use]
+mod directory;
 mod db;
 pub mod push_store;
 pub use songbird_keys::push_token;
@@ -54,6 +58,7 @@ pub mod supervision;
 pub mod support;
 pub mod vault;
 pub use db::{Db, DbError, SurrealSettings};
+pub use directory::{DirectoryPoll, DirectoryRow, DirectoryStep};
 pub use push_store::PushStore;
 pub use storage::{StorageCaps, StorageWriteError};
 pub use vault::{VaultError, VaultQuota, VaultRow};
@@ -195,6 +200,8 @@ DEFINE FIELD IF NOT EXISTS expires ON report TYPE datetime;
 DEFINE INDEX IF NOT EXISTS report_expires ON report FIELDS expires;
 DEFINE TABLE IF NOT EXISTS directory SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS version ON directory TYPE int;
+DEFINE TABLE IF NOT EXISTS dirlog SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS accounts ON dirlog TYPE array<bytes>;
 DEFINE TABLE IF NOT EXISTS upload_grant SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS device ON upload_grant TYPE bytes;
 DEFINE FIELD IF NOT EXISTS size ON upload_grant TYPE int;
@@ -806,6 +813,8 @@ fn rows(v: Value) -> Vec<Value> {
 #[derive(Debug)]
 pub struct Registry {
     db: Db,
+    /// Counts the directory changes committed through this handle.
+    directory: tokio::sync::watch::Sender<u64>,
 }
 
 #[cfg(feature = "private-groups")]
@@ -859,7 +868,14 @@ impl Registry {
         db.install_schema(SCHEMA).await?;
         #[cfg(feature = "private-groups")]
         db.install_schema(PRIVATE_GROUP_SCHEMA).await?;
-        Ok(Self { db })
+        Ok(Self::over(db))
+    }
+
+    fn over(db: Db) -> Self {
+        Self {
+            db,
+            directory: tokio::sync::watch::Sender::new(0),
+        }
     }
 
     /// The database handle (for tests and verification).
@@ -890,21 +906,24 @@ impl Registry {
         let r = self
             .db
             .query(
-                "BEGIN TRANSACTION;
+                concat!(
+                    "BEGIN TRANSACTION;
                  CREATE account:[$a] SET at = time::now(), deleting = false, last_seen = time::now()
                    RETURN NONE;
                  FOR $d IN $devices {
                    CREATE device:[$d[0]] SET account = $a, key = $d[1], disabled = false,
                      prim = $d[2], at = time::now() RETURN NONE;
-                 };
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 };",
+                    directory_changed!("[$a]"),
+                    "COMMIT TRANSACTION;"
+                ),
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("devices", Value::Array(list)),
                 ],
             )
-            .await;
+            .await
+            .inspect(|_| self.note_directory_change());
         match r {
             Ok(_) => Ok(()),
             Err(DbError::Statement(kind)) if kind.contains("AlreadyExists") => {
@@ -937,6 +956,7 @@ impl Registry {
         } else {
             ""
         };
+        let changed = directory_changed!("[$a]");
         let sql = format!(
             "BEGIN TRANSACTION;
              {invite_sql}
@@ -944,7 +964,7 @@ impl Registry {
                invites = $allowance, kt_gen = 1, last_seen = time::now() RETURN NONE;
              CREATE device:[$d] SET account = $a, key = $k, disabled = false, prim = true,
                at = time::now() RETURN NONE;
-             UPDATE directory:v SET version += 1 RETURN NONE;
+             {changed}
              COMMIT TRANSACTION;"
         );
         let vars = || {
@@ -960,7 +980,10 @@ impl Registry {
         let mut backoff = Backoff::new();
         loop {
             match self.db.query(&sql, vars()).await {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    self.note_directory_change();
+                    return Ok(());
+                }
                 Err(DbError::Statement(kind)) if kind == "Thrown" => {
                     return Err(RegistryError::Invite);
                 }
@@ -1908,18 +1931,6 @@ impl Registry {
         Ok(rows(v).len())
     }
 
-    /// The directory version: bumped by every change to accounts or devices.
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn directory_version(&self) -> Result<i64, RegistryError> {
-        let v = self
-            .db
-            .query1("SELECT VALUE version FROM ONLY directory:v;", Vec::new())
-            .await?;
-        first_int(&v).ok_or(RegistryError::Shape)
-    }
-
     /// The store generation sent to clients in `Hello` (PROTOCOL.md §3.6).
     ///
     /// # Errors
@@ -1956,69 +1967,6 @@ impl Registry {
         first_int(&v)
             .and_then(|g| u64::try_from(g).ok())
             .ok_or(RegistryError::Shape)
-    }
-
-    /// Every enabled device with whether it is pending, in one snapshot: delivery's directory.
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn load_directory_full(
-        &self,
-    ) -> Result<Vec<(DeviceId, AccountId, [u8; AUTH_KEY_LEN], bool)>, RegistryError> {
-        let v = self
-            .db
-            .query1(
-                "SELECT meta::id(id)[0] AS d, account AS a, key AS k, pending AS p FROM device
-                   WHERE disabled = false;",
-                Vec::new(),
-            )
-            .await?;
-        let mut out = Vec::new();
-        for r in rows(v) {
-            let (Some(d), Some(a), Some(k)) = (
-                r.get("d").and_then(id16),
-                r.get("a").and_then(id16),
-                r.get("k").and_then(id32),
-            ) else {
-                return Err(RegistryError::Shape);
-            };
-            let pending = matches!(r.get("p"), Some(Value::Bool(true)));
-            out.push((
-                DeviceId::from_bytes(d),
-                AccountId::from_bytes(a),
-                k,
-                pending,
-            ));
-        }
-        Ok(out)
-    }
-
-    /// Every enabled device: (device, account, key). Delivery's directory.
-    ///
-    /// # Errors
-    /// [`RegistryError`].
-    pub async fn load_directory(
-        &self,
-    ) -> Result<Vec<(DeviceId, AccountId, [u8; AUTH_KEY_LEN])>, RegistryError> {
-        let v = self
-            .db
-            .query1(
-                "SELECT meta::id(id)[0] AS d, account AS a, key AS k FROM device WHERE disabled = false;",
-                Vec::new(),
-            )
-            .await?;
-        let mut out = Vec::new();
-        for r in rows(v) {
-            let (Some(d), Some(a), Some(k)) = (
-                r.get("d").and_then(id16),
-                r.get("a").and_then(id16),
-                r.get("k").and_then(id32),
-            ) else {
-                return Err(RegistryError::Shape);
-            };
-            out.push((DeviceId::from_bytes(d), AccountId::from_bytes(a), k));
-        }
-        Ok(out)
     }
 
     /// One device, for request authentication.
@@ -2120,20 +2068,23 @@ impl Registry {
         let v = self
             .db
             .query(
-                "BEGIN TRANSACTION;
+                concat!(
+                    "BEGIN TRANSACTION;
                  IF !record::exists(account:[$a]) { THROW 'no_account' };
                  UPDATE account:[$a] SET deleting = true RETURN NONE;
-                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;",
+                    directory_changed!("[$a]"),
+                    "UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
+                 COMMIT TRANSACTION;"
+                ),
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("j", bytes(job.id.as_bytes())),
                     var("job", bytes(&job.to_bytes())),
                 ],
             )
-            .await;
+            .await
+            .inspect(|_| self.note_directory_change());
         match v {
             Ok(_) => Ok(true),
             Err(DbError::Statement(kind)) if kind == "Thrown" => Ok(false),
@@ -2162,15 +2113,17 @@ impl Registry {
         let v = self
             .db
             .query(
-                "BEGIN TRANSACTION;
+                concat!(
+                    "BEGIN TRANSACTION;
                  LET $row = (SELECT account, disabled, prim FROM ONLY device:[$d]);
                  IF $row = NONE OR $row.disabled OR $row.prim != true OR $row.account != $a
                    { THROW 'songbird:primary' };
                  UPDATE account:[$a] SET deleting = true, dgen = (dgen ?? 0) + 1 RETURN NONE;
-                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 UPDATE device SET disabled = true WHERE account = $a RETURN NONE;",
+                    directory_changed!("[$a]"),
+                    "UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
+                 COMMIT TRANSACTION;"
+                ),
                 vec![
                     var("d", bytes(device.as_bytes())),
                     var("a", bytes(row.account.as_bytes())),
@@ -2178,7 +2131,8 @@ impl Registry {
                     var("job", bytes(&job.to_bytes())),
                 ],
             )
-            .await;
+            .await
+            .inspect(|_| self.note_directory_change());
         match v {
             Ok(_) => Ok(row.account),
             Err(DbError::Statement(kind)) if kind == "Thrown:primary" => {
@@ -2196,6 +2150,7 @@ impl Registry {
     pub async fn delete_account_rows(&self, account: &AccountId) -> Result<(), RegistryError> {
         self.db
             .query(
+                concat!(
                 "BEGIN TRANSACTION;
                  LET $devs = (SELECT VALUE meta::id(id)[0] FROM device WHERE account = $a);
                  DELETE otpk WHERE device IN $devs RETURN NONE;
@@ -2219,14 +2174,19 @@ impl Registry {
                    UPSERT entver:v SET version = (version ?? 1) + 1 RETURN NONE;
                  };
                  DELETE account:[$a] RETURN NONE;
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 -- Its ID leaves the change log too. The directory let it go when the deletion
+                 -- began; a node that has not seen that yet finds a gap and loads everything.
+                 DELETE dirlog WHERE accounts CONTAINS $a RETURN NONE;",
+                directory_changed!("[]"),
+                "COMMIT TRANSACTION;"
+            ),
                 vec![
                     var("a", bytes(account.as_bytes())),
                     var("hold", int(USERNAME_HOLD.as_secs())),
                 ],
             )
-            .await?;
+            .await
+            .inspect(|_| self.note_directory_change())?;
         Ok(())
     }
 
@@ -2243,7 +2203,8 @@ impl Registry {
         let v = self
             .db
             .query(
-                "RETURN count(SELECT id FROM account:[$a]);
+                "RETURN count(SELECT id FROM account:[$a])
+                   + count(SELECT id FROM dirlog WHERE accounts CONTAINS $a);
                  RETURN count(SELECT id FROM device WHERE account = $a)
                    + array::len(array::filter($ds, |$d|
                        record::exists(device:[$d]) AND device:[$d].account != $a));

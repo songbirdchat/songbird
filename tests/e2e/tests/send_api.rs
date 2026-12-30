@@ -146,7 +146,7 @@ async fn stack(limits: Limits, sends_per_sec: u32, send_burst: u32) -> Option<St
     let ws_addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
-        Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))),
+        Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account))),
         Arc::clone(&mailbox),
         Arc::clone(&router),
         DeliveryMetrics::default(),

@@ -22,6 +22,7 @@ redis.workspace = true
 arc-swap.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 serde.workspace = true
@@ -32,6 +33,7 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+songbird-surreal.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread"] }
 
