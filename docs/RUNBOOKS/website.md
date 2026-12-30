@@ -1,8 +1,7 @@
 # The website
 
 The website is static files, `apps/site/dist`. It needs no account, API or database, and it sends
-nothing about a visitor's simulation anywhere. It isn't deployed yet: whoever has access to the
-domain publishes it.
+nothing about a visitor's simulation anywhere.
 
 ## Build and check
 
@@ -15,7 +14,25 @@ python3 tests/engines.py                   # Firefox and WebKitGTK, each when na
 The build fails when a colour differs from `design/theme.json`, when a claim has lost its source
 (`claims.json`) or when a published run isn't in order.
 
-## Publish
+## On Coolify
+
+[`deploy/site/Dockerfile`](../../deploy/site/Dockerfile) builds the site from the repository and serves
+it on port 8080 with the headers of `_headers`. It keeps no access log. In Coolify, the resource is a
+public Git repository with these settings:
+
+| Setting | Value |
+| --- | --- |
+| Build pack | Dockerfile, at `/deploy/site/Dockerfile`, base directory `/` |
+| Port | 8080 |
+| Domain | `https://songbird.chat` |
+| Include Source Commit in Build | On. The build stops without it: every page names its revision |
+
+The domain has one A record, the server's address, DNS only. `/pack` and the two files under
+`/.well-known/` still go to `api`: their route in `deploy/dev-vps/setup.sh` is the more exact one.
+
+A new deployment replaces the files at once, so a tab that is still open may have to be reloaded.
+
+## Publish elsewhere
 
 1. Serve `dist/` as it is, with the headers in `dist/_headers`. A host that doesn't read that file
    needs the same headers set by hand. `.wasm` must be `application/wasm`.
