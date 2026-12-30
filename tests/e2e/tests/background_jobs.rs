@@ -206,16 +206,20 @@ async fn account_deletion_is_verified_across_every_store() {
         .create_account(&bob, &[(b1.id, b1.key().public_key())])
         .await
         .unwrap();
+    // Alice lets anyone write to her: Bob has no access key of hers.
+    registry
+        .put_profile(&alice, 1, b"profile", &[0xA1; 16], true)
+        .await
+        .unwrap();
 
     // Delivery, its directory followed from the registry.
-    let rows = registry.load_directory().await.unwrap();
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
     let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
-        Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account))),
+        Directory::from_registry(&registry).await.unwrap(),
         test_mailbox().await,
         LocalRouter::new(),
         DeliveryMetrics::default(),
