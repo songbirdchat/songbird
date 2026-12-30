@@ -133,7 +133,7 @@ What was left of the first point was decided and built the same day
 ([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
 scenarios and one more planted mistake.
 
-Checked again on 2026-12-30 with all of it: 40 of 40 scenarios, the same bytes natively and as
+Checked again on 2026-12-30 with all of it: 41 of 41 scenarios, the same bytes natively and as
 WebAssembly, 11 of 11 planted mistakes caught, and 100,000 random runs without a failure. Against the
 real services 873 tests in 17 suites passed and none failed.
 [The published run](../../apps/site/evidence/2026-12-30.json) has the details.
@@ -144,7 +144,7 @@ real services 873 tests in 17 suites passed and none failed.
 | --- | --- |
 | Shared Rust in the browser, one source, native = WebAssembly | Met |
 | Exact `lost-ack-one-copy` fixture: one hit, one copy, nothing left | Met, in the simulator and against the real programs |
-| 14 asked-for experiments, each forkable | Met: 19 experiments over 40 scenarios |
+| 14 asked-for experiments, each forkable | Met: 19 experiments over 41 scenarios |
 | A mistake turns the check red | Met: 11 planted mistakes, 22 false histories |
 | 100,000 random runs | Met, see above |
 | Real services with the durable stores | Met on one machine with Iggy, RustFS, Valkey and LiveKit, and since 2026-12-29 with SurrealDB on its durable store too |

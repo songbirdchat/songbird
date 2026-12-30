@@ -351,7 +351,7 @@ pub(crate) struct Device {
     /// Groups whose next useful poll is already set.
     pub(crate) polls: BTreeSet<usize>,
     /// When the last save finishes: saves go one at a time.
-    saving_until: u64,
+    pub(crate) saving_until: u64,
     /// Envelopes in the connection while the app isn't reading.
     held: Vec<(Bytes, u64)>,
 }
