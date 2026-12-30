@@ -3,7 +3,7 @@
   "id": "2026-12-30",
   "date": "2026-12-30",
   "build": {
-    "revision": "a3e82eb3e7085995ce238adfd6046063611dfae6",
+    "revision": "37214a51b26f2db95c3152e80d5156d8a61541af",
     "modified": false,
     "engine": 1,
     "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
@@ -90,6 +90,15 @@
       "events": 91,
       "virtual_ms": 44551,
       "trace": "47a60dabe29733cfa395e44862a74897"
+    },
+    {
+      "id": "away-and-back-at-once",
+      "seed": "161959",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 56,
+      "virtual_ms": 120000,
+      "trace": "a31ab5424e17828537247426ed938b0e"
     },
     {
       "id": "back-after-a-month",
@@ -191,6 +200,15 @@
       "trace": "813880d2855ccae42ceed3a3e8799e72"
     },
     {
+      "id": "lost-where-only-one-writes",
+      "seed": "91",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 68,
+      "virtual_ms": 119515,
+      "trace": "68656cc4e81237fb46aed19af619a785"
+    },
+    {
       "id": "missed-call",
       "seed": "73",
       "outcome": "passed",
@@ -281,6 +299,15 @@
       "trace": "493ead155fbb67e047d2f0d0fe2ee147"
     },
     {
+      "id": "removed-as-it-saves",
+      "seed": "144157",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 181,
+      "virtual_ms": 39085,
+      "trace": "0ab073a71331a5802c92120e18559c9f"
+    },
+    {
       "id": "removed-while-closed",
       "seed": "1053191",
       "outcome": "passed",
@@ -306,6 +333,15 @@
       "events": 208,
       "virtual_ms": 23180,
       "trace": "3345c9199c939d0980de4dc3c14129eb"
+    },
+    {
+      "id": "slow-to-save",
+      "seed": "82216",
+      "outcome": "passed",
+      "because": "every check held",
+      "events": 96,
+      "virtual_ms": 48025,
+      "trace": "6d0b050bc64f7a63bf22f4908f641b89"
     },
     {
       "id": "start-again",
@@ -437,10 +473,10 @@
     "failed": 0,
     "inconclusive": 0,
     "other": 0,
-    "one_left_faulty": 32823,
-    "events": 70301053,
-    "virtual_hours": 9728,
-    "seeds_per_s": 4075,
+    "one_left_faulty": 32887,
+    "events": 63789965,
+    "virtual_hours": 9726,
+    "seeds_per_s": 5066,
     "threads": 18,
     "kinds": [
       89,
@@ -452,118 +488,118 @@
       "lagged",
       "ack_refused"
     ],
-    "transitions": 264,
+    "transitions": 263,
     "faults": [
       11,
       11
     ],
     "checks": {
       "ack-saved": [
-        1692061,
+        1595430,
         0
       ],
       "ack-within-sent": [
-        1674173,
+        1578047,
         0
       ],
       "bounded-in-flight": [
-        1973002,
+        1860114,
         0
       ],
       "closed-phone-woken": [
-        12725,
+        13334,
         0
       ],
       "honest-status": [
-        1480361,
+        1301715,
         0
       ],
       "log-in-order": [
-        16079034,
+        13727029,
         0
       ],
       "media-only-in-the-room": [
-        87495,
+        83720,
         0
       ],
       "newest-connection-wins": [
-        382403,
+        379884,
         0
       ],
       "no-silent-gap": [
-        365927,
+        374114,
         0
       ],
       "no-stale-ring": [
-        187050,
+        174887,
         0
       ],
       "no-wider-audience": [
-        482106,
+        465354,
         0
       ],
       "one-call-at-a-time": [
-        146473,
+        135513,
         0
       ],
       "one-change-per-epoch": [
-        22358,
+        24074,
         0
       ],
       "one-copy": [
-        4389326,
+        4076529,
         0
       ],
       "one-entry-per-slot": [
-        18503757,
+        15820926,
         0
       ],
       "only-listed-devices": [
-        979112,
+        916137,
         0
       ],
       "only-whole-files-open": [
-        440610,
+        408098,
         0
       ],
       "progress": [
-        990644,
+        975288,
         0
       ],
       "read-receipts-off": [
-        268721,
+        228957,
         0
       ],
       "retention": [
-        18052036,
+        15587143,
         0
       ],
       "right-audience": [
-        16079034,
+        13727029,
         0
       ],
       "saved-in-order": [
-        1834279,
+        1728713,
         0
       ],
       "seq-without-gaps": [
-        1901795,
+        1790848,
         0
       ],
       "shown-to-members": [
-        4389326,
+        4076529,
         0
       ],
       "status-forward": [
-        3859886,
+        3578945,
         0
       ],
       "store-first": [
-        4892572,
+        4420334,
         0
       ]
     },
-    "digest": "23d1c55be969cb7e882a786002f4686c"
+    "digest": "58000cba3676ab6865e9aa51cad3a707"
   },
   "native": [
     {
@@ -669,7 +705,7 @@
       "suite": "app-core",
       "covers": "Encryption, groups, the encrypted store and the outbox of the apps.",
       "command": "cargo test -p songbird-app-core",
-      "passed": 216,
+      "passed": 218,
       "failed": 0,
       "skipped": 0,
       "note": ""
@@ -720,7 +756,7 @@
       "note": ""
     }
   ],
-  "same_in_browser": 39,
+  "same_in_browser": 43,
   "not_covered": [
     "Real phones, mobile networks and notifications from Apple or Google.",
     "Several machines, a rolling update, or a data centre that is cut off.",
@@ -728,5 +764,5 @@
     "Sound in calls. Only video frames were counted.",
     "Attacks on the encryption itself. That is the subject of the libraries’ own reviews, not of these tests."
   ],
-  "digest": "6693fbb0cf91196ee238f466bbeb2d3f"
+  "digest": "d0de1c8a07da4e8cfb2c0257b1a6f3b0"
 }
