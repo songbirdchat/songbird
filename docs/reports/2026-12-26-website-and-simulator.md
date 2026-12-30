@@ -132,10 +132,10 @@ What was left of the first point was decided and built the same day
 ([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
 scenarios and one more planted mistake.
 
-Checked again on 2026-12-29 with all of it: 39 of 39 scenarios, the same bytes natively and as
+Checked again on 2026-12-30 with all of it: 39 of 39 scenarios, the same bytes natively and as
 WebAssembly, 11 of 11 planted mistakes caught, and 100,000 random runs without a failure. Against the
-real services 856 tests passed and none failed. [The published run](../../apps/site/evidence/2026-12-29.json)
-has the details.
+real services 873 tests in 17 suites passed and none failed.
+[The published run](../../apps/site/evidence/2026-12-30.json) has the details.
 
 ## Gates
 
