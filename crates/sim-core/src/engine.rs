@@ -1277,6 +1277,9 @@ impl Engine {
                     Chat::Group(g) if !self.in_group(d, g) => {
                         Err(no("this device isn't in the group any more"))
                     }
+                    Chat::Group(g) if !self.may_write(d, g) => {
+                        Err(no("only its owner writes in this group"))
+                    }
                     _ => Ok(()),
                 }
             }
@@ -1290,10 +1293,17 @@ impl Engine {
             Command::React { device, id, .. } | Command::Play { device, id } => {
                 let d = self.dev(device);
                 running(d, "do that")?;
-                self.message(id)
+                let m = self
+                    .message(id)
                     .filter(|m| self.devices[d].disk.rows.contains_key(m))
-                    .map(|_| ())
-                    .ok_or_else(|| no("that message isn't on this device"))
+                    .ok_or_else(|| no("that message isn't on this device"))?;
+                let reacts = matches!(c, Command::React { .. });
+                match self.messages[m].to {
+                    Chat::Group(g) if reacts && !self.may_write(d, g) => {
+                        Err(no("only its owner writes in this group"))
+                    }
+                    _ => Ok(()),
+                }
             }
             Command::Edit { device, id, .. } => {
                 let d = self.dev(device);
@@ -1375,6 +1385,9 @@ impl Engine {
                 match self.chat_from(to) {
                     Chat::Direct(p) if p == self.world.devices[d].person => {
                         Err(no("nobody calls themselves"))
+                    }
+                    Chat::Group(g) if !self.may_write(d, g) => {
+                        Err(no("only its owner writes in this group"))
                     }
                     Chat::Group(g) if !self.in_group(d, g) => {
                         Err(no("this device isn't in the group"))
@@ -2696,8 +2709,9 @@ impl Engine {
             .is_some_and(|r| !std::mem::replace(&mut r.played, true));
         let label = self.messages[m].alias.clone();
         let id = self.see_at(Kind::Played, d, &[cause], |e| e.item = Some(label));
-        if first && !mine && self.read_receipts[self.world.devices[d].person] {
-            let chat = self.chat_for(d, m);
+        let chat = self.chat_for(d, m);
+        let says = !matches!(chat, Chat::Group(g) if !self.may_write(d, g));
+        if first && !mine && says && self.read_receipts[self.world.devices[d].person] {
             self.post_receipt(d, chat, vec![(m, Level::Played)], true, id);
         }
     }

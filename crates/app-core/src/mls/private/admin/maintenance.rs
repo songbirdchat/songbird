@@ -40,7 +40,7 @@ impl<N: Net> Messenger<N> {
         }
         if let Some(own) = Own::load(&self.store, g)?
             && (now.saturating_sub(own.at) < RETRY
-                || own.made.is_some_and(|m| m.asked_in == cp.read_hash))
+                || own.made.iter().any(|m| m.asked_in == cp.read_hash))
         {
             return Ok(false);
         }

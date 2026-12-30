@@ -8,7 +8,9 @@ use super::{
 use bytes::Bytes;
 use songbird_proto::private_group::REPAIR;
 
-use songbird_proto::private_group::{ADD_RECORD as ADD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD};
+use songbird_proto::private_group::{
+    ADD_RECORD as ADD, ASK_RECORD, EDIT_RECORD, KEYS_LEN, MEMBERS_RECORD, POST_RECORD,
+};
 const HEADER: usize = 4 + 8 + 32 + 64;
 
 // Retain the signed add, including its proposed read hash, so a dispute can
@@ -45,8 +47,11 @@ pub(super) fn payload(entry: Bytes) -> Result<Bytes> {
     let n = if entry.starts_with(ADD) {
         HEADER
     } else if entry.starts_with(MEMBERS_RECORD) {
-        HEADER + 64 + 160
-    } else if entry.starts_with(POST_RECORD) || entry.starts_with(EDIT_RECORD) {
+        HEADER + 64 + KEYS_LEN
+    } else if [POST_RECORD, EDIT_RECORD, ASK_RECORD]
+        .iter()
+        .any(|tag| entry.starts_with(*tag))
+    {
         4 + 64
     } else {
         return Ok(entry);

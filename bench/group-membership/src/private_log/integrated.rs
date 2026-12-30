@@ -96,13 +96,14 @@ fn resolve(keys: &DirectoryKeys) -> impl Fn(&[u8; 16], &[u8]) -> Option<AccountI
 }
 
 fn registered(keys: &Grants, read: [u8; 16]) -> Keys {
-    let [post, edit, add, members, admin] = keys.public();
+    let [post, edit, add, members, ask, admin] = keys.public();
     Keys {
         read: Keys::read_hash(&read),
         post,
         edit,
         add,
         members,
+        ask,
         admin,
     }
 }
@@ -162,6 +163,7 @@ fn transfer(
     assert!(grants.countersign(b"rotate").is_err());
     assert!(grants.sign(Class::Members, b"remove").is_err());
     assert!(grants.sign(Class::Add, b"add").is_ok());
+    assert!(grants.sign(Class::Ask, b"ask").is_ok());
     grants
 }
 

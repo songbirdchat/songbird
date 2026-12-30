@@ -219,7 +219,7 @@ fn header<'a>(r: &mut Reader<'a>, store: &Store, local: &Local) -> Result<Header
     if let Some(floor) = store.secret(&format!("pg1-left-{}", hex(&g)))? {
         verify_readmission(&floor, [epoch, rev, seq])?;
     }
-    let mut public = [[0; 32]; 5];
+    let mut public = [[0; 32]; songbird_proto::private_group::KEYS];
     for key in &mut public {
         *key = r.array()?;
     }

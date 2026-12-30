@@ -10,12 +10,13 @@ use songbird_sim_core::{Command, Effect, Hook, Run, Scenario, Service, World};
 /// waits, the 60 s idle timeout and a safety sweep.
 pub const DRAIN_MS: u64 = 400_000;
 
-const WORLDS: [&str; 5] = [
+const WORLDS: [&str; 6] = [
     "platform-six",
     "linked-pair",
     "new-laptop",
     "platform-six",
     "two-connected-phones",
+    "notice-board",
 ];
 
 /// A random scenario from `seed`, ending in recovery and a fresh probe. In one run out of three
@@ -23,7 +24,7 @@ const WORLDS: [&str; 5] = [
 #[must_use]
 pub fn scenario(seed: u64, steps: u64) -> Scenario {
     let mut pick = Stream::new(seed, "workload");
-    let world = WORLDS[usize::try_from(pick.below(5)).unwrap_or(0) % WORLDS.len()];
+    let world = WORLDS[usize::try_from(pick.below(6)).unwrap_or(0) % WORLDS.len()];
     let mut s = Scenario {
         schema: SCHEMA,
         id: format!("campaign-{seed}"),

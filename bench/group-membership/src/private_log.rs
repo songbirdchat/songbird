@@ -55,6 +55,7 @@ fn keys(id: u8, key: [u8; 16]) -> Keys {
         edit: public(id + 1),
         add: public(id + 2),
         members: public(id + 3),
+        ask: public(id + 5),
         admin: public(id + 4),
     }
 }

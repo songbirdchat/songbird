@@ -105,8 +105,9 @@ Found on 2026-12-30:
 | Where | What happened |
 | --- | --- |
 | `app-core/mls/private` | A change of members by an administrator who isn't one's contact cut one off: the keys came as mail, and an account takes mail only from people it accepted. The change carries the keys now, so nobody has to be reached for it |
-| `app-core/mls/private` | A request to leave, for new keys or for the end of a lost device reached only administrators who had accepted the one who asks. It is written in the group's log now. Open: groups where only administrators write |
-| `app-core/mls/private/leaves.rs` | In a group where only administrators write, readers whom none of them had accepted were removed after 60 days: they couldn't ask for the new keys they were removed for lacking |
+| `app-core/mls/private` | A request to leave, for new keys or for the end of a lost device reached only administrators who had accepted the one who asks. It is written in the group's log now, also in groups where only administrators write: there the others have a key that is good for requests alone |
+| `app-core/mls/private/ask.rs` | Whoever left a group after their phone had asked for its monthly new key, and before an administrator answered, stayed in it: the administrator took the first request, and the phone knew only the second and couldn't follow the change. The last request counts now, and the phone knows them all |
+| `app-core/mls/private/leaves.rs` | In a group where only administrators write, readers whom none of them had accepted were removed after 60 days: they couldn't ask for the new keys they were removed for lacking. Now they can ask |
 | `app-core/mls/private/client.rs` | One open invitation kept a new group from being changed at all, for up to 30 days |
 | Onboarding, both phones | It said that notifications never include messages unless one allows it. They do from the start, and it says so now, and where to hide them |
 | `sim-core` | A phone put away twice in a row stayed "about to look" for good, in the simulator only |
@@ -132,7 +133,7 @@ What was left of the first point was decided and built the same day
 ([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
 scenarios and one more planted mistake.
 
-Checked again on 2026-12-30 with all of it: 39 of 39 scenarios, the same bytes natively and as
+Checked again on 2026-12-30 with all of it: 40 of 40 scenarios, the same bytes natively and as
 WebAssembly, 11 of 11 planted mistakes caught, and 100,000 random runs without a failure. Against the
 real services 873 tests in 17 suites passed and none failed.
 [The published run](../../apps/site/evidence/2026-12-30.json) has the details.
@@ -143,7 +144,7 @@ real services 873 tests in 17 suites passed and none failed.
 | --- | --- |
 | Shared Rust in the browser, one source, native = WebAssembly | Met |
 | Exact `lost-ack-one-copy` fixture: one hit, one copy, nothing left | Met, in the simulator and against the real programs |
-| 14 asked-for experiments, each forkable | Met: 19 experiments over 39 scenarios |
+| 14 asked-for experiments, each forkable | Met: 19 experiments over 40 scenarios |
 | A mistake turns the check red | Met: 11 planted mistakes, 22 false histories |
 | 100,000 random runs | Met, see above |
 | Real services with the durable stores | Met on one machine with Iggy, RustFS, Valkey and LiveKit, and since 2026-12-29 with SurrealDB on its durable store too |

@@ -482,7 +482,7 @@ async fn an_open_invitation_leaves_the_group_usable() {
 
 /// Cy knows Ana and not Ben, whom Ana made an administrator. The service hands Cy nothing that
 /// Ben sends him, and yet Cy follows what Ben changes, also with his app closed meanwhile, and
-/// can leave the group with nobody but Ben there to see to it.
+/// can leave the group, also when only administrators write, with nobody but Ben there to see to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_administrator_nobody_knows_loses_nobody() {
     let Some(stack) = servers().await else {
@@ -570,7 +570,17 @@ async fn an_administrator_nobody_knows_loses_nobody() {
     ben.receives(c.id).await;
     ana.receives(c.id).await;
 
-    // Ana's app is closed: Ben alone sees to it that Cy is out.
+    // Cy may only read from now on, and Ana's app is closed: Ben alone sees to it that Cy is out.
+    let quiet = GroupPolicy {
+        admins_send: true,
+        ..rules(false)
+    };
+    ben.core.set_group_policy(g, quiet).await.unwrap();
+    eventually("Cy to see that only administrators write", 30, async || {
+        let info = cy.core.group_info(g).await.ok()?;
+        info.policy.admins_send.then_some(())
+    })
+    .await;
     let ana = ana.close().await;
     cy.core.leave_group(g).await.unwrap();
     eventually("Cy to be out", 60, async || {

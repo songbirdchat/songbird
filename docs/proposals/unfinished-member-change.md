@@ -19,7 +19,9 @@ What building it settled:
 - **The size of an entry** hints at the number of devices that may do more than others. The places for
   them are filled up to the next power of two, and to at least 8.
 - **Requests to the admins** go through the group's log too, sealed to the admins. The members see that
-  someone asked for something, not what.
+  someone asked for something, not what. Where only admins write, the others have a key that is good
+  for such a request alone. The service then sees that someone asked, and that not everyone writes
+  there.
 - **A device whose mailbox refuses its invitation** doesn't block the change. It is invited later.
 - **A message that takes the change's place in the log.** A removal is signed again for the next place.
   An invitation names the exact place, so an addition is made again and the new people get another.

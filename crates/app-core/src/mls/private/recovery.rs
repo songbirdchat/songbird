@@ -2,7 +2,7 @@
 //! server-supplied cursor select the checkpoint or skip unverified entries.
 use super::{Class, Error, Public, Reader, Result};
 use songbird_keys::ed25519_verify;
-use songbird_proto::private_group::{MAX_ENTRY, REPAIR};
+use songbird_proto::private_group::{KEYS, MAX_ENTRY, REPAIR};
 
 pub struct Checkpoint {
     pub group: [u8; 16],
@@ -67,12 +67,12 @@ impl Checkpoint {
         if read_hash == self.read_hash || read_hash == [0; 32] {
             return Err(Error::Verify);
         }
-        let mut public = [[0; 32]; 5];
+        let mut public = [[0; 32]; KEYS];
         for key in &mut public {
             *key = r.array()?;
         }
         let commit = r.rest();
-        let [_, _, _, members, admin] = self.public;
+        let [_, _, _, members, _, admin] = self.public;
         let mut signatures = Reader::new(proofs);
         if !Class::Members.matches(&self.group, self.epoch, commit)
             || !ed25519_verify(&members, input, &signatures.array()?)
@@ -105,7 +105,8 @@ use openmls::prelude::{
 };
 use openmls_traits::OpenMlsProvider as _;
 use songbird_proto::private_group::{
-    ADD_RECORD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD, VOID, split_sealed, statement, unbundle,
+    ADD_RECORD, ASK_RECORD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD, VOID, split_sealed,
+    statement, unbundle,
 };
 use songbird_types::AccountId;
 use zeroize::Zeroizing;
@@ -135,7 +136,7 @@ struct Transition<'a> {
 }
 
 fn public_keys(r: &mut Reader<'_>, old: &Public) -> Result<Public> {
-    let mut keys = [[0; 32]; 5];
+    let mut keys = [[0; 32]; KEYS];
     for key in &mut keys {
         *key = r.array()?;
     }
@@ -203,9 +204,10 @@ impl Checkpoint {
             x if x == MEMBERS_RECORD => Class::Members,
             x if x == POST_RECORD => Class::Post,
             x if x == EDIT_RECORD => Class::Edit,
+            x if x == ASK_RECORD => Class::Ask,
             _ => return Err(Error::Malformed),
         };
-        let [post, edit, add, members, admin] = self.public;
+        let [post, edit, add, members, ask, admin] = self.public;
         let mut next = Self { seq, ..*self };
         let membership = matches!(class, Class::Add | Class::Members);
         if membership {
@@ -241,6 +243,7 @@ impl Checkpoint {
             Class::Edit => edit,
             Class::Add => add,
             Class::Members => members,
+            Class::Ask => ask,
         };
         if !ed25519_verify(&key, &input, &signature)
             || approval.is_some_and(|s| !ed25519_verify(&admin, &input, &s))
@@ -277,7 +280,7 @@ impl Checkpoint {
         }
         let signature = r.array()?;
         r.finish()?;
-        let [_, _, _, _, admin] = self.public;
+        let [.., admin] = self.public;
         let input = record
             .get(..record.len().saturating_sub(64))
             .ok_or(Error::Malformed)?;
@@ -401,7 +404,23 @@ impl Checkpoint {
             });
         }
         let t = self.transition(record)?;
-        let processed = Self::process(&provider, &mut group, &t, &resolve)?;
+        let processed = match Self::process(&provider, &mut group, &t, &resolve) {
+            // Everyone in the group has the key for this, so what is wrong with it must not
+            // keep anyone from reading on. It changes nothing: go past it, with the group as
+            // it was.
+            Err(_) if t.class == Class::Ask => {
+                let provider = DeviceProvider::restore(&current.snapshot()?)?;
+                let group = self.checked_group(&provider)?;
+                return Ok(Advance {
+                    provider,
+                    group,
+                    checkpoint: t.next,
+                    sender: None,
+                    event: None,
+                });
+            }
+            other => other?,
+        };
         let sender = Some(super::device(processed.credential())?);
         let event = match processed.into_content() {
             ProcessedMessageContent::StagedCommitMessage(c) => {
@@ -471,7 +490,7 @@ impl Checkpoint {
             rev: r.u64()?,
             seq: r.u64()?,
             read_hash: r.array()?,
-            public: public_keys(&mut r, &[[0; 32]; 5])?,
+            public: public_keys(&mut r, &[[0; 32]; KEYS])?,
         };
         let provider = DeviceProvider::restore(r.rest())?;
         let group = checkpoint.checked_group(&provider)?;

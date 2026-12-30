@@ -13,7 +13,7 @@ use openmls::prelude::{Credential, LeafNodeIndex, MlsGroup};
 use openmls_traits::signatures::Signer as _;
 mod exclusions;
 use exclusions::Exclusions;
-use songbird_proto::private_group::Class;
+use songbird_proto::private_group::{Class, KEYS, KEYS_LEN};
 use songbird_types::AccountId;
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -21,14 +21,16 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 mod tests;
 
-/// The five registered keys in fixed order. The caller pins them from the
+/// The registered keys in fixed order. The caller pins them from the
 /// verified generation, never from a role grant.
-pub type Public = [[u8; 32]; 5];
+pub type Public = [[u8; 32]; KEYS];
+/// Where the admin key is. The others are in the order of their classes.
+const ADMIN: usize = 5;
 const GRANT: &[u8] = b"songbird private grant v1\0";
 
 pub struct Capabilities {
     public: Public,
-    secrets: [Option<DeviceSigner>; 5],
+    secrets: [Option<DeviceSigner>; KEYS],
     call_permit: Option<[u8; 64]>,
 }
 
@@ -49,7 +51,7 @@ struct Grant<'a> {
 }
 
 impl Grant<'_> {
-    fn allowed(&self) -> [bool; 5] {
+    fn allowed(&self) -> [bool; KEYS] {
         let role = self.roles.role(&self.account);
         let admin = role >= Role::Admin;
         [
@@ -57,6 +59,8 @@ impl Grant<'_> {
             self.roles.may_edit_info(&self.account),
             role >= self.roles.policy.add,
             admin,
+            // Everyone can ask the admins for something, also where only they write.
+            true,
             admin,
         ]
     }
@@ -76,9 +80,9 @@ impl Grant<'_> {
 
 impl Capabilities {
     /// Only the creator or the admin preparing a new permission generation
-    /// should generate all five. Install only the grants for the new roster.
+    /// should generate them all. Install only the grants for the new roster.
     pub fn generate() -> Result<Self> {
-        let mut public = [[0; 32]; 5];
+        let mut public = [[0; 32]; KEYS];
         let mut secrets = std::array::from_fn(|_| None);
         for (slot, key) in secrets.iter_mut().zip(&mut public) {
             let signer = DeviceSigner::generate().map_err(|_| Error::Random)?;
@@ -111,11 +115,11 @@ impl Capabilities {
         self.proof(usize::from(class.code() - 1), input)
     }
     pub fn countersign(&self, input: &[u8]) -> Result<[u8; 64]> {
-        self.proof(4, input)
+        self.proof(ADMIN, input)
     }
 
-    /// The five keys and the permit to start calls.
-    const BODY: usize = 5 * 32 + 64;
+    /// The keys and the permit to start calls.
+    const BODY: usize = KEYS_LEN + 64;
 
     fn encode(&self, g: &Grant<'_>) -> Result<Zeroizing<Vec<u8>>> {
         let mut packet = Zeroizing::new(g.header());
@@ -140,7 +144,7 @@ impl Capabilities {
         let permit = if g.roles.policy.call <= Role::Member {
             let input = songbird_proto::private_group::rpc::call_permit(&g.group, &g.public[0]);
             if let Some(proof) = self.call_permit {
-                if !songbird_keys::ed25519_verify(&g.public[4], &input, &proof) {
+                if !songbird_keys::ed25519_verify(&g.public[ADMIN], &input, &proof) {
                     return Err(Error::Verify);
                 }
                 proof
@@ -181,7 +185,7 @@ impl Capabilities {
         let permit = r.array::<64>()?;
         let call_permit = if g.roles.policy.call <= Role::Member {
             let input = songbird_proto::private_group::rpc::call_permit(&g.group, &g.public[0]);
-            if !songbird_keys::ed25519_verify(&g.public[4], &input, &permit) {
+            if !songbird_keys::ed25519_verify(&g.public[ADMIN], &input, &permit) {
                 return Err(Error::Verify);
             }
             Some(permit)
@@ -453,6 +457,8 @@ impl Roster<'_> {
                 return match class {
                     Class::Post if self.roles.may_send(account) => Ok(()),
                     Class::Edit if self.roles.may_edit_info(account) => Ok(()),
+                    // Whoever may write asks like they write.
+                    Class::Ask if !self.roles.may_send(account) => Ok(()),
                     _ => Err(Error::Verify),
                 };
             }

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "lost-where-only-one-writes",
+  "seed": "91",
+  "world": "notice-board",
+  "actions": [
+    {"at_ms": 0, "op": "disconnect", "device": "sami.laptop"},
+    {"at_ms": 500, "op": "suspend", "device": "mara.phone"},
+    {"at_ms": 1000, "op": "arm", "hook": "before_send_reply", "device": "sami.phone", "covers": "sami.laptop:retire", "times": 1, "effect": "drop_and_disconnect"},
+    {"at_ms": 2000, "op": "revoke", "by": "sami.phone", "device": "sami.laptop"},
+    {"at_ms": 8000, "op": "reconnect", "device": "sami.phone"},
+    {"at_ms": 60000, "op": "resume", "device": "mara.phone"},
+    {"at_ms": 90000, "op": "send", "from": "mara.phone", "to": "notice-board", "fixture": "platform-4", "id": "news"},
+    {"at_ms": 100000, "op": "reconnect", "device": "sami.laptop"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 300000, "max_events": 400000},
+  "expect": {"hook_hits": 1, "accepted_logical_sends": 1, "log_entries": 3, "messages_on_sami_laptop": 0, "messages_on_sami_phone": 1, "messages_on_lia": 1, "eligible_pending_after_drain": 0}
+}

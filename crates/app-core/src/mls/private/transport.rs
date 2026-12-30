@@ -1,7 +1,7 @@
 //! Client side of the anonymous log. The host supplies only the anonymous
 //! exchange. An unavailable endpoint never falls back to signed HTTP.
 use super::{
-    Capabilities, Error, Result,
+    Capabilities, Class, Error, Result,
     delivery::{Attempt, Transport},
 };
 use songbird_proto::private_group::rpc;
@@ -56,18 +56,18 @@ impl<T: Exchange> Transport for Log<'_, T> {
         self.request(rpc::record(g, epoch, seq, key)).await
     }
     async fn submit(&self, g: Id, a: &Attempt) -> Result<bool> {
-        let kind = if a.class == super::Class::Edit {
-            rpc::EDIT
-        } else {
-            rpc::POST
-        };
         let slot = rpc::Slot {
             epoch: a.epoch,
             rev: a.rev,
             seq: a.after,
             notify: a.notify,
         };
-        let body = rpc::entry(kind, g, slot, &a.signature, &a.wire);
+        let body = match a.class {
+            Class::Post => rpc::entry(rpc::POST, g, slot, &a.signature, &a.wire),
+            Class::Edit => rpc::entry(rpc::EDIT, g, slot, &a.signature, &a.wire),
+            Class::Ask => rpc::ask(g, slot, &a.signature, &a.wire),
+            Class::Add | Class::Members => return Err(Error::Malformed),
+        };
         // Another entry may have this slot. The caller reads the slot back after every write, so
         // it applies the winner and tries the next one now, not after a network failure's wait.
         self.offer(body).await
@@ -78,7 +78,6 @@ impl<T: Exchange> Transport for Log<'_, T> {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "synthetic exchanges only")]
     use super::*;
-    use crate::mls::private::Class;
 
     struct Answer(u16, Vec<u8>);
     impl Exchange for Answer {

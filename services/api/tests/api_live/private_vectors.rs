@@ -32,11 +32,12 @@ fn keys(n: u8) -> Keys {
         edit: pk(n + 1),
         add: pk(n + 2),
         members: pk(n + 3),
+        ask: pk(n + 5),
         admin: pk(n + 4),
     }
 }
 fn public(k: Keys) -> Vec<u8> {
-    [k.read, k.post, k.edit, k.add, k.members, k.admin].concat()
+    [k.read, k.post, k.edit, k.add, k.members, k.ask, k.admin].concat()
 }
 fn signed_link(g: [u8; 16], expires: u64) -> Vec<u8> {
     let link = Link {
@@ -217,6 +218,18 @@ async fn anonymous_log_over_http_registry_vectors() {
     )
     .await;
     v.run("edited", record(g, 0, 2, &READ)).await;
+    let b = body(g, Class::Ask, &[]);
+    v.run(
+        "ask",
+        ask(
+            g,
+            first(2),
+            &sign(6, &statement(&g, 0, 0, 3, Class::Ask, &b)),
+            &b,
+        ),
+    )
+    .await;
+    v.run("asked", record(g, 0, 3, &READ)).await;
     let b = body(g, Class::Members, &[]);
     let m = Change {
         class: Class::Members,
@@ -229,7 +242,7 @@ async fn anonymous_log_over_http_registry_vectors() {
             Position {
                 epoch: 0,
                 rev: 0,
-                seq: 2,
+                seq: 3,
             },
         )
         .unwrap();
@@ -241,7 +254,7 @@ async fn anonymous_log_over_http_registry_vectors() {
             &[
                 &ZERO,
                 &ZERO,
-                &2u64.to_be_bytes(),
+                &3u64.to_be_bytes(),
                 &sign(4, &input),
                 &public(m.next),
                 &sign(5, &input),
@@ -250,7 +263,7 @@ async fn anonymous_log_over_http_registry_vectors() {
         ),
     )
     .await;
-    v.run("rotated", record(g, 0, 3, &READ)).await;
+    v.run("rotated", record(g, 0, 4, &READ)).await;
 
     for (n, void) in [(37, true), (38, false)] {
         let g = [n; 16];

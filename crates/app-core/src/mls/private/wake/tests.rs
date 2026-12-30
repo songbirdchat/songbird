@@ -3,7 +3,10 @@ use super::*;
 use crate::{crypto::X25519Pair, mls::private::Class, session::Local};
 use songbird_groups::roles::Policy;
 use songbird_keys::push_token::{key_pair, open_wake};
-use songbird_proto::frame::{SendHints, SendStatus};
+use songbird_proto::{
+    frame::{SendHints, SendStatus},
+    private_group::KEYS_LEN,
+};
 use std::cell::{Cell, RefCell};
 
 const G: Id = [7; 16];
@@ -52,7 +55,7 @@ impl Net for Service {
         let frame = rpc::Frame::parse(&body).unwrap();
         Ok(match frame.kind {
             rpc::CREATE => {
-                let keys = frame.payload[..32 + 160].to_vec();
+                let keys = frame.payload[..32 + KEYS_LEN].to_vec();
                 self.created.borrow_mut().insert(frame.target, keys);
                 (200, Vec::new())
             }

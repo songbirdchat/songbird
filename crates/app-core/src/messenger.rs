@@ -5297,22 +5297,17 @@ impl<N: Net> Messenger<N> {
         };
         // A newly linked device may not yet have cached its own account's
         // signed list. Only that account can be fetched without a key review.
-        let group = if msg.plaintext.starts_with(b"PG1U") {
-            crate::mls::private::admin::receive_control(&self.store, &msg, persist)?;
-            None
-        } else {
-            let me = self.local.account;
-            if self.store.devices(&me)?.is_empty() {
-                self.devices_of(&me, true).await?;
+        let me = self.local.account;
+        if self.store.devices(&me)?.is_empty() {
+            self.devices_of(&me, true).await?;
+        }
+        let group = match self.admit_private(&msg, persist).await {
+            Ok(group) => Some(group),
+            Err(Error::KeysPending) => {
+                deferred::hold(&self.store, &msg, identity, persist)?;
+                None
             }
-            match self.admit_private(&msg, persist).await {
-                Ok(group) => Some(group),
-                Err(Error::KeysPending) => {
-                    deferred::hold(&self.store, &msg, identity, persist)?;
-                    None
-                }
-                Err(e) => return Err(e),
-            }
+            Err(e) => return Err(e),
         };
         self.sessions = sessions;
         self.prekeys = prekeys;

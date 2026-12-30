@@ -7,7 +7,7 @@ pub mod wake;
 use crate::{Registry, RegistryError, bytes, id32, int, u64_of, var};
 use aws_lc_rs::digest::{SHA256, digest};
 use bytes::Bytes;
-use songbird_proto::private_group::{Class, statement};
+use songbird_proto::private_group::{ASK_RECORD, Class, EDIT_RECORD, KEYS, POST_RECORD, statement};
 use songbird_surreal::Value;
 
 type Result<T> = std::result::Result<T, RegistryError>;
@@ -27,6 +27,8 @@ pub struct Keys {
     pub edit: [u8; 32],
     pub add: [u8; 32],
     pub members: [u8; 32],
+    /// Everyone in the group has this one: it can only ask the admins for something.
+    pub ask: [u8; 32],
     pub admin: [u8; 32],
 }
 
@@ -42,26 +44,28 @@ impl Keys {
         hash(key)
     }
 
-    fn roles(&self) -> Vec<u8> {
-        [self.post, self.edit, self.add, self.members, self.admin].concat()
-    }
-
-    fn validate(&self) -> Result<()> {
-        let keys = [
-            self.read,
+    const fn public(&self) -> [[u8; 32]; KEYS] {
+        [
             self.post,
             self.edit,
             self.add,
             self.members,
+            self.ask,
             self.admin,
-        ];
-        for key in keys.iter().skip(1) {
-            if !songbird_keys::ed25519_public_key_ok(key) {
-                return Err(RegistryError::Shape);
-            }
+        ]
+    }
+
+    fn roles(&self) -> Vec<u8> {
+        self.public().concat()
+    }
+
+    fn validate(&self) -> Result<()> {
+        let keys = self.public();
+        if self.read == [0; 32] || keys.contains(&self.read) {
+            return Err(RegistryError::Shape);
         }
         for (i, key) in keys.iter().enumerate() {
-            if *key == [0; 32] || keys.iter().take(i).any(|k| k == key) {
+            if !songbird_keys::ed25519_public_key_ok(key) || keys.iter().take(i).any(|k| k == key) {
                 return Err(RegistryError::Shape);
             }
         }
@@ -86,7 +90,7 @@ impl Head {
             .get("roles")
             .and_then(Value::as_bytes)
             .ok_or(RegistryError::Shape)?;
-        let ([post, edit, add, members, admin], []) = roles.as_chunks::<32>() else {
+        let ([post, edit, add, members, ask, admin], []) = roles.as_chunks::<32>() else {
             return Err(RegistryError::Shape);
         };
         let keys = Keys {
@@ -95,6 +99,7 @@ impl Head {
             edit: *edit,
             add: *add,
             members: *members,
+            ask: *ask,
             admin: *admin,
         };
         keys.validate()?;
@@ -256,6 +261,21 @@ impl Registry {
             .await
     }
 
+    /// Append a request to the admins, signed with the key everyone in the group has.
+    ///
+    /// # Errors
+    /// Invalid class or signature, stale position or database error.
+    pub async fn private_ask(
+        &self,
+        g: &[u8; 16],
+        pos: Position,
+        body: &[u8],
+        signature: &[u8; 64],
+    ) -> Result<ResultOfWrite> {
+        self.private_write(g, pos, Class::Ask, body, signature, None)
+            .await
+    }
+
     async fn private_write(
         &self,
         g: &[u8; 16],
@@ -274,17 +294,13 @@ impl Registry {
         }
         let seq = pos.seq + 1;
         let signed = statement(g, pos.epoch, pos.rev, seq, class, body);
-        let public = match class {
-            Class::Post => &head.keys.post,
-            Class::Edit => &head.keys.edit,
-            _ => return Err(RegistryError::Shape),
+        let (public, tag) = match class {
+            Class::Post => (&head.keys.post, POST_RECORD),
+            Class::Edit => (&head.keys.edit, EDIT_RECORD),
+            Class::Ask => (&head.keys.ask, ASK_RECORD),
+            Class::Add | Class::Members => return Err(RegistryError::Shape),
         };
         verify(public, &signed, signature)?;
-        let tag = if class == Class::Post {
-            songbird_proto::private_group::POST_RECORD
-        } else {
-            songbird_proto::private_group::EDIT_RECORD
-        };
         let signed_entry = [tag.as_slice(), signature.as_slice(), body].concat();
         let stamped = stamp.map(|s| s.prepend(&signed_entry));
         let entry = stamped.as_deref().unwrap_or(&signed_entry);
@@ -426,18 +442,8 @@ impl Change<'_> {
                 current.add
             }
             Class::Members => {
-                let old = [
-                    current.post,
-                    current.edit,
-                    current.add,
-                    current.members,
-                    current.admin,
-                ];
-                let next = self.next;
-                if [next.post, next.edit, next.add, next.members, next.admin]
-                    .iter()
-                    .any(|k| old.contains(k))
-                {
+                let old = current.public();
+                if self.next.public().iter().any(|k| old.contains(k)) {
                     return Err(RegistryError::Shape);
                 }
                 let admin = proof.admin.ok_or(RegistryError::NotFound)?;

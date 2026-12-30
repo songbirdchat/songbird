@@ -115,6 +115,9 @@ These are how the product works now. The website says so where a visitor would r
 - Computers get no wake-ups. One whose app is behind other windows (`background`) looks at each group
   every 30 to 90 seconds.
 - Muting, stories and what a notice says are not modelled. The tests over real services cover them.
+- In the world `notice-board` only one person writes. The others can ask that person to take a lost
+  device out, with the key that is good for requests alone. The service's budget for requests and
+  entries that don't open are not modelled.
 - Every group exists from the start, and everyone in it has accepted the others. Making a group, an
   invitation that isn't accepted yet, and an administrator whom someone never accepted are not
   modelled. The tests of `app-core` and

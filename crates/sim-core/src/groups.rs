@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bytes::Bytes;
 use songbird_chat_state::receipts;
 use songbird_delivery_rules::limits::MAX_ENVELOPE_AGE;
-use songbird_proto::private_group::rpc;
+use songbird_proto::private_group::{KEYS_LEN, rpc};
 
 use crate::calls::Signal;
 use crate::engine::settings::{
@@ -231,10 +231,11 @@ fn number(b: &mut &[u8]) -> Option<u64> {
 }
 
 /// The bytes of a change before its entry: positions, then fields this model leaves at zero.
-const ADD_HEAD: usize = 280;
-const MEMBERS_HEAD: usize = 344;
+const ADD_HEAD: usize = 120 + KEYS_LEN;
+const MEMBERS_HEAD: usize = 184 + KEYS_LEN;
 /// A post's: its position, whether it is worth a notice, and a 64-byte signature.
 const POST_HEAD: usize = 89;
+const ASK_HEAD: usize = 88;
 
 impl Engine {
     pub(crate) fn logs(&self) -> &[Log] {
@@ -931,7 +932,12 @@ impl Engine {
                 seq,
                 notify,
             };
-            let wire = rpc::entry(rpc::POST, group_id(g), slot, &[0; 64], &envelope(packet));
+            let (id_of, body) = (group_id(g), envelope(packet));
+            let wire = if self.may_write(d, g) {
+                rpc::entry(rpc::POST, id_of, slot, &[0; 64], &body)
+            } else {
+                rpc::ask(id_of, slot, &[0; 64], &body)
+            };
             self.write(d, Stage::Posting, wire, id);
             return;
         }
@@ -1413,10 +1419,18 @@ impl Engine {
         self.keep_message(d, m, cause);
     }
 
-    /// Above 32 people a group sends no receipts.
+    /// Whether this device's person has the key that messages are signed with.
+    pub(crate) fn may_write(&self, d: usize, g: usize) -> bool {
+        let group = &self.world.groups[g];
+        !group.admins_write || group.members.first() == Some(&self.world.devices[d].person)
+    }
+
+    /// Above 32 people a group sends no receipts, and nobody sends one who may not write.
     pub(crate) fn sends_receipts(&self, d: usize, g: usize) -> bool {
-        self.mine(d, g)
-            .is_some_and(|m| m.people.len() <= receipts::LARGE_GROUP)
+        self.may_write(d, g)
+            && self
+                .mine(d, g)
+                .is_some_and(|m| m.people.len() <= receipts::LARGE_GROUP)
     }
 
     // ------------------------------------------------------------ the log service
@@ -1483,9 +1497,10 @@ impl Engine {
                 }
                 self.log_answer(r, status, Bytes::new(), cause);
             }
-            rpc::POST | rpc::ADD | rpc::MEMBERS => {
+            rpc::POST | rpc::ASK | rpc::ADD | rpc::MEMBERS => {
                 let head = match frame.kind {
                     rpc::POST => POST_HEAD,
+                    rpc::ASK => ASK_HEAD,
                     rpc::ADD => ADD_HEAD,
                     _ => MEMBERS_HEAD,
                 };
@@ -1497,7 +1512,7 @@ impl Engine {
                 let Some(p) = b.get(head - 24..).and_then(packet_of) else {
                     return;
                 };
-                let what = if frame.kind != rpc::POST {
+                let what = if !matches!(frame.kind, rpc::POST | rpc::ASK) {
                     Entry::Change
                 } else if frame.notifies() {
                     Entry::Notice

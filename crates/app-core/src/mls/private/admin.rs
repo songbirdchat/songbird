@@ -1,8 +1,8 @@
 //! Changes of a group's members, and what other members send about theirs. A change this phone
 //! makes is carried out by `handout`. All tables are in `SQLCipher`.
 use super::{
-    AccountId, Advance, Capabilities, Checkpoint, Class, Decrypted, Error, Invitation, Local,
-    Reader, Result, Role, Roles, Roster, Zeroizing,
+    AccountId, Advance, Capabilities, Checkpoint, Class, Error, Invitation, Local, Reader, Result,
+    Role, Roles, Roster, Zeroizing,
     admission::{self, Applicant, Offer},
     ask::{self, Kind, Own, own_name},
     bootstrap::access,
@@ -30,8 +30,8 @@ mod handout;
 mod maintenance;
 mod retirement;
 use again::again_name;
+use handout::Recipe;
 pub(super) use handout::{Answer, PATIENCE};
-use handout::{Packet, Recipe};
 type Id = [u8; 16];
 #[derive(Clone, Copy)]
 pub(crate) enum Change<'a> {
@@ -65,54 +65,11 @@ fn tables(store: &Store) -> Result<()> {
     Ok(())
 }
 
-/// Takes what another member asks the group's admins for.
-pub(crate) fn receive_control(
-    store: &Store,
-    msg: &Decrypted,
-    persist: impl FnOnce(&Store, &rusqlite::Transaction<'_>) -> Result<()>,
-) -> Result<()> {
-    let mut r = Reader::new(&msg.plaintext);
-    if r.take(4)? != b"PG1U" {
-        return Err(Error::Malformed);
-    }
-    let g: Id = r.array()?;
-    let echo: [u8; 32] = r.array()?;
-    let body = r.rest();
-    if body.is_empty() || body.len() > MAX_ENTRY {
-        return Err(Error::Malformed);
-    }
-    let state = store
-        .secret(&Checkpoint::store_key(g))?
-        .and_then(|data| Checkpoint::decode(g, &data).ok())
-        .ok_or(Error::Verify)?;
-    if !state
-        .group
-        .members()
-        .any(|m| super::device(&m.credential).ok() == Some(msg.device))
-    {
-        return Err(Error::Verify);
-    }
-    tables(store)?;
-    let tx = db(store.db_ref().unchecked_transaction())?;
-    let row = params![
-        g,
-        echo,
-        msg.device,
-        msg.account,
-        body,
-        now_ms() / 1000 + KEPT
-    ];
-    if db(tx.execute(KEEP, row))? != 1 {
-        return Err(Error::Verify);
-    }
-    persist(store, &tx)?;
-    db(tx.commit())
-}
-
 /// How long what others ask for is kept (s): the group's log keeps its entries as long.
 pub(super) const KEPT: u64 = 30 * 86400;
-/// One request of a kind from each device, and not without end.
-pub(super) const KEEP: &str = "INSERT OR IGNORE INTO pg1_control
+/// The last request of a kind from each device, and not without end. Whoever asks for a new key
+/// and then to leave wants to leave.
+pub(super) const KEEP: &str = "INSERT OR REPLACE INTO pg1_control
     SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*)<1024
         AND coalesce(sum(length(body)),0)+length(?5)<=16777216 FROM pg1_control)";
 
@@ -886,7 +843,6 @@ impl<N: Net> Messenger<N> {
         let state = Checkpoint::load(g, &self.store)?;
         let dir = self.private_directory(g)?;
         let view = Roster::verify(&state.group, |d, k| dir.resolve(d, k))?;
-        let leaves = action == leaves::Action::Depart;
         let admins = ask::admins(&view, &self.local);
         if !admins
             .iter()
@@ -897,71 +853,24 @@ impl<N: Net> Messenger<N> {
         // The proposal is kept beside the group, which goes on without it.
         let mut own = Checkpoint::load(g, &self.store)?;
         let wire = leaves::propose(&mut own.group, &own.provider, &self.mls_signer, action)?;
-        let marker = format!("pg1-leaving-{}", hex(&g));
-        let read_hash = state.checkpoint.read_hash;
-        let also = |store: &Store| {
-            Own::save(store, &own, &wire)?;
-            if leaves {
-                store.put_secret(&marker, &read_hash)?;
-            }
-            Ok(())
-        };
-        if ask::may_write(&view, &self.local) {
-            let to: Vec<Id> = admins.iter().map(|(_, d)| *d).collect();
-            let sealed = ask::seal(&state, &to, Kind::Proposal, &wire)?;
-            let delivery = super::delivery::Delivery::native(g, &self.store, self.local.account)?;
-            let tx = db(self.store.db_ref().unchecked_transaction())?;
-            also(&self.store)?;
-            delivery.ask(&tx, &self.local, &state, &view, &sealed)?;
-            db(tx.commit())?;
-            self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
-            return self.read_group(g).await.map(|_| ());
+        let sealed = ask::seal(
+            &state,
+            &admins,
+            (Kind::Proposal, ask::class(&view, &self.local)),
+            &wire,
+        )?;
+        let delivery = super::delivery::Delivery::native(g, &self.store, self.local.account)?;
+        let tx = db(self.store.db_ref().unchecked_transaction())?;
+        Own::save(&self.store, &own, &wire)?;
+        if action == leaves::Action::Depart {
+            let marker = format!("pg1-leaving-{}", hex(&g));
+            self.store
+                .put_secret(&marker, &state.checkpoint.read_hash)?;
         }
-        let mut to = Vec::new();
-        for (a, d) in admins {
-            // Never fetch a stranger's keys for a key of one's own.
-            if leaves || (self.sessions.has(&(a, d)) && !self.store.is_blocked(&a)?) {
-                to.push((a, d));
-            }
-        }
-        if to.is_empty() {
-            return also(&self.store);
-        }
-        let mut body = b"PG1U".to_vec();
-        body.extend(g);
-        body.extend(Kind::Proposal.name(&state.checkpoint));
-        body.extend(&wire);
-        let invite = Invitation::prepare(&self.net, &body).await?.encode()?;
-        for (a, d) in &to {
-            let peers = self.store.devices(a)?;
-            let ik = peers
-                .into_iter()
-                .find(|(id, _)| id == d)
-                .ok_or(Error::Verify)?;
-            self.ensure_sessions(a, &[ik]).await?;
-        }
-        let packets = to
-            .into_iter()
-            .map(|(account, device)| Packet {
-                account,
-                device,
-                invite: invite.clone(),
-            })
-            .collect();
-        self.seal_packets(g, packets, |store, tx| {
-            db(tx.execute(
-                "INSERT INTO pg1_plan(g,echo,made,expires) VALUES(?1,?2,?3,?4)",
-                params![
-                    g,
-                    Kind::Proposal.name(&state.checkpoint),
-                    now_ms(),
-                    now_ms() / 1000 + KEPT
-                ],
-            ))?;
-            also(store)
-        })?;
+        delivery.ask(&tx, &self.local, &state, &view, &sealed)?;
+        db(tx.commit())?;
         self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
-        Box::pin(self.carry_out(g)).await
+        self.read_group(g).await.map(|_| ())
     }
 
     /// Makes the changes that members asked for, as many at once as fit. Answers whether there

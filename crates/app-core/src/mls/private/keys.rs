@@ -303,7 +303,7 @@ mod tests {
     }
 
     /// Which of the five keys a phone gets.
-    fn seeds(p: &Phone, record: &[u8]) -> [bool; 5] {
+    fn seeds(p: &Phone, record: &[u8]) -> [bool; songbird_proto::private_group::KEYS] {
         after(p, record, |next, view, local, sealed| {
             let (keys, _) = open(next, view, local, sealed).unwrap();
             std::array::from_fn(|i| keys.secrets[i].is_some())

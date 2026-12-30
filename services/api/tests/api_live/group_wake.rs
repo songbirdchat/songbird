@@ -28,6 +28,7 @@ fn keys(read: [u8; 16]) -> Keys {
         edit: public(2),
         add: public(3),
         members: public(4),
+        ask: public(6),
         admin: public(5),
     }
 }
@@ -184,6 +185,24 @@ impl Fixture {
         self.seq += 1;
     }
 
+    async fn ask(&mut self) -> u16 {
+        let body = message(Class::Ask, 1);
+        let sig = signer(6).sign(&statement(&G, 0, 0, self.seq + 1, Class::Ask, &body));
+        let slot = rpc::Slot {
+            epoch: 0,
+            rev: 0,
+            seq: self.seq,
+            notify: true,
+        };
+        let status = self
+            .send(rpc::ask(G, slot, sig.as_ref().try_into().unwrap(), &body))
+            .await;
+        if status == 200 {
+            self.seq += 1;
+        }
+        status
+    }
+
     /// Someone joins: revision 1, read key [34; 16].
     async fn change(&self) {
         let body = message(Class::Add, 9);
@@ -268,6 +287,29 @@ async fn entries_worth_a_notice_wake_every_address_once_now_and_once_after_a_bur
     task.await.unwrap();
     let rest = f.jobs.within(SPREAD + Duration::from_millis(500)).await;
     assert_eq!(rest.len(), 6, "at once, and the rest of the burst");
+}
+
+/// Everyone in the group can write a request, so it wakes nobody and takes nothing from others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_wake_nobody_and_have_a_small_budget_of_their_own() {
+    let Some(mut f) = Fixture::new(9).await else {
+        return;
+    };
+    let task = f.start();
+    f.register(0, READ, 1).await;
+    let mut taken = 0;
+    while f.ask().await == 200 {
+        taken += 1;
+        assert!(taken < 80, "there is no end to it");
+    }
+    assert!((60..80).contains(&taken), "{taken} at once");
+    assert_eq!(f.ask().await, 429);
+    assert!(f.jobs.within(SPREAD).await.is_empty());
+    f.post(true).await;
+    let woken = f.jobs.within(SPREAD + Duration::from_millis(200)).await;
+    assert_eq!(f.phones(0, &woken), ["phone-1"]);
+    f.stop.send(true).unwrap();
+    task.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

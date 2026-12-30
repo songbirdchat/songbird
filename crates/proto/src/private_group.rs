@@ -28,10 +28,17 @@ pub const ADD_RECORD: &[u8; 4] = b"PG1A";
 pub const MEMBERS_RECORD: &[u8; 4] = b"PG1M";
 pub const POST_RECORD: &[u8; 4] = b"PG1P";
 pub const EDIT_RECORD: &[u8; 4] = b"PG1E";
+/// What someone who may not write asks the admins for.
+pub const ASK_RECORD: &[u8; 4] = b"PG1R";
 pub const VOID: &[u8] = b"songbird private group void v1\0";
 pub const REPAIR: &[u8] = b"songbird private group repair v1\0";
 pub const MAX_ENTRY: usize = 4 << 20;
 pub const MAX_POST: usize = 256 << 10;
+/// A request to the admins. Apps make every one the same length.
+pub const MAX_ASK: usize = 24 << 10;
+/// The public halves of a group's permission keys: post, edit, add, members, ask, admin.
+pub const KEYS: usize = 6;
+pub const KEYS_LEN: usize = KEYS * 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -39,6 +46,8 @@ pub enum Class {
     Edit,
     Add,
     Members,
+    /// The one entry that everyone in the group may write.
+    Ask,
 }
 impl Class {
     #[must_use]
@@ -48,12 +57,13 @@ impl Class {
             Self::Edit => 2,
             Self::Add => 3,
             Self::Members => 4,
+            Self::Ask => 5,
         }
     }
     #[must_use]
     pub const fn content_type(self) -> u8 {
         match self {
-            Self::Post | Self::Edit => mls::CONTENT_APPLICATION,
+            Self::Post | Self::Edit | Self::Ask => mls::CONTENT_APPLICATION,
             Self::Add | Self::Members => 3,
         }
     }
@@ -89,10 +99,10 @@ impl Class {
     /// must still validate the actual MLS operation and the author's role.
     #[must_use]
     pub fn matches(self, group: &[u8; 16], epoch: u64, msg: &[u8]) -> bool {
-        let limit = if self.content_type() == mls::CONTENT_APPLICATION {
-            MAX_POST
-        } else {
-            MAX_ENTRY
+        let limit = match self {
+            Self::Post | Self::Edit => MAX_POST,
+            Self::Ask => MAX_ASK,
+            Self::Add | Self::Members => MAX_ENTRY,
         };
         if msg.len() > limit {
             return false;

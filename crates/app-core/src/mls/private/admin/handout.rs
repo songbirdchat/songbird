@@ -25,6 +25,7 @@ use openmls::prelude::{
     tls_codec::{Deserialize as _, Serialize as _},
 };
 use rusqlite::OptionalExtension as _;
+use songbird_proto::private_group::KEYS_LEN;
 
 /// Packets on their way at the same time.
 const AT_ONCE: usize = 8;
@@ -51,7 +52,7 @@ pub(super) const TABLES: &str = "
         tries INTEGER NOT NULL,next INTEGER NOT NULL,expires INTEGER NOT NULL);";
 
 struct Plan {
-    /// `None`: the change is made, or this only tells the admins something.
+    /// `None`: the change is made.
     request: Option<Vec<u8>>,
     epoch: u64,
     seq: u64,
@@ -365,7 +366,7 @@ impl<N: Net> Messenger<N> {
                 let body = {
                     let frame = rpc::Frame::parse(&t.request).ok_or(Error::Storage)?;
                     let mut r = Reader::new(frame.payload);
-                    r.take(24 + 64 + 32 + 160 + 64)?;
+                    r.take(24 + 64 + 32 + KEYS_LEN + 64)?;
                     r.rest().to_vec()
                 };
                 t.sign_again(&state.checkpoint, &old, &body)?;
@@ -815,7 +816,7 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
-    /// The change is made, or the packets of a request are out: what is left, then forget it.
+    /// The change is made: what is left, then forget it.
     async fn finish_plan(&self, g: Id) -> Result<()> {
         let marker = format!("pg1-register-{}", hex(&g));
         if let Some(wire) = self.store.secret(&marker)? {

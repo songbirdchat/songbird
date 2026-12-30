@@ -1500,6 +1500,7 @@ mod private_log {
             edit: public(n + 1),
             add: public(n + 2),
             members: public(n + 3),
+            ask: public(n + 5),
             admin: public(n + 4),
         }
     }
@@ -1525,6 +1526,58 @@ mod private_log {
     }
     fn sig(n: u8, statement: &[u8]) -> [u8; 64] {
         signer(n).sign(statement).as_ref().try_into().unwrap()
+    }
+
+    /// Everyone in a group has the key for requests, and it is good for nothing else.
+    #[tokio::test]
+    async fn the_key_for_requests_writes_requests_only() {
+        let Some(r) = registry().await else { return };
+        r.new_private_group(&GROUP, &keys(1)).await.unwrap();
+        let start = Position::default();
+        let ask = message(0, Class::Ask, 7);
+        let place = |seq, class, body: &[u8]| statement(&GROUP, 0, 0, seq, class, body);
+        let signed = place(1, Class::Ask, &ask);
+        for wrong in 1..=5 {
+            let proof = sig(wrong, &signed);
+            let e = r.private_ask(&GROUP, start, &ask, &proof).await;
+            assert!(e.is_err(), "key {wrong}");
+        }
+        for (class, n) in [(Class::Post, 8), (Class::Edit, 9)] {
+            let body = message(0, class, n);
+            let proof = sig(6, &place(1, class, &body));
+            assert!(r.private_post(&GROUP, start, &body, &proof).await.is_err());
+            assert!(r.private_edit(&GROUP, start, &body, &proof).await.is_err());
+            assert!(r.private_ask(&GROUP, start, &body, &proof).await.is_err());
+        }
+        // One byte more than a request may have.
+        let mut long = ask.clone();
+        long.resize(songbird_proto::private_group::MAX_ASK + 1, 7);
+        let proof = sig(6, &place(1, Class::Ask, &long));
+        assert!(r.private_ask(&GROUP, start, &long, &proof).await.is_err());
+
+        let proof = sig(6, &signed);
+        let write = || r.private_ask(&GROUP, start, &ask, &proof);
+        assert_eq!(write().await.unwrap(), ResultOfWrite::Stored);
+        assert_eq!(
+            write().await.unwrap(),
+            ResultOfWrite::Replay,
+            "again, as after a lost answer"
+        );
+        let entry = r.private_record(&GROUP, 0, 1, &[1; 16]).await.unwrap();
+        let tag = songbird_proto::private_group::ASK_RECORD.as_slice();
+        assert_eq!(entry.unwrap().as_ref(), [tag, &proof, &ask].concat());
+        let inside = r.private_entry(&GROUP, 0, 1, &[1; 16]).await.unwrap();
+        assert_eq!(inside.unwrap().as_ref(), ask);
+        // It takes a place in the order like everything else, and the next one goes on.
+        let second = message(0, Class::Post, 1);
+        let proof = sig(1, &place(2, Class::Post, &second));
+        assert!(
+            r.private_post(&GROUP, start, &second, &proof)
+                .await
+                .is_err()
+        );
+        let next = Position { seq: 1, ..start };
+        r.private_post(&GROUP, next, &second, &proof).await.unwrap();
     }
 
     #[tokio::test]

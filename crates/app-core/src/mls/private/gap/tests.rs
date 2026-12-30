@@ -9,7 +9,7 @@ use crate::{
 use songbird_groups::roles::Policy;
 use songbird_proto::{
     frame::{SendHints, SendStatus},
-    private_group::POST_RECORD,
+    private_group::{KEYS_LEN, POST_RECORD},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -81,7 +81,7 @@ impl Net for ForgetfulLog {
         let mut r = Reader::new(frame.payload);
         Ok(match frame.kind {
             rpc::CREATE => {
-                *self.created.borrow_mut() = r.take(32 + 160)?.to_vec();
+                *self.created.borrow_mut() = r.take(32 + KEYS_LEN)?.to_vec();
                 (200, Vec::new())
             }
             rpc::HEAD => {

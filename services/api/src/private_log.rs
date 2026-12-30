@@ -13,6 +13,10 @@ use songbird_types::DeviceId;
 /// phones register within the half minute after a change, and that must never hold up a message.
 const WAKE_BUDGET: (u32, u32) = (50, 256);
 
+/// Requests to the admins of one group per hour, and at once. Everyone in the group can write
+/// them, so they have a small budget of their own, and never hold up a message.
+const ASK_BUDGET: (u32, u32) = (720, 64);
+
 fn budget(key: &hmac::Key, domain: &[u8], subject: &[u8]) -> String {
     let mut ctx = hmac::Context::with_key(key);
     ctx.update(b"private log v1\0");
@@ -59,6 +63,15 @@ impl App {
                 &budget(&m.rate_key, b"create", range),
                 30,
                 4,
+                false,
+            )
+            .await
+        } else if frame.kind == rpc::ASK {
+            registration::Registration::gcra(
+                &self.hot,
+                &budget(&m.rate_key, b"ask", &frame.target),
+                ASK_BUDGET.0,
+                ASK_BUDGET.1,
                 false,
             )
             .await

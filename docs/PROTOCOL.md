@@ -1691,8 +1691,8 @@ build generation and fresh groups. There is no downgrade negotiation.
   The initial group uses encrypted handshakes, the roles extension, the X-Wing
   suite and the embedded ratchet tree. The creator is the sole initial owner.
   No server external sender. See [bootstrap](../crates/app-core/src/mls/private/bootstrap.rs).
-- The first invitation starts with `PG1I`, group and recipient device IDs, five
-  32-byte permission keys in public form, then title, signed directory and MLS
+- The first invitation starts with `PG1I`, group and recipient device IDs, the six
+  32-byte permission keys in public form (post, edit, add, members, ask, admin), then title, signed directory and MLS
   Welcome, each prefixed by a big-endian u32 length. The remaining bytes are
   a recipient-specific grant bound to the exact MLS epoch and device. Directory
   rows are sorted by device and contain device (16), account (16), MLS signing
@@ -1766,7 +1766,7 @@ build generation and fresh groups. There is no downgrade negotiation.
     their unchanged permission keys. The Add that creates a group has no sealed part.
   - **Members:** new permission keys, sealed to the group as it is after the change, so
     that a removed device can't open them. The export has the label
-    `songbird private permission keys v1`, and the associated data also has the five new
+    `songbird private permission keys v1`, and the associated data also has the six new
     public keys. Inside are the keys for the least of the remaining roles, once, then a
     u16 count and that many device IDs, filled up with zeros. Each of these devices may
     do more, and has a place of its own after the common part: a 1,120-byte KEM output
@@ -1776,17 +1776,34 @@ build generation and fresh groups. There is no downgrade negotiation.
   - Verify the record, the MLS committer, the role change and the keys before advancing.
     An evicted leaf verifies its removal without new keys.
   - See [sealed keys](../crates/app-core/src/mls/private/keys.rs).
-- A member asks the admins for a change in the group's log, with a POST that wakes nobody:
+- A member asks the admins for a change in the group's log, with an entry that wakes nobody:
   to leave, for a new key for their device, or that a lost device of theirs goes. So it
   reaches an admin whom they never met. The MLS plaintext is `PG1Q`, a u16 count of at
-  most 64, that many places (device ID, 1,120-byte KEM output, 48 bytes), a 12-byte
-  nonce, then AES-256-GCM over the kind (1 or 2) and the body. Each place holds the same
+  most 16, that many places (device ID, 1,120-byte KEM output, 48 bytes), a 12-byte
+  nonce, then AES-256-GCM over the kind (1 or 2), the body with a u32 length, and zeros. Each place holds the same
   fresh key, sealed with HPKE to one admin's device in the MLS tree. The associated data
   is ASCII `songbird private request v1`, a zero byte, the group ID and the epoch.
+  - With more than 16 devices of admins, take one device of each admin first, drawn anew
+    for every request. The zeros fill the sealed part up to a multiple of 4,096 bytes, so its
+    length doesn't say what was asked.
   - The other members see that this member asked the admins for something, and not what.
-    The service sees one more entry.
+  - Whoever may write sends it as a POST with a random commitment. The service sees one more
+    entry.
+  - Whoever may only read sends it as ASK (18): epoch, revision and sequence (three u64),
+    signature (64), then the MLS message. MLS authenticated data is version 1, class 5.
+    The signature is by the group's ask key, which every member has in every group. The
+    record starts with `PG1R` and has no stamp. The service refuses more than 24 KiB, takes
+    64 at once and 720 an hour for each group, counted apart from messages, and wakes nobody.
+    Fill the zeros so that `PG1Q` is 23,552 bytes in all: the service sees that someone asked,
+    and neither what nor how many admins there are.
+  - Everyone has the ask key, so an ASK entry must not hold up the group. Verify the
+    signature and the place. If the MLS message doesn't open, its author may write, or it
+    isn't a request, go on to the next entry with the group as it was.
   - A request is good for the epoch it was made in. It goes before what else waits, also
     while its author's sending is held back. After another change it is made again.
+  - An admin keeps the last request of each kind from a device: whoever asks for a new key and
+    then to leave wants to leave. An admin may already be answering the first, so a device
+    keeps the state that belongs to each of its last three until the group changes.
   - **Kind 1** is an MLS proposal, a self-removal or an Update. An admin checks the
     author's device, account and proposing leaf, and that an Update keeps the device
     and its verified key. A device asks for a new key at most once an hour. One that
@@ -1797,16 +1814,9 @@ build generation and fresh groups. There is no downgrade negotiation.
     can follow it. If they are not possible together, the first goes alone.
   - An admin keeps at most 1,024 requests and 16 MiB across groups, for at most 30 days.
   - See [requests](../crates/app-core/src/mls/private/ask.rs).
-- In a group where only admins write, the others have no key to write with. Their request
-  goes to each admin as a sealed `PG1U` control: the group ID (16), SHA-256 (32) over ASCII
-  `songbird private departure v1` or `songbird private device retirement v1`, a zero
-  byte, the group ID and the current read-key hash, then the body. The service hands it over
-  only to an admin who accepted the sender. If no admin did, the request waits.
 - **Old keys.** A device's key in the group is due after 30 days: an admin's device makes the
-  change, any other asks for it. An admin removes a device whose key is 60 days old. That time
-  counts only while the account may write, because one that only reads may be unable to ask:
-  it starts when the account may write again. Each device keeps these times for itself, from
-  when it first saw a key.
+  change, any other asks for it. An admin removes a device whose key is 60 days old. Each
+  device keeps these times for itself, from when it first saw a key.
 - Whoever is being added is invited first, and the change is written second, so that the
   device making it may die at any moment. Journal the candidate state and every sealed
   invitation, send them, and write the change once each new device's invitation is taken.
@@ -1904,8 +1914,8 @@ build generation and fresh groups. There is no downgrade negotiation.
   Match the inner group and message IDs. Advance local send status only
   after the exact signed log slot is read back. Network success alone is insufficient.
 - A device retirement is a request of kind 2. Its body is the
-  account's signed device list exactly as published. An unchanged request
-  is retried at most once per minute during sync. The sending device must
+  account's signed device list exactly as published. It is asked
+  once for each epoch and list. The sending device must
   be the verified primary, still listed and present in this group. Seal it
   only to admins above the account's role whom it hasn't blocked. Check
   the pinned account key, a strictly newer list version and the primary's

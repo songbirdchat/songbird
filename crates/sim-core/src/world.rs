@@ -65,6 +65,9 @@ pub struct GroupSpec {
     pub alias: String,
     /// Its members at the start; the first is its owner.
     pub members: Vec<usize>,
+    /// Only its owner writes there. The others read, and may ask the owner to take a device out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub admins_write: bool,
 }
 
 /// A starting world.
@@ -88,7 +91,8 @@ type Cast<'a> = (&'a str, &'a str, &'a [(&'a str, Platform)]);
 
 impl World {
     /// The presets: `two-connected-phones`, `linked-pair`, `platform-six`, `new-laptop` (the
-    /// same friends, and a laptop Lia hasn't linked yet) and `crowd-N`.
+    /// same friends, and a laptop Lia hasn't linked yet), `notice-board` (where only Mara writes)
+    /// and `crowd-N`.
     #[must_use]
     pub fn preset(name: &str) -> Option<Self> {
         use Platform::{Android, Desktop, Iphone, Laptop};
@@ -130,6 +134,21 @@ impl World {
                 });
                 Some(w)
             }
+            "notice-board" => {
+                let mut w = Self::build(
+                    name,
+                    &[
+                        ("mara", "Mara", &[("phone", Iphone), ("laptop", Laptop)]),
+                        ("lia", "Lia", &[("phone", Android)]),
+                        ("sami", "Sami", &[("phone", Android), ("laptop", Laptop)]),
+                    ],
+                    &["notice-board"],
+                );
+                for g in &mut w.groups {
+                    g.admins_write = true;
+                }
+                Some(w)
+            }
             _ => {
                 let n: usize = name.strip_prefix("crowd-")?.parse().ok()?;
                 (2..=MAX_CROWD).contains(&n).then(|| Self::crowd(name, n))
@@ -152,6 +171,7 @@ impl World {
             w.groups.push(GroupSpec {
                 alias: (*g).into(),
                 members: everyone.clone(),
+                admins_write: false,
             });
         }
         w
@@ -171,6 +191,7 @@ impl World {
         w.groups.push(GroupSpec {
             alias: "rush-hour".into(),
             members: (0..n).collect(),
+            admins_write: false,
         });
         w
     }

@@ -2,49 +2,12 @@
 //! for reading an existing checkpoint until a verified commit excludes it.
 use super::super::delivery::Delivery;
 use super::{
-    AccountId, Advance, Change, Directory, Error, Id, Invitation, Kind, Log, Messenger, Net,
-    Result, Role, Roster, Store, ask, db, hex, now_ms, params, rpc, sha256,
+    AccountId, Advance, Change, Directory, Error, Id, Kind, Messenger, Net, Result, Role, Roster,
+    Store, ask, db, hex, params, sha256,
 };
 use crate::messenger::{DeviceList, unhex};
 use openmls::prelude::LeafNodeIndex;
 use rusqlite::OptionalExtension as _;
-
-// Acknowledgement from the relay does not confirm the owner rotated the
-// group. Allow one early reminder while the same removal is still pending.
-// Preserve the original timestamp + digest format for steady-state retries.
-const RETRY_SECS: u8 = 5;
-const REMINDER_SECS: u8 = 15;
-
-fn notice_stamp(previous: Option<&[u8]>, key: &[u8; 32], now: u64, accepted: bool) -> Vec<u8> {
-    let mut stamp = now.to_be_bytes().to_vec();
-    stamp.extend(key);
-    if !accepted {
-        stamp.push(RETRY_SECS);
-    } else if previous.is_none_or(|old| {
-        old.get(8..40) != Some(key.as_slice()) || old.get(40) == Some(&RETRY_SECS)
-    }) {
-        stamp.push(REMINDER_SECS);
-    }
-    stamp
-}
-
-fn throttled(previous: &[u8], key: &[u8; 32], now: u64) -> bool {
-    let Some((time, rest)) = previous.split_first_chunk::<8>() else {
-        return false;
-    };
-    let Some((digest, delay)) = rest.split_first_chunk::<32>() else {
-        return false;
-    };
-    let wait = match delay {
-        [RETRY_SECS] => u64::from(RETRY_SECS),
-        [REMINDER_SECS] => u64::from(REMINDER_SECS),
-        _ => 60,
-    };
-    digest == key
-        && now
-            .checked_sub(u64::from_be_bytes(*time))
-            .is_some_and(|age| age < wait)
-}
 
 impl Store {
     pub(crate) fn retain_private_bindings(&self, account: &Id, removed: &[Id]) -> Result<()> {
@@ -234,21 +197,6 @@ impl<N: Net> Messenger<N> {
         Ok(Some(false))
     }
 
-    async fn send_notice(&mut self, addr: (Id, Id), body: &[u8]) -> Result<()> {
-        let invite = Invitation::prepare(&self.net, body).await?.encode()?;
-        let mut sessions = self.sessions.clone();
-        let sealed = sessions.encrypt(&self.local, &addr, &invite)?;
-        let tx = db(self.store.db_ref().unchecked_transaction())?;
-        Store::write_sessions(&tx, &sessions, &addr)?;
-        db(tx.commit())?;
-        self.sessions = sessions;
-        let access = self.welcome_access(addr.0)?;
-        Log(&self.net)
-            .request(rpc::encode(rpc::WELCOME, addr.1, &[&access, &sealed]))
-            .await?;
-        Ok(())
-    }
-
     /// The signed list of this account's devices, if this is the device that may show it.
     fn own_list(&self) -> Result<Option<Vec<u8>>> {
         let me = self.local.account;
@@ -270,82 +218,39 @@ impl<N: Net> Messenger<N> {
         let echo = Kind::Retire.name(&state.checkpoint);
         let dir = self.private_directory(g)?;
         let view = Roster::verify(&state.group, |d, k| dir.resolve(d, k))?;
-        if !ask::may_write(&view, &self.local) {
-            return self.notify_retirement(g, echo, admins).await;
-        }
         let Some(proof) = self.own_list()? else {
             return Ok(());
         };
         let (name, key) = (format!("pg1-retire-{}", hex(&g)), sha256(&[&echo, &proof]));
-        let previous = self.store.secret(&name)?;
-        if previous.as_deref().and_then(|p| p.get(8..40)) == Some(key.as_slice()) {
+        if self
+            .store
+            .secret(&name)?
+            .is_some_and(|k| k.as_slice() == key)
+        {
             return Ok(()); // It is in the group's log, or goes there next.
         }
         let mut to = Vec::new();
         for (a, d) in admins {
             if !self.store.is_blocked(a)? {
-                to.push(*d);
+                to.push((*a, *d));
             }
         }
         if to.is_empty() {
             return Ok(());
         }
-        let sealed = ask::seal(state, &to, Kind::Retire, &proof)?;
+        let sealed = ask::seal(
+            state,
+            &to,
+            (Kind::Retire, ask::class(&view, &self.local)),
+            &proof,
+        )?;
         let delivery = Delivery::native(g, &self.store, self.local.account)?;
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         delivery.ask(&tx, &self.local, state, &view, &sealed)?;
-        let stamp = notice_stamp(None, &key, now_ms() / 1000, true);
-        self.store.put_secret(&name, &stamp)?;
+        self.store.put_secret(&name, &key)?;
         db(tx.commit())?;
         self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
         self.read_group(g).await.map(|_| ())
-    }
-
-    /// The same, one by one: this account has no key to write in the group.
-    async fn notify_retirement(
-        &mut self,
-        g: Id,
-        echo: [u8; 32],
-        admins: &[(Id, Id)],
-    ) -> Result<()> {
-        let Some(proof) = self.own_list()? else {
-            return Ok(());
-        };
-        let name = format!("pg1-retire-{}", hex(&g));
-        let key = sha256(&[&echo, &proof]);
-        let previous = self.store.secret(&name)?;
-        if let Some(old) = previous.as_deref()
-            && throttled(old, &key, now_ms() / 1000)
-        {
-            return Ok(());
-        }
-        let mut body = b"PG1U".to_vec();
-        body.extend(g);
-        body.extend(echo);
-        body.extend_from_slice(&proof);
-        // Stopping the phone can cancel either await. Leave an unsent
-        // request eligible immediately when the phone starts again.
-        let mut accepted = false;
-        for &(a, d) in admins {
-            if self.store.is_blocked(&a)? {
-                continue;
-            }
-            let Some(ik) = self.store.devices(&a)?.into_iter().find(|(id, _)| *id == d) else {
-                continue;
-            };
-            if self.ensure_sessions(&a, &[ik]).await.is_ok()
-                && self.send_notice((a, d), &body).await.is_ok()
-            {
-                accepted = true;
-            }
-        }
-        let stamp = notice_stamp(
-            previous.as_deref().map(Vec::as_slice),
-            &key,
-            now_ms() / 1000,
-            accepted,
-        );
-        self.store.put_secret(&name, &stamp)
     }
 }
 
@@ -422,131 +327,4 @@ fn only_a_new_signed_list_from_the_pinned_primary_can_retire_siblings() {
     )
     .unwrap();
     assert_eq!(db.retired(g).unwrap(), Vec::<(Id, Id)>::new());
-}
-
-#[test]
-#[allow(clippy::unwrap_used, reason = "synthetic directory fixture")]
-fn cancelled_retirement_does_not_consume_the_admin_retry() {
-    use crate::{crypto::X25519Pair, session::Local};
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
-    use songbird_proto::frame::{SendHints, SendStatus};
-    use std::{
-        cell::Cell,
-        future::Future,
-        pin::pin,
-        task::{Context, Waker},
-    };
-
-    // The first admin session still needs a bundle. Suspend at that exact
-    // request so dropping the future is deterministic and needs no clock.
-    struct Paused(Cell<u32>);
-    impl Net for Paused {
-        async fn api(&self, _: &str, path: &str, _: Vec<u8>) -> Result<(u16, Vec<u8>)> {
-            assert_eq!(path, "/v1/keys/fetch");
-            self.0.set(self.0.get() + 1);
-            if self.0.get() == 1 {
-                std::future::pending::<()>().await;
-            }
-            Err(Error::Network)
-        }
-        fn upload(
-            &self,
-            _: &str,
-            _: &str,
-            _: Vec<u8>,
-        ) -> impl Future<Output = Result<(u16, Vec<u8>)>> {
-            std::future::ready(Err(Error::Network))
-        }
-        fn fetch(&self, _: &str) -> impl Future<Output = Result<(u16, Vec<u8>, Option<String>)>> {
-            std::future::ready(Err(Error::Network))
-        }
-        fn fetch_post(&self, _: &str) -> impl Future<Output = Result<u16>> {
-            std::future::ready(Err(Error::Network))
-        }
-        fn ephemeral(&self, _: Id, _: Vec<u8>) -> impl Future<Output = Result<()>> {
-            std::future::ready(Err(Error::Network))
-        }
-        fn attention(&self, _: Id, _: Vec<u8>) -> impl Future<Output = Result<()>> {
-            std::future::ready(Err(Error::Network))
-        }
-        fn send(
-            &self,
-            _: Id,
-            _: SendHints,
-            _: Vec<(Id, Vec<u8>)>,
-        ) -> impl Future<Output = Result<SendStatus>> {
-            std::future::ready(Err(Error::Network))
-        }
-    }
-
-    let owner = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-    let primary = Local {
-        account: [1; 16],
-        device: [2; 16],
-        identity: X25519Pair::generate().unwrap(),
-    };
-    let admin = ([3; 16], [4; 16]);
-    let db = Store::memory(&[9; 32]).unwrap();
-    db.pin_account(
-        &primary.account,
-        &owner.public_key().as_ref().try_into().unwrap(),
-    )
-    .unwrap();
-    let ik = primary.identity.public();
-    db.set_devices(&primary.account, 2, &[(primary.device, ik)])
-        .unwrap();
-    let proof = DeviceList {
-        version: 2,
-        devices: vec![(primary.device, [8; 32], ik, true)],
-    }
-    .sign(&primary.account, &owner)
-    .unwrap();
-    db.put_secret("pg1-own-list", &proof).unwrap();
-    db.pin_account(&admin.0, &[5; 32]).unwrap();
-    db.set_devices(&admin.0, 1, &[(admin.1, [6; 32])]).unwrap();
-    let mut m = Messenger::create(db, Paused(Cell::new(0)), primary, None).unwrap();
-    let mut cx = Context::from_waker(Waker::noop());
-    let admins = [admin];
-    let mut attempt = || pin!(m.notify_retirement([7; 16], [8; 32], &admins)).poll(&mut cx);
-    assert!(attempt().is_pending());
-    assert!(matches!(attempt(), std::task::Poll::Ready(Ok(()))));
-    assert!(matches!(attempt(), std::task::Poll::Ready(Ok(()))));
-    assert_eq!(
-        m.net().0.get(),
-        2,
-        "retry cancellation once, then back off a network failure"
-    );
-}
-
-#[test]
-fn retirement_throttles_are_short_on_failure_and_bound_to_one_notice() {
-    let mut stamp = 100_u64.to_be_bytes().to_vec();
-    stamp.extend([1; 32]);
-    assert!(throttled(&stamp, &[1; 32], 159));
-    assert!(!throttled(&stamp, &[1; 32], 160));
-    assert!(!throttled(&stamp, &[1; 32], 99));
-    assert!(!throttled(&stamp, &[2; 32], 100));
-    stamp.push(RETRY_SECS);
-    assert!(throttled(&stamp, &[1; 32], 104));
-    assert!(!throttled(&stamp, &[1; 32], 105));
-    assert!(!throttled(&stamp, &[2; 32], 100));
-}
-
-#[test]
-fn an_unconfirmed_handoff_gets_one_early_reminder_then_minute_spacing() {
-    let key = [1; 32];
-    let first = notice_stamp(None, &key, 100, true);
-    assert!(throttled(&first, &key, 114));
-    assert!(!throttled(&first, &key, 115));
-    let second = notice_stamp(Some(&first), &key, 115, true);
-    assert!(throttled(&second, &key, 174));
-    assert!(!throttled(&second, &key, 175));
-    let third = notice_stamp(Some(&second), &key, 175, true);
-    assert!(throttled(&third, &key, 234));
-    let changed = notice_stamp(Some(&third), &[2; 32], 180, true);
-    assert!(!throttled(&changed, &[2; 32], 195));
-    let failed = notice_stamp(None, &key, 100, false);
-    assert!(!throttled(&failed, &key, 105));
-    let recovered = notice_stamp(Some(&failed), &key, 105, true);
-    assert!(!throttled(&recovered, &key, 120));
 }

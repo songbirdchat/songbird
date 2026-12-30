@@ -1,5 +1,5 @@
 //! Anonymous v1 requests use a single fixed path and never carry a device authorization.
-use super::{MAX_ENTRY, MAX_POST, VERSION};
+use super::{KEYS_LEN, MAX_ASK, MAX_ENTRY, MAX_POST, VERSION};
 pub const PATH: &str = "/v1/log";
 pub const MAX_WIRE: usize = MAX_ENTRY + 1024;
 pub const HEAD: u8 = 1;
@@ -19,6 +19,8 @@ pub const ADMIT: u8 = 14;
 pub const REPAIR: u8 = 15;
 pub const WELCOME: u8 = 16;
 pub const CALL: u8 = 17;
+/// A request to the admins, by someone who may not write in the group.
+pub const ASK: u8 = 18;
 pub const CALL_LEN: usize = 177;
 /// A device's sealed push address, padded so that every address has this length.
 pub const ADDRESS_LEN: usize = 573;
@@ -89,17 +91,18 @@ impl<'a> Frame<'a> {
                 (90..=89 + MAX_POST).contains(&n)
                     && matches!(payload.get(FLAG_AT), Some(&(QUIET | NOTIFY)))
             }
-            ADD => (281..=280 + MAX_ENTRY).contains(&n),
-            MEMBERS => (345..=344 + MAX_ENTRY).contains(&n),
-            CREATE => n == 256,
+            ASK => (89..=88 + MAX_ASK).contains(&n),
+            ADD => (121 + KEYS_LEN..=120 + KEYS_LEN + MAX_ENTRY).contains(&n),
+            MEMBERS => (185 + KEYS_LEN..=184 + KEYS_LEN + MAX_ENTRY).contains(&n),
+            CREATE => n == 96 + KEYS_LEN,
             WAKE => n == 24 + ADDRESS_LEN,
             VOID => n == 96,
             LINK => n == 133,
             JOIN => (132..=16416).contains(&n),
             REQUESTS => n == 88,
             DECLINE => n == 120,
-            ADMIT => (394..=457 + MAX_ENTRY).contains(&n),
-            REPAIR => (353..=352 + MAX_ENTRY).contains(&n),
+            ADMIT => (234 + KEYS_LEN..=297 + KEYS_LEN + MAX_ENTRY).contains(&n),
+            REPAIR => (193 + KEYS_LEN..=192 + KEYS_LEN + MAX_ENTRY).contains(&n),
             WELCOME => (3..=super::MAX_SEALED + 90).contains(&n),
             _ => false,
         };
@@ -163,6 +166,13 @@ pub fn entry(kind: u8, g: [u8; 16], slot: Slot, sig: &[u8; 64], body: &[u8]) -> 
     )
 }
 
+/// A request to the admins. It never wakes a phone, so it says nothing about that.
+#[must_use]
+pub fn ask(g: [u8; 16], slot: Slot, sig: &[u8; 64], body: &[u8]) -> Vec<u8> {
+    let place = [slot.epoch, slot.rev, slot.seq].map(u64::to_be_bytes);
+    encode(ASK, g, &[place.as_flattened(), sig, body])
+}
+
 /// Registers a sealed push address for the group's current revision.
 #[must_use]
 pub fn wake(g: [u8; 16], rev: u64, key: &[u8; 16], address: &[u8]) -> Vec<u8> {
@@ -218,19 +228,20 @@ mod tests {
             (RECORD, 32, 32),
             (POST, 90, 262_233),
             (EDIT, 90, 262_233),
-            (ADD, 281, 4_194_584),
-            (MEMBERS, 345, 4_194_648),
+            (ADD, 313, 4_194_616),
+            (MEMBERS, 377, 4_194_680),
             (WAKE, 597, 597),
-            (CREATE, 256, 256),
+            (CREATE, 288, 288),
             (VOID, 96, 96),
             (LINK, 133, 133),
             (JOIN, 132, 16_416),
             (REQUESTS, 88, 88),
             (DECLINE, 120, 120),
-            (ADMIT, 394, 4_194_761),
-            (REPAIR, 353, 4_194_656),
+            (ADMIT, 426, 4_194_793),
+            (REPAIR, 385, 4_194_688),
             (WELCOME, 3, 65_618),
             (CALL, 177, 177),
+            (ASK, 89, 24_664),
         ];
         let mut wire = vec![0; MAX_WIRE + 1];
         wire[0] = VERSION;
@@ -290,6 +301,9 @@ mod tests {
                 assert!(Frame::parse(&wire).is_none(), "no other flag exists");
             }
         }
+        let request = ask([1; 16], slot(true), &[3; 64], b"sample");
+        let f = Frame::parse(&request).unwrap();
+        assert!(!f.notifies() && !f.revises(), "a request wakes nobody");
         let address = wake([1; 16], 8, &[2; 16], &[4; ADDRESS_LEN]);
         let f = Frame::parse(&address).unwrap();
         assert!(!f.notifies() && !f.revises());

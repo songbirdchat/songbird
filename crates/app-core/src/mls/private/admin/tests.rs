@@ -1,8 +1,8 @@
 //! A phone dies in the middle of changing a group's members. The others must not notice.
 use super::super::world::{G, Phone, World, run};
-use songbird_proto::private_group::rpc;
+use songbird_proto::private_group::{ASK_RECORD, Class, VERSION, rpc};
 
-use crate::{Error, Result, mls::Role};
+use crate::{Error, Result, messenger::Net as _, mls::Role};
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicU32, Ordering},
@@ -722,12 +722,50 @@ fn of_two_owners_who_leave_at_once_one_stays() {
     assert_eq!(agree(&[ana, di]), BTreeSet::from([1, 4]));
 }
 
+/// A phone asks for its new key, and before an admin answers, its person leaves.
+#[test]
+fn whoever_leaves_after_asking_for_a_new_key_is_out() {
+    for start in [with_admins_who_are_strangers, where_only_admins_write] {
+        for already_answering in [false, true] {
+            let w = start();
+            let [ana, bo, cy, di, _] = five(&w);
+            w.settle();
+            pass(&w, 30 * DAY);
+            // The admins have new keys, and then Di asks for one too.
+            for _ in 0..2 {
+                ana.sync();
+                bo.sync();
+            }
+            di.sync();
+            let asked = w.server.last();
+            if already_answering {
+                let late = w.phones[3].clone();
+                w.server.before(rpc::MEMBERS, move || {
+                    late.with(|m| run(m.private_depart(G))).unwrap();
+                });
+            } else {
+                di.with(|m| run(m.private_depart(G))).unwrap();
+                assert_ne!(w.server.last(), asked);
+                di.restart();
+            }
+            w.settle();
+            w.settle();
+            assert!(!di.in_group(), "already answering: {already_answering}");
+            assert_eq!(agree(&[ana, bo, cy]), BTreeSet::from([1, 2, 3]));
+        }
+    }
+}
+
 /// The phone of whoever leaves dies after every possible request, and is started again.
 #[test]
 fn whoever_leaves_is_out_however_their_phone_dies() {
+    leaves_however_their_phone_dies(with_admins_who_are_strangers);
+}
+
+fn leaves_however_their_phone_dies(start: fn() -> World) {
     for step in 1.. {
         for arrives in [false, true] {
-            let w = with_admins_who_are_strangers();
+            let w = start();
             let [ana, bo, cy, di, _] = five(&w);
             cy.die_after(step, arrives);
             let asked = cy.with(|m| run(m.private_depart(G)));
@@ -741,9 +779,9 @@ fn whoever_leaves_is_out_however_their_phone_dies() {
             }
             assert!(!cy.in_group(), "request {step}, arrives: {arrives}");
             agree(&[ana, bo, di]);
-            di.say("without Cy").unwrap();
+            ana.say("without Cy").unwrap();
             w.settle();
-            assert!(ana.has_read("without Cy"));
+            assert!(di.has_read("without Cy"));
             if !died && arrives {
                 assert!(step > 2, "there is something to interrupt");
                 return;
@@ -752,56 +790,169 @@ fn whoever_leaves_is_out_however_their_phone_dies() {
     }
 }
 
-/// Where only admins write, a request goes to those who take it.
-#[test]
-fn in_a_group_where_only_admins_write_the_others_can_leave_and_renew() {
-    let w = group();
-    let [ana, bo, cy, di, _] = five(&w);
-    ana.with(|m| run(m.set_policy(&G, |p| p.send = Role::Admin)))
+/// Only Ana and Bo may write, and neither has accepted Cy or Di.
+fn where_only_admins_write() -> World {
+    let w = with_admins_who_are_strangers();
+    w.phones[0]
+        .with(|m| run(m.set_policy(&G, |p| p.send = Role::Admin)))
         .unwrap();
     w.settle();
-    for _ in 0..3 {
+    w
+}
+
+/// The public key each phone's place in the group is encrypted to, as Ana has it.
+fn leaf_keys(w: &World) -> Vec<Vec<u8>> {
+    w.phones[0].with(|m| {
+        let state = super::Checkpoint::load(G, &m.store).unwrap();
+        state.group.members().map(|m| m.encryption_key).collect()
+    })
+}
+
+#[test]
+fn where_only_admins_write_the_others_leave_and_renew_without_knowing_an_admin() {
+    let w = where_only_admins_write();
+    let [ana, bo, cy, di, _] = five(&w);
+    let everyone = BTreeSet::from([1, 2, 3, 4]);
+    for month in 0..3 {
+        let before = leaf_keys(&w);
         pass(&w, 30 * DAY);
         for _ in 0..4 {
             w.settle();
             pass(&w, HOUR);
         }
+        let now = leaf_keys(&w);
+        assert!(
+            before.iter().all(|k| !now.contains(k)),
+            "month {month}: someone has old keys"
+        );
+        assert_eq!(agree(&[ana, bo, cy, di]), everyone);
     }
-    assert_eq!(agree(&[ana, bo, cy, di]), BTreeSet::from([1, 2, 3, 4]));
     cy.with(|m| run(m.private_depart(G))).unwrap();
     w.settle();
     assert!(!cy.in_group());
     assert_eq!(agree(&[ana, bo, di]), BTreeSet::from([1, 2, 4]));
-}
-
-/// Readers whom no admin has accepted can't ask for new keys there. They keep reading all the
-/// same, and nobody is dropped the moment everyone may write again.
-#[test]
-fn whoever_only_reads_is_never_dropped_for_keys_they_cant_renew() {
-    let w = with_admins_who_are_strangers();
-    let [ana, bo, cy, di, _] = five(&w);
-    ana.with(|m| run(m.set_policy(&G, |p| p.send = Role::Admin)))
-        .unwrap();
-    w.settle();
-    let months = || {
-        for _ in 0..3 {
-            pass(&w, 30 * DAY);
-            for _ in 0..4 {
-                w.settle();
-                pass(&w, HOUR);
-            }
-        }
-    };
-    months();
-    let everyone = BTreeSet::from([1, 2, 3, 4]);
-    assert_eq!(agree(&[ana, bo, cy, di]), everyone);
-    ana.say("three months later").unwrap();
-    w.settle();
-    assert!(cy.has_read("three months later") && di.has_read("three months later"));
+    // Everyone writes again, and nobody is dropped for having only read.
     ana.with(|m| run(m.set_policy(&G, |p| p.send = Role::Member)))
         .unwrap();
     w.settle();
-    months();
-    assert_eq!(agree(&[ana, bo, cy, di]), everyone);
-    goes_on(&w, "everyone writes again");
+    di.say("me too").unwrap();
+    w.settle();
+    assert!(bo.has_read("me too"));
+    assert_eq!(agree(&[ana, bo, di]), BTreeSet::from([1, 2, 4]));
+}
+
+/// The phone of a reader who leaves dies after every possible request, and is started again.
+#[test]
+fn a_reader_who_leaves_is_out_however_their_phone_dies() {
+    leaves_however_their_phone_dies(where_only_admins_write);
+}
+
+/// The last entry of the group's log, which is a request by someone who may only read.
+fn last_request(w: &World) -> usize {
+    let entry = w.server.last();
+    assert!(entry.starts_with(ASK_RECORD));
+    entry.len()
+}
+
+#[test]
+fn a_readers_requests_look_alike_on_the_server() {
+    let w = where_only_admins_write();
+    let [_, _, cy, di, _] = five(&w);
+    let places = w.server.packets.borrow().len();
+    pass(&w, 30 * DAY);
+    cy.sync();
+    let renewal = last_request(&w);
+    di.sync();
+    di.with(|m| run(m.private_depart(G))).unwrap();
+    assert_eq!(last_request(&w), renewal);
+    assert_eq!(
+        w.server.packets.borrow().len(),
+        places,
+        "nobody is written to"
+    );
+    w.settle();
+    assert!(cy.in_group() && !di.in_group());
+}
+
+/// Writes what `make` gives at the next place, signed by `p` with the key for requests.
+fn forge(
+    p: &Phone,
+    make: impl FnOnce(&mut super::Advance, &super::super::DeviceSigner) -> Vec<u8>,
+) {
+    p.with(|m| {
+        let mut state = super::Checkpoint::load(G, &m.store).unwrap();
+        let body = make(&mut state, &m.mls_signer);
+        let cp = &state.checkpoint;
+        let input = super::statement(&G, cp.epoch, cp.rev, cp.seq + 1, Class::Ask, &body);
+        let sig = {
+            let dir = m.private_directory(G).unwrap();
+            let view = super::Roster::verify(&state.group, |d, k| dir.resolve(d, k)).unwrap();
+            let keys = view.load_grant(&m.local, cp.public, &m.store).unwrap();
+            assert!(keys.sign(Class::Members, &input).is_err());
+            keys.sign(Class::Ask, &input).unwrap()
+        };
+        let slot = rpc::Slot {
+            epoch: cp.epoch,
+            rev: cp.rev,
+            seq: cp.seq,
+            notify: false,
+        };
+        // The phone's own sending keys have moved on.
+        cp.save(&state.provider, &m.store).unwrap();
+        let wire = rpc::ask(G, slot, &sig, &body);
+        assert_eq!(run(m.net().private_log(wire)).unwrap().0, 200);
+        // It isn't in its outbox, and OpenMLS can't read what it wrote: go past it here too.
+        let mut state = super::Checkpoint::load(G, &m.store).unwrap();
+        state.checkpoint.seq += 1;
+        state.checkpoint.save(&state.provider, &m.store).unwrap();
+    });
+}
+
+/// Everyone has the key for requests. What someone does with it must not stop the others.
+#[test]
+fn nobody_can_hold_up_a_group_with_the_key_for_requests() {
+    use openmls::prelude::tls_codec::Serialize as _;
+    let message = |plain: &'static [u8]| {
+        move |state: &mut super::Advance, signer: &super::super::DeviceSigner| {
+            state.group.set_aad(vec![VERSION, Class::Ask.code()]);
+            let sealed = state
+                .group
+                .create_message(&state.provider, signer, plain)
+                .unwrap();
+            sealed.tls_serialize_detached().unwrap()
+        }
+    };
+    let post = b"PG1D\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01hello";
+    for start in [group, where_only_admins_write] {
+        let w = start();
+        let [ana, bo, cy, di, _] = five(&w);
+        let before = agree(&[ana, bo, cy, di]);
+        // Noise, a message, an empty request and a request for nobody.
+        forge(cy, |state, signer| {
+            let mut wire = message(b"noise")(state, signer);
+            let end = wire.len() - 1;
+            wire[end] ^= 1;
+            wire
+        });
+        w.settle();
+        for plain in [&post[..], b"PG1Q", b"PG1Q\0\0"] {
+            forge(cy, message(plain));
+            w.settle();
+        }
+        let place = w.server.head().1;
+        for p in [ana, bo, di] {
+            let at = p.with(|m| super::Checkpoint::load(G, &m.store).unwrap().checkpoint.seq);
+            assert_eq!(at, place, "someone reads no further");
+            assert!(!p.has_read("hello"));
+        }
+        ana.say("still fine").unwrap();
+        w.settle();
+        for p in [bo, cy, di] {
+            assert!(p.has_read("still fine"));
+        }
+        assert_eq!(agree(&[ana, bo, cy, di]), before);
+        di.with(|m| run(m.private_depart(G))).unwrap();
+        w.settle();
+        assert!(!di.in_group(), "requests still work");
+    }
 }

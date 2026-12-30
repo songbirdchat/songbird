@@ -1,6 +1,6 @@
 //! A single `SQLCipher` writer drives one verified group. Only the winning
 //! log record acknowledges a send. Transport responses are advisory.
-use super::ask::ASK;
+use super::ask::{self, ASK};
 use super::{
     AccountId, Advance, Checkpoint, Class, DeviceSigner, Error, Local, Reader, Result, Roster,
     Zeroizing,
@@ -12,7 +12,9 @@ use crate::{
 };
 use openmls::prelude::tls_codec::Serialize as _;
 use rusqlite::{OptionalExtension as _, params};
-use songbird_proto::private_group::{EDIT_RECORD, MAX_POST, POST_RECORD, VERSION, statement};
+use songbird_proto::private_group::{
+    ASK_RECORD, EDIT_RECORD, MAX_ASK, MAX_POST, POST_RECORD, VERSION, statement,
+};
 type Id = [u8; 16];
 const PREFIX: &[u8] = b"PG1D";
 const LIMIT: usize = MAX_POST - 1024;
@@ -85,7 +87,8 @@ fn authorized(view: &Roster<'_>, local: &Local, class: Class) -> bool {
     match class {
         Class::Edit => view.roles.may_edit_info(&actor),
         Class::Post => view.roles.may_send(&actor),
-        _ => false,
+        Class::Ask => !view.roles.may_send(&actor),
+        Class::Add | Class::Members => false,
     }
 }
 fn audience(view: &Roster<'_>, local: &Local, class: Class) -> Result<Vec<u8>> {
@@ -179,10 +182,15 @@ impl<'a> Delivery<'a> {
         delivery.native = Some(account);
         Ok(delivery)
     }
-    fn kind(&self, body: &[u8]) -> Result<Kind> {
-        if self.native.is_none() || body.starts_with(ASK) {
+    fn kind(&self, body: &[u8], view: &Roster<'_>, local: &Local) -> Result<Kind> {
+        let ask = body.starts_with(ASK);
+        if self.native.is_none() || ask {
             return Ok(Kind {
-                class: Class::Post,
+                class: if ask {
+                    ask::class(view, local)
+                } else {
+                    Class::Post
+                },
                 call: false,
                 notify: false,
             });
@@ -245,7 +253,7 @@ impl<'a> Delivery<'a> {
         let tx = db(self.store.db_ref().unchecked_transaction())?;
         let state = Checkpoint::load(self.group, self.store)?;
         let roster = Roster::verify(&state.group, resolve)?;
-        let Kind { class, call, .. } = self.kind(body)?;
+        let Kind { class, call, .. } = self.kind(body, &roster, local)?;
         let mut allowed = audience(&roster, local, class)?;
         let id = if let Some(row) = row {
             if row.chat != self.group || row.author != local.account {
@@ -413,7 +421,7 @@ impl<'a> Delivery<'a> {
             class,
             call,
             notify,
-        } = self.kind(&body)?;
+        } = self.kind(&body, &view, local)?;
         // A room cannot be carried forward to a different epoch, nor can a request.
         let ask = body.starts_with(ASK);
         if (call || ask) && old != Some(cp.read_hash) {
@@ -435,6 +443,11 @@ impl<'a> Delivery<'a> {
             Err(Error::KeysPending | Error::Verify) => return Ok(Next::WaitingForGrant),
             Err(e) => return Err(e),
         };
+        let (prefix, longest) = match class {
+            Class::Edit => (EDIT_RECORD, MAX_POST),
+            Class::Ask => (ASK_RECORD, MAX_ASK),
+            _ => (POST_RECORD, MAX_POST),
+        };
         let wire = if let Some(w) = wire.filter(|_| old == Some(branch)) {
             w
         } else {
@@ -446,7 +459,7 @@ impl<'a> Delivery<'a> {
                 .map_err(|_| Error::Verify)?
                 .tls_serialize_detached()
                 .map_err(|_| Error::Malformed)?;
-            if w.len() > MAX_POST {
+            if w.len() > longest {
                 return Err(Error::Malformed);
             }
             cp.save(&state.provider, self.store)?;
@@ -461,11 +474,6 @@ impl<'a> Delivery<'a> {
             &wire,
         );
         let signature = grant.sign(class, &input)?;
-        let prefix = if class == Class::Edit {
-            EDIT_RECORD
-        } else {
-            POST_RECORD
-        };
         let echo = sha256(&[prefix, &signature, &wire]);
         db(tx.execute(
             "UPDATE pg1_pending SET branch=?3,wire=?4,echo=?5 WHERE g=?1 AND id=?2",
@@ -499,11 +507,8 @@ impl<'a> Delivery<'a> {
             params![self.group, id],
             |r| r.get::<_, Vec<u8>>(0),
         ))?;
-        let allowed = audience(
-            &Roster::verify(&state.group, &resolve)?,
-            local,
-            self.kind(&body)?.class,
-        )?;
+        let view = Roster::verify(&state.group, &resolve)?;
+        let allowed = audience(&view, local, self.kind(&body, &view, local)?.class)?;
         if sha256(&[&id, &state.checkpoint.read_hash, &allowed]) != branch {
             return Err(Error::Verify);
         }
@@ -540,7 +545,7 @@ impl<'a> Delivery<'a> {
                 self.group,
                 *random::<16>()?,
                 local.device,
-                audience(view, local, Class::Post)?,
+                audience(view, local, ask::class(view, local))?,
                 crate::messenger::now_ms() / 1000 + TTL,
                 sealed,
                 state.checkpoint.read_hash
@@ -612,7 +617,7 @@ impl<'a> Delivery<'a> {
         let mut state = Checkpoint::load(self.group, self.store)?;
         let cp = &mut state.checkpoint;
         let edit = record.starts_with(EDIT_RECORD);
-        let echo = if record.starts_with(POST_RECORD) || edit {
+        let echo = if edit || record.starts_with(POST_RECORD) || record.starts_with(ASK_RECORD) {
             db(tx
                 .query_row(
                     "DELETE FROM pg1_pending WHERE g=?1 AND echo=?2 AND branch=?3 RETURNING id,body",
@@ -641,7 +646,7 @@ impl<'a> Delivery<'a> {
         } else {
             let mut next = cp.advance(&state.provider, record, &resolve)?;
             if let Some((class, plain)) = next.event.take() {
-                if class == Class::Post && plain.starts_with(ASK) {
+                if class != Class::Edit && plain.starts_with(ASK) {
                     let sender = next.sender.ok_or(Error::Verify)?;
                     let view = Roster::verify(&next.group, &resolve)?;
                     let account = view
@@ -654,7 +659,9 @@ impl<'a> Delivery<'a> {
                     db(tx.commit())?;
                     return Ok(Received::Nothing);
                 }
-                if class == Class::Edit && self.native.is_none() {
+                if class == Class::Ask {
+                    // Whoever may not write can't pass a message off as a request.
+                } else if class == Class::Edit && self.native.is_none() {
                     db(tx.execute(
                         "INSERT INTO pg1_edits(g,slot,author,body) VALUES(?1,?2,?3,?4)",
                         params![

@@ -15,7 +15,8 @@ use songbird_proto::{
     envelope::Stamp,
     frame::{SendHints, SendStatus},
     private_group::{
-        ADD_RECORD, EDIT_RECORD, MEMBERS_RECORD, POST_RECORD, WELCOME, post_commitment, rpc,
+        ADD_RECORD, ASK_RECORD, EDIT_RECORD, KEYS_LEN, MEMBERS_RECORD, POST_RECORD, WELCOME,
+        post_commitment, rpc,
     },
 };
 use std::{
@@ -136,7 +137,7 @@ impl Server {
                     rev: 0,
                     seq: 0,
                     read: frame.payload[..32].try_into().unwrap(),
-                    roles: frame.payload[32..192].to_vec(),
+                    roles: frame.payload[32..32 + KEYS_LEN].to_vec(),
                 };
                 self.heads.borrow_mut().insert(g, head);
                 (200, Vec::new())
@@ -160,22 +161,23 @@ impl Server {
                     _ => (204, Vec::new()),
                 }
             }
-            rpc::POST | rpc::EDIT => {
+            rpc::POST | rpc::EDIT | rpc::ASK => {
                 let at = position();
                 let mut heads = self.heads.borrow_mut();
                 let h = heads.get_mut(&g).unwrap();
                 if at != (h.epoch, h.rev, h.seq) {
                     return (409, Vec::new());
                 }
-                let tag = if frame.kind == rpc::POST {
-                    POST_RECORD
-                } else {
-                    EDIT_RECORD
+                // A request has no word on waking phones.
+                let (tag, from) = match frame.kind {
+                    rpc::POST => (POST_RECORD, 25),
+                    rpc::EDIT => (EDIT_RECORD, 25),
+                    _ => (ASK_RECORD, 24),
                 };
                 h.seq += 1;
-                let signed = [tag, &frame.payload[25..]].concat();
+                let signed = [tag, &frame.payload[from..]].concat();
                 // A message is stamped, so that it can be reported (its commitment is inside).
-                let body = match post_commitment(&frame.payload[25 + 64..]) {
+                let body = match post_commitment(&frame.payload[from + 64..]) {
                     Some(commitment) if frame.kind == rpc::POST => Stamp {
                         key_id: [1; 8],
                         commitment: *commitment,
@@ -211,7 +213,7 @@ impl Server {
             rpc::ADD | rpc::MEMBERS | rpc::ADMIT => {
                 let at = position();
                 let (sig, read) = (r.take(64).unwrap(), r.array::<32>().unwrap());
-                let roles = r.take(160).unwrap().to_vec();
+                let roles = r.take(KEYS_LEN).unwrap().to_vec();
                 if frame.kind == rpc::ADMIT {
                     // Handle, request, and the proofs: an approval only if it needs one.
                     let approved = r.take(16 + 32 + 1).unwrap()[48] == 1;

@@ -433,7 +433,8 @@ async fn anonymous_log_over_http() {
     let post = |data: Vec<u8>| unsigned_body(s.addr, SERVER, "POST", rpc::PATH, &[], data.into());
     let g = [35; 16];
     let signer = |n| Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
-    let roles = (1..=5)
+    let roles = [1, 2, 3, 4, 6, 5]
+        .into_iter()
         .flat_map(|i| signer(i).public_key().as_ref().to_vec())
         .collect::<Vec<_>>();
     let read = [33; 16];

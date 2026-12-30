@@ -210,7 +210,7 @@ fn private_group_requests() {
     use songbird_proto::private_group::rpc::{self, Frame};
 
     let vectors = include_str!("../../../docs/vectors/private-group-v1.txt");
-    let mut seen = [0_u8; 17];
+    let mut seen = [0_u8; 18];
     for line in vectors
         .lines()
         .filter(|l| !l.starts_with('#') && !l.is_empty())
@@ -226,6 +226,7 @@ fn private_group_requests() {
             "record" => rpc::RECORD,
             "post" => rpc::POST,
             "edit" => rpc::EDIT,
+            "ask" => rpc::ASK,
             "add" => rpc::ADD,
             "members" => rpc::MEMBERS,
             "wake" => rpc::WAKE,
@@ -262,6 +263,16 @@ fn private_group_requests() {
                 assert_eq!(rpc::entry(kind, target, slot, &[0xbb; 64], body), wire);
                 assert_eq!(frame.notifies(), slot.notify);
             }
+            rpc::ASK => {
+                let slot = rpc::Slot {
+                    epoch: 7,
+                    rev: 8,
+                    seq: 9,
+                    notify: false,
+                };
+                assert_eq!(rpc::ask(target, slot, &[0xbb; 64], &[2, 255]), wire);
+                assert!(!frame.notifies() && !frame.revises());
+            }
             rpc::WAKE => {
                 let address = [&[1][..], &[0x44; rpc::ADDRESS_LEN - 1]].concat();
                 assert_eq!(rpc::wake(target, 8, &[0xaa; 16], &address), wire);
@@ -283,5 +294,5 @@ fn private_group_requests() {
         bad[2..18].fill(0);
         assert!(Frame::parse(&bad).is_none());
     }
-    assert_eq!(seen, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 4, 1]);
+    assert_eq!(seen, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 4, 1, 1]);
 }
