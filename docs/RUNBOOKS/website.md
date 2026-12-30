@@ -25,7 +25,8 @@ public Git repository with these settings:
 | Build pack | Dockerfile, at `/deploy/site/Dockerfile`, base directory `/` |
 | Port | 8080 |
 | Domain | `https://songbird.chat` |
-| Include Source Commit in Build | On. The build stops without it: every page names its revision |
+| Advanced: build arguments | Managed manually in Dockerfile |
+| Advanced: source commit availability | Available during build. The build stops without it: every page names its revision |
 
 The domain has one A record, the server's address, DNS only. `/pack` and the two files under
 `/.well-known/` still go to `api`: their route in `deploy/dev-vps/setup.sh` is the more exact one.

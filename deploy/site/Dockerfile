@@ -21,7 +21,7 @@ FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809
 WORKDIR /songbird
 COPY . .
 COPY --from=engine /wasm apps/site/src/wasm
-# The revision the pages name; Coolify gives it when "Include Source Commit in Build" is on.
+# The revision the pages name. Coolify gives it once its settings say so (docs/RUNBOOKS/website.md).
 ARG SOURCE_COMMIT
 RUN test -n "$SOURCE_COMMIT" \
  && cd apps/site && npm ci && SONGBIRD_REVISION="$SOURCE_COMMIT" npm run build \
