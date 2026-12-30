@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use songbird_accounts::{Db, Registry};
 use songbird_send::directory::{Directory, LiveDirectory, follow_registry};
@@ -126,7 +126,9 @@ async fn main() {
     let accounts = setting("ACCOUNTS", 30_000) as usize;
     let changes = setting("CHANGES", 60);
     let every = Duration::from_millis(setting("POLL_MS", 1_000));
-    let database = format!("dir_{}", DeviceId::random().unwrap().to_hex_unredacted());
+    // A database of its own for each run.
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let database = format!("dir_{}", started.as_nanos());
     let writer = Arc::new(
         Registry::connect(Db::connect(config(&database)).await.unwrap())
             .await

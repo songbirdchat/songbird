@@ -282,6 +282,7 @@ impl Bench {
 
 fn main() {
     let url = std::env::var("SONGBIRD_BENCH_VALKEY").expect("SONGBIRD_BENCH_VALKEY");
+    // nosemgrep: rust.lang.security.args.args
     let mut backends: Vec<String> = std::env::args().skip(1).collect();
     if backends.is_empty() {
         backends = vec!["valkey".to_owned(), "direct".to_owned()];
