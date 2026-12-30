@@ -16,17 +16,19 @@
 //!   computer in the background looks at its groups instead ([`look_away`]).
 //! - An app that is put away is closed a moment later (`park` on iOS), and its phone then depends
 //!   on what it left. So on the way out it reads the groups once more and registers at once.
+//!   The messenger does one thing at a time, so an answer that was lost would hold that up: as
+//!   the app goes, no read or send waits longer than [`PATIENCE`], and what failed is tried again
+//!   until [`LEAVING`] is over. [`Wakes::put_away`] tells the app when it may close.
 //! - After a read that brought nothing new, the wake-up may have been the service's last one
 //!   before it dropped the address. Registrations older than a day are confirmed again then.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use songbird_app_core::mls::private::wake::{Registered, Renew};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::actor::Actor;
 use crate::core::Shared;
@@ -40,6 +42,13 @@ use crate::{chats, groups, wire};
 const IN_FRONT: Duration = Duration::from_secs(30);
 /// And away: the app may be closed any moment.
 const AWAY: Duration = Duration::from_secs(1);
+/// The most an app that is put away takes to leave its addresses.
+const LEAVING: Duration = Duration::from_secs(8);
+/// How long it waits for one answer meanwhile. Whatever was asked may have arrived all the same,
+/// as with any answer that is lost.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// Before the first of the tries again on the way out; each next one waits twice as long.
+const TRY_AGAIN: Duration = Duration::from_millis(250);
 /// Planned again at least this often, whatever the clock did.
 const LONGEST_SLEEP: Duration = Duration::from_mins(15);
 /// And at most this often.
@@ -62,7 +71,8 @@ pub(crate) fn push_key(endpoint: &Endpoint) -> Option<[u8; 32]> {
 #[derive(Debug)]
 pub(crate) struct Wakes {
     changed: Notify,
-    leaving: AtomicBool,
+    /// The app is being put away, and hasn't left its addresses yet.
+    leaving: watch::Sender<bool>,
     renew: Mutex<Renew>,
 }
 
@@ -70,8 +80,28 @@ impl Default for Wakes {
     fn default() -> Self {
         Self {
             changed: Notify::new(),
-            leaving: AtomicBool::new(false),
+            leaving: watch::Sender::new(false),
             renew: Mutex::new(Renew::No),
+        }
+    }
+}
+
+/// Whether the app is being put away, for what waits on the network meanwhile.
+#[derive(Debug, Clone)]
+pub(crate) struct Leaving(watch::Receiver<bool>);
+
+impl Leaving {
+    /// Ends when an answer that was asked for at `since` isn't worth waiting for any more.
+    /// Never, while the app stays.
+    pub(crate) async fn gives_up(mut self, since: tokio::time::Instant) {
+        loop {
+            if self.0.wait_for(|leaving| *leaving).await.is_err() {
+                std::future::pending::<()>().await; // nobody can say so any more
+            }
+            tokio::select! {
+                () = tokio::time::sleep_until(since + PATIENCE) => return,
+                _ = self.0.wait_for(|leaving| !*leaving) => {} // it is back
+            }
         }
     }
 }
@@ -84,8 +114,23 @@ impl Wakes {
 
     /// The app came to the front, or is being put away.
     pub(crate) fn moved(&self, in_front: bool) {
-        self.leaving.store(!in_front, Ordering::Relaxed);
+        self.leaving.send_replace(!in_front);
         self.changed();
+    }
+
+    /// Whether the app is being put away.
+    pub(crate) fn leaving(&self) -> Leaving {
+        Leaving(self.leaving.subscribe())
+    }
+
+    /// The app closes soon: leaves its addresses, once more if it did as it left the front (that
+    /// may be a while ago), and waits until that is done as well as it can be. At most a little
+    /// longer than [`LEAVING`].
+    pub(crate) async fn put_away(&self) {
+        let mut leaving = self.leaving.subscribe();
+        self.moved(false);
+        let done = leaving.wait_for(|leaving| !*leaving);
+        let _ = tokio::time::timeout(LEAVING + SHORTEST_SLEEP, done).await;
     }
 
     /// The groups were read; `news`: there was something new.
@@ -169,12 +214,12 @@ pub(crate) async fn plan(
 }
 
 /// Registers what is due. A group that turned out to be at another revision is read, so that
-/// the next plan is for the right one.
-pub(crate) async fn register(actor: &Actor, limit: &groups::Limit) {
+/// the next plan is for the right one. Answers whether nothing is left that is to go again.
+pub(crate) async fn register(actor: &Actor, limit: &groups::Limit) -> bool {
     let Ok(Ok(due)) = actor.with(|m| m.due_group_wakes(wire::now_ms())).await else {
-        return;
+        return false;
     };
-    let mut waiting = 0_u32;
+    let (mut waiting, mut stale) = (0_u32, false);
     for g in due {
         let l = limit.clone();
         let done = actor
@@ -191,15 +236,16 @@ pub(crate) async fn register(actor: &Actor, limit: &groups::Limit) {
         match done {
             Ok(Some(Registered::Yes)) => {}
             Ok(Some(Registered::Stale)) => {
-                groups::catch_up(actor, g, limit).await;
+                stale |= groups::catch_up(actor, g, limit).await;
             }
             Ok(Some(Registered::Later) | None) => waiting += 1,
-            Err(_) => return,
+            Err(_) => return false,
         }
     }
     if waiting > 0 {
         log::info!("group notifications: {waiting} registrations wait to go again");
     }
+    waiting == 0 && !stale
 }
 
 /// For a phone that was woken by an invitation, and is closed again soon: waits, within `limit`,
@@ -223,28 +269,30 @@ pub(crate) async fn follow_invitation(actor: &Actor, limit: &groups::Limit) -> b
 
 /// The app is being put away: what is still to register goes now, because there may be no later.
 /// Then a last look at the groups, for a change of members that wasn't read yet: the push for it
-/// came while the app was in front.
+/// came while the app was in front. What got no answer is tried again while there is time.
 ///
 /// What this phone still has to say, receipts above all, goes after that: it goes at the next
 /// wake-up too, but without its address there is none.
 async fn leave(actor: &Actor, records: &Records, views: &Views, key: [u8; 32]) {
-    let limit = groups::Limit::reads_only();
-    let mut news = true;
-    while std::mem::take(&mut news) {
-        let _ = plan(
-            actor,
-            archived(records, views),
-            key,
-            Duration::ZERO,
-            Renew::No,
-        )
-        .await;
-        register(actor, &limit).await;
-        news = groups::sync(actor, &limit).await;
+    let limit = groups::Limit::until(tokio::time::Instant::now() + LEAVING).reading();
+    let mut wait = TRY_AGAIN;
+    // Until it is done, or time is up, or the app is back in front.
+    while !limit.is_reached() && *views.wakes.leaving.borrow() {
+        let archived = archived(records, views);
+        let _ = plan(actor, archived, key, Duration::ZERO, Renew::No).await;
+        let registered = register(actor, &limit).await;
+        let (news, read) = groups::sync_once(actor, &limit).await;
         if news {
             views.touch();
+            continue; // perhaps a change of members: register for that one
         }
+        if registered && read {
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 2;
     }
+    views.wakes.leaving.send_replace(false);
     if groups::sync(actor, &groups::Limit::none()).await {
         views.touch();
     }
@@ -266,18 +314,27 @@ pub(crate) fn follow(shared: &Arc<Shared>, actor: &Actor, records: &Arc<Records>
             else {
                 return;
             };
-            if link.get() != Link::Connected {
+            // A lost answer often comes with a lost connection. An app on its way out can't wait
+            // for that one: what it leaves goes over connections of its own.
+            let leaving = *views.wakes.leaving.borrow();
+            let reachable = match link.get() {
+                Link::Connected => true,
+                Link::Connecting | Link::Retrying => leaving,
+                Link::Off | Link::Refused(_) => false,
+            };
+            if !reachable {
+                views.wakes.leaving.send_replace(false);
                 due = None; // the next connect reads the groups and asks again
                 continue;
             }
             if !matches!(actor.with(|m| m.has_push_address()).await, Ok(Ok(true))) {
                 // A computer, or notifications are off: nothing to register, and no reason to
                 // read the groups more often than the app does.
-                views.wakes.leaving.store(false, Ordering::Relaxed);
+                views.wakes.leaving.send_replace(false);
                 due = None;
                 continue;
             }
-            if views.wakes.leaving.swap(false, Ordering::Relaxed) {
+            if leaving {
                 leave(&actor, &records, &views, key).await;
             }
             register(&actor, &groups::Limit::none()).await;
@@ -417,6 +474,49 @@ mod tests {
         let mut e = Endpoint::public("songbird.chat");
         e.push_key = Some([7; 32]);
         assert_ne!(push_key(&e), Some([7; 32]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_app_on_its_way_out_gives_up_on_an_answer() {
+        let w = Wakes::default();
+        let since = tokio::time::Instant::now();
+        let mut answer = std::pin::pin!(w.leaving().gives_up(since));
+        let mut waits = async |secs| {
+            let time = Duration::from_secs(secs);
+            tokio::time::timeout(time, &mut answer).await.is_err()
+        };
+        assert!(waits(10).await, "in front it is waited for");
+        w.moved(false);
+        assert!(!waits(1).await, "it had its time");
+        // Asked for as it goes: it has a moment, and all its time again if the app comes back.
+        let mut answer = std::pin::pin!(w.leaving().gives_up(tokio::time::Instant::now()));
+        let mut waits = async |secs| {
+            let time = Duration::from_secs(secs);
+            tokio::time::timeout(time, &mut answer).await.is_err()
+        };
+        assert!(waits(2).await);
+        w.moved(true);
+        assert!(waits(10).await);
+        w.moved(false);
+        assert!(!waits(1).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_closes_when_its_addresses_are_left_or_its_time_is_up() {
+        let w = Arc::new(Wakes::default());
+        let left = Arc::clone(&w);
+        tokio::spawn(async move {
+            left.changed.notified().await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            left.leaving.send_replace(false);
+        });
+        let start = tokio::time::Instant::now();
+        w.put_away().await;
+        assert_eq!(start.elapsed().as_secs(), 4);
+        // Nobody leaves them now.
+        let start = tokio::time::Instant::now();
+        w.put_away().await;
+        assert!((8..10).contains(&start.elapsed().as_secs()));
     }
 
     #[test]

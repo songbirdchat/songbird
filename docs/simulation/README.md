@@ -109,9 +109,9 @@ These are how the product works now. The website says so where a visitor would r
 - An invitation that reaches an open connection just before the app closes, unread, wakes nobody. It
   is read at the next wake-up or when the app is opened. A delivery service that crashes forgets which
   mail it had just handed over.
-- An app writes to its groups one request at a time. If the answer to one is lost in the two seconds
-  before the app closes, right after a change of members, the phone may close without leaving its
-  address. It then comes back like one whose last wake-up was lost.
+- An app that is put away stays open until it has left its addresses, for two to eight seconds. If the
+  network is gone for all of that time, right after a change of members, the phone closes without
+  leaving its address. It then comes back like one whose last wake-up was lost.
 - Computers get no wake-ups. One whose app is behind other windows (`background`) looks at each group
   every 30 to 90 seconds.
 - Muting, stories and what a notice says are not modelled. The tests over real services cover them.

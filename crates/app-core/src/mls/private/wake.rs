@@ -146,8 +146,9 @@ impl<N: Net> Messenger<N> {
     }
 
     /// Plans what is left to register: each at a random moment `within` from `now_ms`, or
-    /// sooner if it was planned sooner. `quiet` says which groups get no address. Answers when
-    /// the first is due.
+    /// sooner if it was planned sooner. With no time left (`within` is zero) everything is due
+    /// now, also what a failed try put off. `quiet` says which groups get no address. Answers
+    /// when the first is due.
     ///
     /// # Errors
     /// The store fails.
@@ -308,8 +309,11 @@ fn plan(
                 .age_ms()
                 .is_some_and(|age| now_ms.saturating_sub(confirmed) >= age);
             let keep = match planned {
-                // Drawn once: a plan made again and again must not creep towards now.
-                Some(planned) => tries > 0 || planned <= now_ms.saturating_add(window),
+                // Drawn once: a plan made again and again must not creep towards now. A try
+                // that failed waits for its next one, unless there may be no later.
+                Some(planned) => {
+                    planned <= now_ms.saturating_add(window) || (tries > 0 && window > 0)
+                }
                 None => !renewed,
             };
             if keep {

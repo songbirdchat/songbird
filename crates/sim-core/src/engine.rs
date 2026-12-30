@@ -84,8 +84,14 @@ pub mod settings {
     /// for how long. Written later than that, they are told again (`handout::FRESH`).
     pub const INVITE_LOOK_MS: u64 = 1_000;
     pub const INVITE_FRESH_MS: u64 = 20_000;
-    /// How long a phone's app runs on after it is put away (`wentAway` on iOS).
+    /// How long a phone's app runs on after it is put away (`wentAway` on iOS), and at most, when
+    /// it couldn't leave its addresses yet (`group_wakes::LEAVING`).
     pub const LEAVING_MS: u64 = 2_000;
+    pub const LEAVING_MOST_MS: u64 = 8_000;
+    /// How long it waits for one answer meanwhile, and before it asks again
+    /// (`group_wakes::PATIENCE`, `TRY_AGAIN`).
+    pub const LEAVING_ANSWER_MS: u64 = 3_000;
+    pub const LEAVING_AGAIN_MS: u64 = 250;
     /// A device confirms its address again when it was woken and nothing was new, at most
     /// daily, or when its app is opened, at most weekly (`Renew`).
     pub const CONFIRM_WOKEN_MS: u64 = 24 * 3_600 * 1_000;
@@ -126,10 +132,11 @@ pub mod settings {
     pub const RESET_AFTER: u32 = 6;
 }
 use settings::{
-    ACK_DELAY_MS, ADDRESSES_LAST_MS, DRAIN_PAGE, IDLE_TIMEOUT_MS, KEYS_RETRY_MS, LEAVING_MS,
-    LINK_KBPS, LIVE_INBOX, MAX_UNACKED, NETWORK_RETRY_MS, REQUEST_DEADLINE_MS, RESET_AFTER,
-    RETRY_MS, ROUTE_MS, RTO_MS, SAFETY_SWEEP_MS, SAVE_MS, SLOW_SAVE_MS, SLOW_SAVE_ONE_IN,
-    SOCKET_ENVELOPES, STORE_MS, WRITE_TIMEOUT_MS,
+    ACK_DELAY_MS, ADDRESSES_LAST_MS, DRAIN_PAGE, IDLE_TIMEOUT_MS, KEYS_RETRY_MS, LEAVING_AGAIN_MS,
+    LEAVING_ANSWER_MS, LEAVING_MOST_MS, LEAVING_MS, LINK_KBPS, LIVE_INBOX, MAX_UNACKED,
+    NETWORK_RETRY_MS, REQUEST_DEADLINE_MS, RESET_AFTER, RETRY_MS, ROUTE_MS, RTO_MS,
+    SAFETY_SWEEP_MS, SAVE_MS, SLOW_SAVE_MS, SLOW_SAVE_ONE_IN, SOCKET_ENVELOPES, STORE_MS,
+    WRITE_TIMEOUT_MS,
 };
 
 /// What an envelope refers to: never ciphertext, and nothing the service model may read.
@@ -327,6 +334,8 @@ pub(crate) struct Device {
     pub(crate) woken_at: u64,
     /// It is being put away, and how long it may take over it.
     pub(crate) leaves_by: Option<u64>,
+    /// The groups it hasn't read since: it may not close yet.
+    pub(crate) to_read: BTreeSet<usize>,
     /// The pass is the phone's own look at its groups: no push, no connection, and nothing sent.
     pub(crate) looking: bool,
     /// A computer's app that isn't in front. It stays connected.
@@ -464,6 +473,7 @@ pub(crate) struct Request {
     dead: bool,
     life: u64,
     sent: u64,
+    at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -586,6 +596,15 @@ pub(crate) enum Task {
         device: usize,
         left: Left,
     },
+    /// An app on its way out has waited long enough for this answer.
+    Hurry {
+        request: usize,
+    },
+    /// It tries again what failed.
+    LeaveAgain {
+        device: usize,
+        life: u64,
+    },
     /// The device leaves its address with a group.
     Register {
         device: usize,
@@ -705,6 +724,8 @@ impl Task {
             | Self::LatePush { .. }
             | Self::Handover { .. }
             | Self::Register { .. }
+            | Self::Hurry { .. }
+            | Self::LeaveAgain { .. }
             | Self::AddressesEnd { .. }
             | Self::PassEnd { .. }
             | Self::AgainPiece { .. }
@@ -757,6 +778,8 @@ pub enum Defect {
     KeysComeAfter,
     /// Mail handed to an app as it closes counts as arrived: nobody is woken for it.
     ForgetsClosing,
+    /// An app that is put away goes on waiting for an answer that was lost, and closes over it.
+    WaitsAsItCloses,
 }
 
 /// A running world. Cloning it is a checkpoint.
@@ -892,6 +915,7 @@ impl Engine {
                     heard_at: 0,
                     woken_at: 0,
                     leaves_by: None,
+                    to_read: BTreeSet::new(),
                     woken_again: false,
                     registers: BTreeSet::new(),
                     removed: false,
@@ -1847,8 +1871,12 @@ impl Engine {
     /// and leaves its address where it hasn't yet, because nothing of it runs afterwards.
     fn suspend(&mut self, d: usize, cause: u64) {
         let dev = &mut self.devices[d];
-        let groups = dev.disk.groups.values().any(|m| m.active);
-        if !dev.connected || !groups || dev.pass {
+        let groups: BTreeSet<usize> = (dev.disk.groups.iter())
+            .filter(|(_, m)| m.active)
+            .map(|(g, _)| *g)
+            .collect();
+        // A connection that is being made again doesn't matter: this goes over others.
+        if !(dev.connected || dev.link.up) || groups.is_empty() || dev.pass {
             dev.pass = false;
             self.put_away(d, cause);
             return;
@@ -1858,8 +1886,10 @@ impl Engine {
         dev.open = None;
         dev.woken_at = self.now;
         dev.leaves_by = Some(self.now + LEAVING_MS);
+        dev.to_read = groups;
         dev.registers.clear();
         dev.polls.clear();
+        self.hurry(d);
         self.sync_all(d, cause);
         self.pass_on(d);
     }
@@ -2854,6 +2884,7 @@ impl Engine {
                 self.next_sync(d);
             } else if !dev.syncs.is_empty() {
                 self.devices[d].syncs.clear();
+                self.leave_again(d);
                 if self.posts_waiting(d) {
                     self.try_later(d, NETWORK_RETRY_MS);
                 }
@@ -3016,11 +3047,54 @@ impl Engine {
             dead: false,
             life: self.devices[d].life,
             sent: cause,
+            at: self.now,
         });
         self.devices[d].request = Some(r);
         self.after(REQUEST_DEADLINE_MS, Task::Deadline { request: r });
+        self.hurry(d);
         if let Some(wait) = self.trip(d) {
             self.after(wait, Task::Request { request: r });
+        }
+    }
+
+    /// An app that is being put away doesn't wait long for a lost answer (`Leaving::gives_up`).
+    fn hurry(&mut self, d: usize) {
+        let Some(r) = self.devices[d].request else {
+            return;
+        };
+        // What the user asked for, such as a call or a new device, isn't cut short.
+        let asked = &self.requests[r];
+        if self.devices[d].leaves_by.is_none() || !matches!(asked.what, Ask::Log(_) | Ask::Send(_))
+        {
+            return;
+        }
+        #[cfg(feature = "planted-defects")]
+        if self.has(Defect::WaitsAsItCloses) {
+            return;
+        }
+        let wait = (asked.at + LEAVING_ANSWER_MS).saturating_sub(self.now);
+        self.after(wait.max(1), Task::Hurry { request: r });
+    }
+
+    /// Whether an app on its way out has something left to read or an address to leave.
+    pub(crate) fn has_to_stay(&self, d: usize) -> bool {
+        #[cfg(feature = "planted-defects")]
+        if self.has(Defect::WaitsAsItCloses) {
+            return false;
+        }
+        let dev = &self.devices[d];
+        let most = dev.woken_at + LEAVING_MOST_MS;
+        dev.leaves_by.is_some()
+            && self.now < most
+            && (!dev.to_read.is_empty()
+                || (dev.disk.groups.iter()).any(|(g, m)| m.active && self.owes_address(d, *g)))
+    }
+
+    /// What it couldn't read, or leave, on its way out goes again a moment later.
+    pub(crate) fn leave_again(&mut self, d: usize) {
+        if self.has_to_stay(d) {
+            let life = self.devices[d].life;
+            self.after(LEAVING_AGAIN_MS, Task::LeaveAgain { device: d, life });
         }
     }
 
@@ -4035,6 +4109,20 @@ impl Engine {
                 }
             }
             Task::AddressesEnd { group, since } => self.on_addresses_end(group, since),
+            Task::Hurry { request } => {
+                let d = self.requests[request].device;
+                if self.devices[d].request == Some(request) && self.devices[d].leaves_by.is_some() {
+                    self.fail_request(d, 0);
+                }
+            }
+            Task::LeaveAgain { device, life } => {
+                if self.devices[device].life == life
+                    && self.devices[device].sync.is_none()
+                    && self.has_to_stay(device)
+                {
+                    self.sync_all(device, 0);
+                }
+            }
             Task::Register {
                 device,
                 life,

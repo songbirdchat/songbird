@@ -159,6 +159,16 @@ impl Phone {
         closed
     }
 
+    /// The app is put away, as iOS does it: it has a moment, longer while it still leaves its
+    /// addresses, then its core stops.
+    pub async fn put_away(self) -> Closed {
+        tokio::join!(
+            self.core.put_away(),
+            tokio::time::sleep(Duration::from_secs(2))
+        );
+        self.close().await
+    }
+
     pub async fn start(name: &'static str, dir: PathBuf, endpoint: &Endpoint) -> Self {
         Self::start_with(name, dir, endpoint, None).await
     }
