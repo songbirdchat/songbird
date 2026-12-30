@@ -190,6 +190,8 @@ fn ci(level: &str) -> Result {
     step("TestFlight public key pins");
     run(Command::new("python3").arg("scripts/check-testflight-kt.py"))?;
     run(Command::new("python3").arg("scripts/test-testflight-kt.py"))?;
+    step("tester release script");
+    run(Command::new("python3").arg("scripts/test-release-testers.py"))?;
     step("rustfmt");
     run(cargo().args(["fmt", "--all", "--", "--check"]))?;
     step("clippy (pedantic + selected restriction lints, -D warnings)");
