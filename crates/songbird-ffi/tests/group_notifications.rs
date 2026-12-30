@@ -15,44 +15,15 @@ mod common;
 use common::{
     phone::{Closed, Phone},
     push::PushService,
-    random_key, servers, until,
+    random_key, servers,
 };
-use songbird_session::{Account, CoreEvent, Link, MUTED_ALWAYS, NoticeKind, Received};
-use std::sync::{Arc, Mutex};
+use songbird_session::{Account, CoreEvent, MUTED_ALWAYS, NoticeKind, Received};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
 
 type Token = [u8; 32];
 
 /// The queue of the push service is one for the whole machine: one test at a time reads it.
 static QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Ben's way to delivery. It can hold the next connection up.
-#[derive(Clone, Default)]
-struct Way {
-    hold_next: Arc<Mutex<Duration>>,
-}
-
-impl Way {
-    async fn to(&self, address: String) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let here = listener.local_addr().unwrap();
-        let hold_next = Arc::clone(&self.hold_next);
-        tokio::spawn(async move {
-            while let Ok((mut phone, _)) = listener.accept().await {
-                let held = std::mem::take(&mut *hold_next.lock().unwrap());
-                let address = address.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(held).await;
-                    if let Ok(mut server) = TcpStream::connect(address).await {
-                        let _ = tokio::io::copy_bidirectional(&mut phone, &mut server).await;
-                    }
-                });
-            }
-        });
-        here.to_string()
-    }
-}
 
 struct Trip {
     stack: common::Servers,
@@ -65,7 +36,6 @@ struct Trip {
     b: (Account, Token),
     c: (Account, Token),
     g: [u8; 16],
-    way: Way,
     _data: tempfile::TempDir,
     _turn: tokio::sync::MutexGuard<'static, ()>,
 }
@@ -86,11 +56,7 @@ async fn trip() -> Option<Trip> {
     let data = tempfile::tempdir().unwrap();
     let ep = &stack.endpoint;
     let (mut ana, _) = Phone::with_media("ana", data.path().join("a"), ep).await;
-    let way = Way::default();
-    // An account keeps the addresses it was made with.
-    let mut over = ep.clone();
-    over.ws_addr = way.to(over.ws_addr).await;
-    let mut ben = Phone::start("ben", data.path().join("b"), &over).await;
+    let mut ben = Phone::start("ben", data.path().join("b"), ep).await;
     let mut cara = Phone::start("cara", data.path().join("c"), ep).await;
     let suffix = format!(
         "{:x}",
@@ -137,7 +103,6 @@ async fn trip() -> Option<Trip> {
         b,
         c,
         g,
-        way,
         _data: data,
         _turn: turn,
     };
@@ -220,7 +185,7 @@ async fn a_server_that_fails_for_a_moment_costs_no_notice() {
     let endpoint = t.stack.endpoint.clone();
     let (shown, ()) = tokio::join!(t.ben.pass(&endpoint), async {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        t.stack.start_stopped().await;
+        t.stack.start_api().await;
     });
     let shown: Vec<_> = shown.unwrap().notices;
     let shown: Vec<_> = shown.into_iter().map(|n| n.notice.body).collect();
@@ -366,7 +331,7 @@ async fn a_phone_whose_last_wake_up_was_lost_comes_back_by_itself() {
     t.ben.pass(&t.stack.endpoint).await.unwrap();
     // A look that doesn't get through changes nothing, and the next one makes good for it.
     assert!(t.ben.look(&t.stack.endpoint).await.is_err());
-    t.stack.start_stopped().await;
+    t.stack.start_api().await;
     let b = t.push.count(t.b.1);
     t.post("did you see this").await;
     t.push.settles().await;
@@ -378,108 +343,6 @@ async fn a_phone_whose_last_wake_up_was_lost_comes_back_by_itself() {
     let again = t.ben.look(&t.stack.endpoint).await.unwrap().notices;
     assert_eq!(again, [], "shown once");
     says(&t.reaches(&t.ben, t.b.1, "welcome back").await, "welcome");
-    t.stop().await;
-}
-
-/// The one wake-up for a change of members never came, so its keys still lie in the mailbox. The
-/// phone's own look can't read on without them, and connects for them, and for nothing else.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_look_that_lacks_the_keys_of_a_change_fetches_them() {
-    let Some(mut t) = trip().await else { return };
-    let ep = t.stack.endpoint.clone();
-    let idle = t.ben.look(&ep).await.unwrap();
-    assert_eq!((idle.frames, idle.notices), (0, vec![]), "no connection");
-
-    let b = t.push.count(t.b.1);
-    let cara = vec![t.c.0.id];
-    t.ana.core.remove_members(t.g, cara).await.unwrap();
-    t.push.wakes(t.b.1, b, 20).await;
-    t.push.settles().await;
-    let b = t.push.count(t.b.1);
-    t.post("did you see this").await;
-    t.push.settles().await;
-    assert_eq!(t.push.count(t.b.1), b, "nobody has the phone's address");
-
-    // Delivery is down: the look finds nothing, and the next one makes good for it.
-    t.stack.stop_delivery();
-    assert_eq!(t.ben.look(&ep).await.unwrap().notices, []);
-    t.stack.start_stopped().await;
-    t.ana.core.reconnect().unwrap();
-
-    let found = t.ben.look(&ep).await.unwrap();
-    assert!(found.frames > 0, "it connected");
-    let bodies: Vec<_> = found.notices.into_iter().map(|n| n.notice.body).collect();
-    says(&bodies, "did you see this");
-
-    let again = t.ben.look(&ep).await.unwrap();
-    assert_eq!((again.frames, again.notices), (0, vec![]), "nothing lacks");
-    says(&t.reaches(&t.ben, t.b.1, "welcome back").await, "welcome");
-    t.stop().await;
-}
-
-/// The app comes to the front while its look is still connecting. The server keeps the newer
-/// connection of a device and turns the older one away for good, so the look must give up its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_app_that_opens_during_its_look_keeps_its_connection() {
-    let Some(mut t) = trip().await else { return };
-    let cara = vec![t.c.0.id];
-    t.ana.core.remove_members(t.g, cara).await.unwrap();
-    *t.way.hold_next.lock().unwrap() = Duration::from_secs(3);
-    let ben = t.ben.start_unconnected(&t.stack.endpoint).await;
-    let (_cut, never) = tokio::sync::watch::channel(false);
-    let opens = async {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let held = *t.way.hold_next.lock().unwrap();
-        assert_eq!(held, Duration::ZERO, "the look is connecting");
-        ben.core.reconnect().unwrap();
-        connected(&ben).await;
-    };
-    let (_, ()) = tokio::join!(ben.core.look(Duration::from_secs(20), never), opens);
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    assert_eq!(ben.core.link().get(), Link::Connected);
-    t.ben = ben.close().await;
-    t.push.settles().await;
-    says(&t.reaches(&t.ben, t.b.1, "still here").await, "still here");
-    t.stop().await;
-}
-
-async fn connected(phone: &Phone) {
-    until(&mut phone.core.link().changes(), 20, |l| {
-        (*l == Link::Connected).then_some(())
-    })
-    .await;
-}
-
-/// On Android the app itself looks, and may run on for a while. What it has to say waits all the
-/// same: Ana learns that her message arrived once the phone connects.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_app_that_only_looks_sends_no_receipts() {
-    let Some(mut t) = trip().await else { return };
-    let author = t.ana.core.account().get().unwrap().id;
-    let text = "dinner at eight".to_owned();
-    let sent = t.ana.core.send_text(t.g, text, None).await.unwrap();
-    let mut ben = t.ben.start_unconnected(&t.stack.endpoint).await;
-    let (_cut, never) = tokio::sync::watch::channel(false);
-    ben.core.look(Duration::from_secs(20), never).await.unwrap();
-    ben.event(5, |e| {
-        matches!(e, CoreEvent::Notice(n) if n.chat == t.g && n.body.contains("dinner"))
-            .then_some(())
-    })
-    .await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    let receipts = t.ana.core.receipts(author, sent).await.unwrap();
-    assert_eq!(receipts, [], "a look says nothing of its own");
-    assert_eq!(ben.core.link().get(), Link::Off);
-
-    ben.core.reconnect().unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while t.ana.core.receipts(author, sent).await.unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    })
-    .await
-    .expect("the receipt goes once the phone connects");
-    t.ben = ben.close().await;
     t.stop().await;
 }
 

@@ -18,8 +18,7 @@ use songbird_proto::control::DeviceMismatch;
 use songbird_proto::frame::SendStatus;
 
 use crate::engine::settings::{
-    AFTER_KEYS_MS, KEYS_MS, KEYS_RETRY_MS, PASS_BUDGET_MS, PASS_QUIET_MS, PUSH_KEPT_MS, PUSH_MS,
-    PUSH_WINDOW_MS,
+    KEYS_MS, KEYS_RETRY_MS, PASS_BUDGET_MS, PASS_QUIET_MS, PUSH_KEPT_MS, PUSH_MS, PUSH_WINDOW_MS,
 };
 use crate::engine::{
     App, Ask, Body, Chat, Engine, Left, Reply, Target, Task, device_id, device_of, ms,
@@ -349,15 +348,13 @@ impl Engine {
     }
 
     /// The phone gave the closed app a moment by itself (`Core::look`): it reads its groups and
-    /// leaves its address where it owes one. It sends nothing else, and connects only for the keys
-    /// of a change that it lacks ([`Self::on_pass_end`]).
+    /// leaves its address where it owes one. It doesn't connect, and sends nothing else.
     pub(crate) fn look_by_itself(&mut self, d: usize, cause: u64) {
         let dev = &mut self.devices[d];
         dev.app = App::Running;
         dev.life += 1;
         dev.pass = true;
         dev.looking = true;
-        dev.errand = false;
         dev.woken_at = self.now;
         let id = self.see_at(Kind::Looked, d, &[cause], |_| {});
         self.sync_all(d, id);
@@ -401,26 +398,10 @@ impl Engine {
         if !dev.pass || self.now < dev.heard_at + PASS_QUIET_MS {
             return;
         }
-        let reads = dev.request.is_some() || dev.sync.is_some() || !dev.syncs.is_empty();
-        if dev.looking
-            && !dev.errand
-            && !reads
-            && self.now < dev.woken_at + PASS_BUDGET_MS - AFTER_KEYS_MS
-            && self.lacks_keys(d)
-        {
-            // Once it has read on, it leaves its address as after any read.
-            self.devices[d].errand = true;
-            self.devices[d].registers.clear();
-            self.new_client(d, 0);
-            self.pass_on(d);
-            return;
-        }
-        let connects = if dev.looking {
-            dev.errand && !dev.connected
-        } else {
-            !dev.connected || dev.receipts_waiting()
-        };
-        let busy = connects || reads;
+        let busy = (!dev.looking && (!dev.connected || dev.receipts_waiting()))
+            || dev.request.is_some()
+            || dev.sync.is_some()
+            || !dev.syncs.is_empty();
         // It stays to leave its address or to see that it was added, for as long as it is given.
         let registers = (!dev.registers.is_empty() || self.invited_lately(d))
             && self.now < dev.woken_at + PASS_BUDGET_MS - PASS_QUIET_MS;

@@ -17,9 +17,8 @@ import kotlinx.coroutines.launch
 /**
  * A phone whose last wake-up was lost gets no other: its private groups no longer have its
  * address. So a few times a day, when Android lets it, Songbird reads its groups by itself, shows
- * what it missed and leaves its address again. The core connects only when it lacks the keys of a
- * change of members, and closes that connection itself. The job waits for a network and a battery
- * that isn't low.
+ * what it missed and leaves its address again. It doesn't connect for that (see [Away]), and the
+ * job waits for a network and a battery that isn't low.
  */
 object BackgroundLook {
     private const val JOB = 0x5b0c

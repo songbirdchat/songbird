@@ -3,7 +3,7 @@
   "id": "2026-12-29",
   "date": "2026-12-29",
   "build": {
-    "revision": "5a446f817ec883df05866704b04383167397794f",
+    "revision": "8b7c3f5922fb11c7c050aaeac070fca6e8121561",
     "modified": false,
     "engine": 1,
     "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
@@ -335,22 +335,13 @@
       "trace": "3ce1776a5df7026500e5e6be0cab249c"
     },
     {
-      "id": "the-keys-are-still-waiting",
-      "seed": "94",
-      "outcome": "passed",
-      "because": "every check held",
-      "events": 178,
-      "virtual_ms": 18065110,
-      "trace": "50608eff542d69cce705ea615a3e3bf4"
-    },
-    {
       "id": "the-last-wake-up-is-lost",
       "seed": "92",
       "outcome": "passed",
       "because": "every check held",
-      "events": 189,
-      "virtual_ms": 2178065499,
-      "trace": "759a91510918b59e530e24d449796c9b"
+      "events": 187,
+      "virtual_ms": 2178065180,
+      "trace": "f4e6ad13fc27fba210abcc904208d77e"
     },
     {
       "id": "the-store-is-out",
@@ -447,9 +438,9 @@
     "inconclusive": 0,
     "other": 0,
     "one_left_faulty": 32823,
-    "events": 71295405,
+    "events": 71295524,
     "virtual_hours": 9730,
-    "seeds_per_s": 4040,
+    "seeds_per_s": 4205,
     "threads": 18,
     "kinds": [
       90,
@@ -476,7 +467,7 @@
         0
       ],
       "bounded-in-flight": [
-        2080912,
+        2080910,
         0
       ],
       "closed-phone-woken": [
@@ -484,11 +475,11 @@
         0
       ],
       "honest-status": [
-        1481062,
+        1481060,
         0
       ],
       "log-in-order": [
-        16099822,
+        16099873,
         0
       ],
       "media-only-in-the-room": [
@@ -496,7 +487,7 @@
         0
       ],
       "newest-connection-wins": [
-        383091,
+        383093,
         0
       ],
       "no-silent-gap": [
@@ -508,7 +499,7 @@
         0
       ],
       "no-wider-audience": [
-        482971,
+        482970,
         0
       ],
       "one-call-at-a-time": [
@@ -520,11 +511,11 @@
         0
       ],
       "one-copy": [
-        4398265,
+        4398258,
         0
       ],
       "one-entry-per-slot": [
-        18526444,
+        18526502,
         0
       ],
       "only-listed-devices": [
@@ -540,15 +531,15 @@
         0
       ],
       "read-receipts-off": [
-        269458,
+        269456,
         0
       ],
       "retention": [
-        18180734,
+        18180783,
         0
       ],
       "right-audience": [
-        16099822,
+        16099873,
         0
       ],
       "saved-in-order": [
@@ -560,19 +551,19 @@
         0
       ],
       "shown-to-members": [
-        4398265,
+        4398258,
         0
       ],
       "status-forward": [
-        3862052,
+        3862047,
         0
       ],
       "store-first": [
-        5034858,
+        5034865,
         0
       ]
     },
-    "digest": "47be0b28a35d15fefa65185860af8de9"
+    "digest": "de75351190f810410feb6e5e45b7fc34"
   },
   "native": [
     {
@@ -678,7 +669,7 @@
       "suite": "app-core",
       "covers": "Encryption, groups, the encrypted store and the outbox of the apps.",
       "command": "cargo test -p songbird-app-core",
-      "passed": 200,
+      "passed": 199,
       "failed": 0,
       "skipped": 0,
       "note": ""
@@ -729,7 +720,7 @@
       "note": ""
     }
   ],
-  "same_in_browser": 40,
+  "same_in_browser": 39,
   "not_covered": [
     "Real phones, mobile networks and notifications from Apple or Google.",
     "Several machines, a rolling update, or a data centre that is cut off.",
@@ -737,5 +728,5 @@
     "Sound in calls. Only video frames were counted.",
     "Attacks on the encryption itself. That is the subject of the libraries’ own reviews, not of these tests."
   ],
-  "digest": "cd6c2fa2dcefb131ed328de945221459"
+  "digest": "ce1eac5726df59a1b3f85457cc6494f7"
 }

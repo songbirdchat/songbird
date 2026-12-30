@@ -105,8 +105,7 @@ These are how the product works now. The website says so where a visitor would r
   The rule `closed-phone-woken` says that a closed phone is woken for a message worth a notice, also
   one that was on its way as the app closed. It asks nothing of a phone whose own last wake-up was
   lost: that one looks by itself, and only the phone's system decides when. So a look is a command
-  (`look`), and nothing in a run counts on one. A look connects only when the phone lacks the keys of a
-  change.
+  (`look`), and nothing in a run counts on one.
 - Keys that reach an open connection just before the app closes, unread, wake nobody. They are read at
   the next wake-up or when the app is opened. A delivery service that crashes forgets which mail it
   had just handed over.

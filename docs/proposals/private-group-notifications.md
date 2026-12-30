@@ -97,11 +97,9 @@ maintainer approved **B to G**, which are built as described here, and declined 
 
 What building them showed:
 
-- D first made no connection to delivery, so it couldn't fetch the keys of a change that waited there.
-  The maintainer then approved one: a phone that looks connects **only when it lacks a group's keys**,
-  at most three times for each change. Delivery sees when such a phone connects. It takes and confirms
-  all mail that waits, and sends no receipts and nothing from its outbox.
-- Until then, a phone that looked could send delivery receipts for what it had read. It no longer does.
+- D makes no connection to delivery, because that would show delivery a closed phone coming by itself.
+  So it can't fetch keys that wait there. Letting it connect would close that last gap and needs its own
+  yes.
 - G covers mail with the server's stamp. A call's offer, or keys, handed over as an app closes don't
   bring a wake-up of their own, and a delivery node that crashes forgets its waits.
 - Services that were stopping dropped the wake-ups they still held back. They now queue them first.

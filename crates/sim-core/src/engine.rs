@@ -94,8 +94,6 @@ pub mod settings {
     pub const ADDRESSES_LAST_MS: u64 = 25 * 24 * 3_600 * 1_000;
     /// What the notification extension gives a pass.
     pub const PASS_BUDGET_MS: u64 = 20_000;
-    /// What a look leaves of it for reading on once it has the keys it lacked.
-    pub const AFTER_KEYS_MS: u64 = 5_000;
     /// `pass::QUIET`.
     pub const PASS_QUIET_MS: u64 = 800;
     /// `api.media.part_size`.
@@ -332,10 +330,8 @@ pub(crate) struct Device {
     pub(crate) woken_at: u64,
     /// It is being put away, and how long it may take over it.
     pub(crate) leaves_by: Option<u64>,
-    /// The pass is the phone's own look at its groups: no push, and nothing sent.
+    /// The pass is the phone's own look at its groups: no push, no connection, and nothing sent.
     pub(crate) looking: bool,
-    /// The look lacked the keys of a change, and connects for them.
-    pub(crate) errand: bool,
     /// A computer's app that isn't in front. It stays connected.
     pub(crate) behind: bool,
     /// Another push came during the pass: one more follows it.
@@ -894,7 +890,6 @@ impl Engine {
                     polls: BTreeSet::new(),
                     pass: false,
                     looking: false,
-                    errand: false,
                     behind: false,
                     heard_at: 0,
                     woken_at: 0,
@@ -2093,9 +2088,6 @@ impl Engine {
                 // `CoreInbox::connected`: the outbox, then the receipts waiting.
                 self.devices[d].outbox_wait = None;
                 self.pass_on(d);
-                if self.devices[d].looking {
-                    self.keys_fetched(d);
-                }
                 let whole = !self.devices[d].pass;
                 if whole {
                     self.try_again(d, id);
@@ -2544,9 +2536,7 @@ impl Engine {
     }
 
     fn send_receipts_soon(&mut self, d: usize) {
-        // What a look has to say waits until the app connects.
-        let dev = &self.devices[d];
-        if dev.receipts_due || dev.disk.receipts.is_empty() || dev.looking {
+        if self.devices[d].receipts_due || self.devices[d].disk.receipts.is_empty() {
             return;
         }
         self.devices[d].receipts_due = true;

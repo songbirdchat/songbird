@@ -149,10 +149,6 @@ pub struct KeysWaiting {
     pub came: u64,
 }
 
-/// How often a device that nothing woke connects for the keys of one change: they are in its
-/// mailbox before the change is made, unless the mailbox was full then.
-const FETCHES: u8 = 3;
-
 /// What a member's device sent for a change.
 struct Supplement {
     row: i64,
@@ -185,56 +181,6 @@ impl<N: Net> Messenger<N> {
         db(rows.collect())
     }
 
-    /// Whether the log of a group has a change that this device has no keys for, and it is worth
-    /// connecting for them. `silent` says which groups may wait until the app is opened.
-    ///
-    /// # Errors
-    /// Storage.
-    pub fn private_keys_missing(&self, silent: impl Fn(&Id) -> bool) -> Result<bool> {
-        for g in self.private_group_ids()? {
-            if !silent(&g)
-                && !self.closed_to_wakes(g)?
-                && self.missing(g)?.is_some_and(|tries| tries < FETCHES)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// This device connected and took what waited: what is missing now wasn't there.
-    ///
-    /// # Errors
-    /// Storage.
-    pub fn private_keys_fetched(&self) -> Result<()> {
-        for g in self.private_group_ids()? {
-            if let Some(tries) = self.missing(g)? {
-                self.set_missing(g, tries.saturating_add(1))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// How often this device connected for the keys that `g`'s next change lacks, if it lacks
-    /// any.
-    fn missing(&self, g: Id) -> Result<Option<u8>> {
-        let Some(saved) = self.store.secret(&missing_name(g))? else {
-            return Ok(None);
-        };
-        let mut r = Reader::new(&saved);
-        let (after, tries) = (r.u64()?, r.u8()?);
-        r.finish()?;
-        let seq = Checkpoint::load(g, &self.store)?.checkpoint.seq;
-        Ok((after == seq).then_some(tries))
-    }
-
-    fn set_missing(&self, g: Id, tries: u8) -> Result<()> {
-        let seq = Checkpoint::load(g, &self.store)?.checkpoint.seq;
-        let mut saved = seq.to_be_bytes().to_vec();
-        saved.push(tries);
-        self.store.put_secret(&missing_name(g), &saved)
-    }
-
     /// Whether keys or an invitation came in the last minute, and not yet the change that goes
     /// with them.
     ///
@@ -248,11 +194,6 @@ impl<N: Net> Messenger<N> {
                 .iter()
                 .any(|waiting| waiting.came >= since))
     }
-}
-
-/// The place after which a change lacks its keys, and how often this device connected for them.
-fn missing_name(g: Id) -> String {
-    format!("pg1-missing-{}", hex(&g))
 }
 
 /// Drops the keys that can't be for any change after `epoch`: those of a change that was made
@@ -319,7 +260,6 @@ pub(super) fn retire(
         format!("pg1-retire-{}", hex(&g)),
         gap::name(g),
         gap::seen_name(g),
-        missing_name(g),
         again_name(g),
     ] {
         db(tx.execute("DELETE FROM meta WHERE key=?1", [format!("s.{k}")]))?;
@@ -620,9 +560,6 @@ impl<N: Net> Messenger<N> {
                     if !self.own_change(g, &record)?
                         && !self.apply_control(g, &state, &dir, &record)?
                     {
-                        if self.missing(g)?.is_none() {
-                            self.set_missing(g, 0)?;
-                        }
                         return Ok(Next::WaitingForGrant);
                     }
                     if !self.has_private_group(g)? {

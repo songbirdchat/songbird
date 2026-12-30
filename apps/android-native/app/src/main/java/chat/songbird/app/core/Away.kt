@@ -15,8 +15,8 @@ import chat.songbird.app.location.LiveLocation
  * location keeps the connection; a push's wake closes it again once it has fetched.
  *
  * A process the system starts doesn't connect at once either: it may be here only to look at the
- * groups ([BackgroundLook]), which makes its own connection if it needs one. It does once the app
- * opens or a push came, or a moment later for whatever else started it.
+ * groups ([BackgroundLook]), which needs no connection. It does once the app opens or a push
+ * came, or a moment later for whatever else started it.
  */
 object Away {
     /** How long after leaving the screen the connection closes (what's in flight goes first). */

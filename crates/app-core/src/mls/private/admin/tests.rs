@@ -514,46 +514,6 @@ fn a_new_group_survives_a_phone_that_dies_with_an_open_invitation() {
     }
 }
 
-/// A phone that looks by itself connects for the keys of a change that it can't read on without:
-/// a few times, not for ever, and not for a group that may wait.
-#[test]
-fn missing_keys_are_fetched_a_few_times_for_each_change() {
-    let w = group();
-    let [ana, _, cy, di, _] = five(&w);
-    let missing = |but: bool| cy.with(|m| m.private_keys_missing(|_| but).unwrap());
-    let look = || cy.with(|m| run(m.look_at_private_group(G)).unwrap());
-    look();
-    assert!(!missing(false), "nothing changed");
-
-    w.server.full.borrow_mut().insert(cy.device);
-    ana.with(|m| run(m.remove_members(&G, &[di.account])))
-        .unwrap();
-    look();
-    assert!(missing(false));
-    assert!(!missing(true), "archived");
-    for _ in 0..3 {
-        cy.restart();
-        look();
-        assert!(missing(false));
-        cy.with(|m| m.private_keys_fetched()).unwrap();
-    }
-    look();
-    assert!(!missing(false), "they aren't there");
-
-    // They came after all, and the next change is a new one.
-    w.server.full.borrow_mut().clear();
-    ana.with(|m| {
-        let all = "UPDATE pg1_late SET next=0";
-        m.store.db_ref().execute(all, []).unwrap();
-    });
-    w.settle();
-    assert!(!missing(false));
-    w.server.full.borrow_mut().insert(cy.device);
-    ana.with(|m| run(m.add_members(&G, &[di.account]))).unwrap();
-    look();
-    assert!(missing(false));
-}
-
 #[test]
 fn while_the_service_takes_no_packet_at_all_the_change_waits() {
     let w = group();
@@ -616,4 +576,32 @@ fn someone_let_in_by_link_joins_however_the_admins_phone_dies() {
     w.settle();
     assert!(eva.in_group());
     goes_on(&w, "let in");
+}
+
+/// Cy and Di haven't accepted Bo, so no server takes a packet from him to them. They are all in
+/// the group, and follow what he changes there.
+#[test]
+fn a_change_by_an_admin_who_is_a_stranger_reaches_everyone() {
+    for kind in [Kind::Promote, Kind::Add, Kind::Remove] {
+        let w = group();
+        let [ana, bo, cy, di, eva] = five(&w);
+        let strangers = [cy.device, di.device];
+        w.server.refuses.borrow_mut().extend(strangers);
+        change(bo, kind, &w).unwrap();
+        bo.say("after the change").unwrap();
+        w.settle();
+        assert!(cy.has_read("after the change"), "{kind:?}");
+        agree(&[ana, bo, cy]);
+        assert_eq!(eva.in_group(), matches!(kind, Kind::Add));
+        assert_eq!(di.in_group(), !matches!(kind, Kind::Remove));
+        if matches!(kind, Kind::Promote) {
+            // Cy has the keys of an admin, and uses them.
+            cy.with(|m| run(m.remove_members(&G, &[di.account])))
+                .unwrap();
+            w.settle();
+            assert!(!di.in_group());
+        }
+        w.server.refuses.borrow_mut().clear();
+        goes_on(&w, "after a stranger's change");
+    }
 }

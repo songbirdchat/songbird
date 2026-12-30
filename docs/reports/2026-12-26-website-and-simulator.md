@@ -91,8 +91,6 @@ Found while the gaps below were closed, on 2026-12-29:
 | --- | --- |
 | `app-core/messenger.rs` | A device linked moments ago could go silent for one's other device: the server didn't know it yet, and the phone threw away the session that its messages come on. Seen as 3 of 20 calls that didn't move to the new device, but it lost any message. 20 of 20 since |
 | `session/groups.rs`, `group_wakes.rs` | A closed phone that was woken while the server failed for a moment took that for "nothing new" and showed nothing. It repeats the failed reads within the same wake-up |
-| `session/pass.rs`, `core.rs` | A phone that looked by itself couldn't follow a change whose keys waited in its mailbox. It connects for those, at most three times for each change. A look could also send delivery receipts; it sends none |
-| `client/lib.rs` | A client that was stopped while it connected went on, and could close the newer connection of its own device for good. It hangs up at once |
 | `session/group_wakes.rs` | An app closed right after sending had not left its address for wake-ups yet |
 | `apps/ios-native` | A voice message went on recording after the finger lifted |
 | Story viewer, all apps | A clip shorter than the moment that counts as a view was never counted |
@@ -120,12 +118,12 @@ The simulator shows these and the website says so. They are decisions for the ma
   ([how](../proposals/unfinished-member-change.md)).
 
 What was left of the first point was decided and built the same day
-([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with four more
+([what and why](../proposals/private-group-notifications.md#decided-on-2026-12-29)), with three more
 scenarios and one more planted mistake.
 
-Checked again on 2026-12-29 with all of it: 40 of 40 scenarios, the same bytes natively and as
+Checked again on 2026-12-29 with all of it: 39 of 39 scenarios, the same bytes natively and as
 WebAssembly, 11 of 11 planted mistakes caught, and 100,000 random runs without a failure. Against the
-real services 857 tests passed and none failed. [The published run](../../apps/site/evidence/2026-12-29.json)
+real services 856 tests passed and none failed. [The published run](../../apps/site/evidence/2026-12-29.json)
 has the details.
 
 ## Gates
@@ -134,7 +132,7 @@ has the details.
 | --- | --- |
 | Shared Rust in the browser, one source, native = WebAssembly | Met |
 | Exact `lost-ack-one-copy` fixture: one hit, one copy, nothing left | Met, in the simulator and against the real programs |
-| 14 asked-for experiments, each forkable | Met: 19 experiments over 40 scenarios |
+| 14 asked-for experiments, each forkable | Met: 19 experiments over 39 scenarios |
 | A mistake turns the check red | Met: 11 planted mistakes, 22 false histories |
 | 100,000 random runs | Met, see above |
 | Real services with the durable stores | Met on one machine with Iggy, RustFS, Valkey and LiveKit, and since 2026-12-29 with SurrealDB on its durable store too |

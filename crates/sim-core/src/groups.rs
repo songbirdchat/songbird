@@ -93,8 +93,6 @@ pub(crate) struct Member {
     pub(crate) active: bool,
     /// It has said that it waits for a change's keys.
     waits_keys: bool,
-    /// How often a look connected for them.
-    fetches: u32,
     /// When it last knew that it had read everything.
     known_at: u64,
     /// What its chat says about messages that are gone.
@@ -116,9 +114,6 @@ pub(crate) enum Gap {
 /// Away for this long, an empty next slot may be one that was thrown away: a day less than the
 /// log keeps them.
 const AWAY_MS: u64 = 29 * 24 * 3_600 * 1_000;
-
-/// How often a look connects for the keys of one change.
-const FETCHES: u32 = 3;
 
 /// The slots after the next one that a device looks at, close together first.
 fn further(k: u64) -> Option<u64> {
@@ -260,7 +255,6 @@ impl Engine {
             seq: 0,
             active: true,
             waits_keys: false,
-            fetches: 0,
             known_at: 0,
             gap: None,
             registered: 1,
@@ -1264,19 +1258,6 @@ impl Engine {
         false
     }
 
-    /// Whether a look should connect for the keys of a change (`private_keys_missing`).
-    pub(crate) fn lacks_keys(&self, d: usize) -> bool {
-        let mut groups = self.devices[d].disk.groups.values();
-        groups.any(|m| m.active && m.gap.is_none() && m.waits_keys && m.fetches < FETCHES)
-    }
-
-    /// The look connected for them (`private_keys_fetched`).
-    pub(crate) fn keys_fetched(&mut self, d: usize) {
-        for m in self.devices[d].disk.groups.values_mut() {
-            m.fetches += u32::from(m.waits_keys);
-        }
-    }
-
     /// Moves to the epoch a verified change makes.
     fn follow(&mut self, d: usize, g: usize, packet: &Packet, cause: u64) {
         let now = packet.members.clone();
@@ -1290,7 +1271,6 @@ impl Engine {
         keys.retain(|(x, epoch, _)| *x != g || *epoch > packet.epoch);
         if let Some(m) = self.devices[d].disk.groups.get_mut(&g) {
             m.waits_keys = false;
-            m.fetches = 0;
             m.active = now.leaves.contains(&d);
         }
         // A call's room is for the members it began with.

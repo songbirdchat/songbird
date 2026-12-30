@@ -123,8 +123,7 @@ ${summary(last)}
 <li>When the phone of whoever changed a group’s members died in the middle of it, the group waited until that phone was back. Everyone now gets the new keys first, and the change is made last.</li>
 <li>A phone whose app was closed just as it caught up with a group could stay silent for that group until it was opened again.</li>
 <li>A message that arrived in the moment an app closed gave no notice. The phone is now woken for it a few seconds later.</li>
-<li>A phone whose last wake-up for a group was lost stayed silent for that group. It now looks by itself a few times a day, when the phone allows it, and fetches the keys of a change it missed.</li>
-<li>An app that was opened while an earlier connection of its own was still being made could lose the new one for good.</li>
+<li>A phone whose last wake-up for a group was lost stayed silent for that group. It now looks by itself a few times a day, when the phone allows it.</li>
 <li>An older connection that was late could push out a newer one of the same device.</li>
 </ul>
 <p>These are fixed in the source of the last run above, each with a test that failed before.</p>
