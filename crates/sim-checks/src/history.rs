@@ -116,6 +116,8 @@ struct LogState {
 struct DeviceState {
     /// `seq` to (label, stored at, event).
     queued: BTreeMap<u64, (String, u64, u64)>,
+    /// What had been stored for it when it was removed.
+    had: BTreeSet<String>,
     /// `seq` to when the service throws it away, when it was asked to.
     lasts: BTreeMap<u64, u64>,
     /// Taken off its person's list. It may not know, and may still read a group's log, which
@@ -421,10 +423,12 @@ impl<'a> History<'a> {
                 if let Some(p) = &e.device {
                     let now = self.signed.get(p).cloned().unwrap_or_default();
                     let was = self.lists.insert(p.clone(), now.clone());
-                    // What waited for a removed device is thrown away.
+                    // What waited for a removed device is thrown away. What it has already, it
+                    // may still save.
                     for x in was.unwrap_or_default().difference(&now) {
                         if let Some(d) = self.devices.get_mut(x) {
-                            d.queued.clear();
+                            let waited = std::mem::take(&mut d.queued);
+                            d.had.extend(waited.into_values().map(|(label, ..)| label));
                             d.removed = true;
                         }
                     }
@@ -1226,9 +1230,8 @@ impl<'a> History<'a> {
             .is_some_and(|s| s.author == person_of(&e.actor));
         let stored_for = self.applied.contains(&(item.clone(), e.actor.clone()))
             || self.devices.get(&e.actor).is_some_and(|d| {
-                d.queued.values().any(|(l, _, _)| {
-                    *l == item || l.strip_suffix(":transcript") == Some(item.as_str())
-                })
+                let mut labels = d.queued.values().map(|(l, _, _)| l).chain(&d.had);
+                labels.any(|l| *l == item || l.strip_suffix(":transcript") == Some(item.as_str()))
             });
         self.hold(SHOWN, wrote || stored_for, e, || {
             (

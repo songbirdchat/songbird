@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "removed-as-it-saves",
+  "seed": "144157",
+  "world": "linked-pair",
+  "actions": [
+    {"at_ms": 0, "op": "send", "from": "mara.laptop", "to": "noa", "fixture": "campaign", "id": "m1"},
+    {"at_ms": 1476, "op": "send", "from": "noa.desktop", "to": "mara", "fixture": "campaign", "id": "m2"},
+    {"at_ms": 1476, "op": "send", "from": "noa.desktop", "to": "mara", "fixture": "campaign", "id": "m3"},
+    {"at_ms": 1694, "op": "disconnect", "device": "mara.laptop"},
+    {"at_ms": 1694, "op": "revoke", "by": "mara.phone", "device": "mara.laptop"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 3, "messages_on_mara_laptop": 3}
+}

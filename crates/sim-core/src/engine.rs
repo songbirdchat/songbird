@@ -1508,7 +1508,11 @@ impl Engine {
                 self.see_at(Kind::Behind, d, &[cause], |_| {});
             }
             Command::Look { device } => self.look_by_itself(self.dev(device), cause),
-            Command::Resume { device } if self.devices[self.dev(device)].behind => {
+            // One on its way out was put away first: it opens again.
+            Command::Resume { device }
+                if self.devices[self.dev(device)].behind
+                    && !self.devices[self.dev(device)].pass =>
+            {
                 let d = self.dev(device);
                 self.devices[d].behind = false;
                 let id = self.see_at(Kind::Started, d, &[cause], |_| {});
@@ -1914,6 +1918,7 @@ impl Engine {
     fn start(&mut self, d: usize, cause: u64) {
         let id = self.see_at(Kind::Started, d, &[cause], |_| {});
         self.devices[d].app = App::Running;
+        self.devices[d].behind = false;
         self.devices[d].pass = false;
         self.devices[d].looking = false;
         self.devices[d].leaves_by = None;
