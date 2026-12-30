@@ -8,7 +8,7 @@
     {"at_ms": 0, "op": "suspend", "device": "mara.laptop"},
     {"at_ms": 0, "op": "background", "device": "mara.laptop"},
     {"at_ms": 0, "op": "resume", "device": "mara.laptop"},
-    {"at_ms": 112, "op": "send", "from": "mara.phone", "to": "notice-board", "fixture": "probe", "id": "probe"}
+    {"at_ms": 112, "op": "send", "from": "mara.phone", "to": "notice-board", "fixture": "platform-4", "id": "probe"}
   ],
   "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
   "expect": {"accepted_logical_sends": 1, "messages_on_mara_laptop": 1}

@@ -29,7 +29,7 @@ export const deviceName = (device: string) =>
   `${nameOf(personOf(device))}’s ${SHORT[device.split(".")[1] ?? ""] ?? "device"}`;
 export const deviceKind = (device: string) => KIND[device] ?? "phone";
 export const chatName = (chat: string) =>
-  chat === "platform-six" ? "Platform six" : chat === "rush-hour" ? "Rush hour" : nameOf(chat);
+  chat === "platform-six" ? "Platform six" : chat === "rush-hour" ? "Rush hour" : chat === "notice-board" ? "Notice board" : nameOf(chat);
 
 export const WORDS: Record<string, string> = {
   "under-the-clock": "Still meeting under the clock?",

@@ -117,7 +117,7 @@ export const EXPERIMENTS: Experiment[] = [
     id: "a-tap-on-the-shoulder", journey: "tunnel", title: "Put away", question: "Lia’s app is closed in her pocket. What wakes it?",
     setup: "Lia has put her phone away. Mara writes to her, and then to the group.",
     watch: ["A direct message wakes Lia’s phone for a moment. The wake-up itself says nothing.", "A group message wakes it too. The service has a sealed address for the phone, and can’t tell whose it is.", "A message that arrives just as the app closes isn’t forgotten: a few seconds later the phone is woken for it."],
-    scenario: "a-tap-on-the-shoulder", variants: [{ scenario: "a-tap-on-the-shoulder", name: "In her pocket" }, { scenario: "asleep-through-a-change", name: "The group changes meanwhile", chat: G }, { scenario: "put-away-mid-change", name: "Put away during the change", chat: G }, { scenario: "closed-as-it-catches-up", name: "Sami, just caught up", chat: G, device: "sami.phone" }, { scenario: "removed-while-closed", name: "Noa, taken out meanwhile", chat: G, device: "noa.phone" }, { scenario: "four-weeks-asleep", name: "Four weeks later", chat: G }, { scenario: "closed-too-soon", name: "Closed too soon" }, { scenario: "the-last-wake-up-is-lost", name: "The wake-up is lost", chat: G }, { scenario: "behind-other-windows", name: "Noa, behind other windows", chat: G, device: "noa.desktop" }], device: "lia.phone", chat: "mara", follow: "direct",
+    scenario: "a-tap-on-the-shoulder", variants: [{ scenario: "a-tap-on-the-shoulder", name: "In her pocket" }, { scenario: "asleep-through-a-change", name: "The group changes meanwhile", chat: G }, { scenario: "put-away-mid-change", name: "Put away during the change", chat: G }, { scenario: "closed-as-it-catches-up", name: "Sami, just caught up", chat: G, device: "sami.phone" }, { scenario: "removed-while-closed", name: "Noa, taken out meanwhile", chat: G, device: "noa.phone" }, { scenario: "four-weeks-asleep", name: "Four weeks later", chat: G }, { scenario: "closed-too-soon", name: "Closed too soon" }, { scenario: "slow-to-save", name: "Slow to save" }, { scenario: "the-last-wake-up-is-lost", name: "The wake-up is lost", chat: G }, { scenario: "behind-other-windows", name: "Noa, behind other windows", chat: G, device: "noa.desktop" }, { scenario: "away-and-back-at-once", name: "Mara, away and back at once", chat: "notice-board", device: "mara.laptop" }], device: "lia.phone", chat: "mara", follow: "direct",
   },
   {
     id: "missed-call", journey: "evening", title: "Missed call", question: "Mara calls while Lia is in the tunnel. Does the phone ring when she is out?",
@@ -148,8 +148,9 @@ export const EXPERIMENTS: Experiment[] = [
   {
     id: "lost-laptop", journey: "evening", title: "Lost laptop", question: "Sami’s laptop is gone. What does it still get?",
     setup: "Sami’s laptop has no signal. He removes it from his phone, and Mara writes to him and to the group.",
-    watch: ["Mara’s phone still names the old laptop: the service refuses that, and her phone reads the new list.", "The laptop gets neither message. When it connects again, it is signed out."],
-    scenario: "lost-laptop", device: "sami.laptop", chat: "mara", follow: "direct",
+    watch: ["Mara’s phone still names the old laptop: the service refuses that, and her phone reads the new list.", "The laptop gets neither message. When it connects again, it is signed out.", "Where only Mara writes, Sami’s phone may still ask her to take the laptop out of the group. The service sees that someone asked, not who or what."],
+    scenario: "lost-laptop", variants: [{ scenario: "lost-laptop", name: "Without a signal" }, { scenario: "removed-as-it-saves", name: "Mara’s, removed as it saves", chat: "noa", device: "mara.laptop" }, { scenario: "lost-where-only-one-writes", name: "Where only Mara writes", chat: "notice-board" }],
+    device: "sami.laptop", chat: "mara", follow: "direct",
   },
   {
     id: "start-again", journey: "evening", title: "Start again", question: "The app dies at the worst moment: just before it saves, and just after.",

@@ -6,7 +6,7 @@ import { ended } from "../story/tell";
 import { clock, fill, h, icon, keep, list, plural, say, span } from "../ui/dom";
 import { avatar, bust, groupAvatar } from "./faces";
 
-const GROUPS = new Set(["platform-six", "rush-hour"]);
+const GROUPS = new Set(["platform-six", "rush-hour", "notice-board"]);
 export const isGroup = (chat: string) => GROUPS.has(chat);
 const FRIENDS = ["mara", "lia", "sami", "noa"];
 

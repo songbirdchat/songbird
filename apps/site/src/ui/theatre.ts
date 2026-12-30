@@ -403,7 +403,7 @@ export class Theatre {
     this.#experiment = playing(s.id);
     this.#follow = s.actions.flatMap((a) => (a.op === "send" || a.op === "send_file" ? [a.id] : [])).at(-1);
     this.#device = s.world.startsWith("crowd") ? "traveller-0.phone" : "lia.phone";
-    this.#chat = s.world.startsWith("crowd") ? "rush-hour" : s.world.includes("six") || s.world === "new-laptop" ? G : "mara";
+    this.#chat = s.world.startsWith("crowd") ? "rush-hour" : s.world.includes("six") || s.world === "new-laptop" ? G : s.world === "notice-board" ? s.world : "mara";
     if (s.world === "linked-pair") this.#device = "noa.phone";
     await this.#open(s, "platform", "all");
     this.run.play();
