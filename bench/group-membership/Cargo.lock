@@ -5838,6 +5838,7 @@ name = "songbird-link"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
@@ -5865,6 +5866,7 @@ dependencies = [
  "songbird-router",
  "songbird-surreal",
  "songbird-types",
+ "songbird-valkey",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -5894,12 +5896,14 @@ dependencies = [
 name = "songbird-router"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "aws-lc-rs",
  "bytes",
  "futures-util",
  "hex",
  "papaya",
  "redis",
+ "songbird-link",
  "songbird-types",
  "songbird-valkey",
  "thiserror 2.0.21",
@@ -5933,6 +5937,7 @@ dependencies = [
  "arc-swap",
  "aws-lc-rs",
  "bytes",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
  "papaya",

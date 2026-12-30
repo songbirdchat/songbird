@@ -5635,6 +5635,7 @@ name = "songbird-link"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
