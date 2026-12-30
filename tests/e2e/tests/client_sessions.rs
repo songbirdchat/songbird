@@ -1385,13 +1385,20 @@ async fn a_denied_welcome_does_not_hide_the_group_or_block_another_invitation() 
     assert!(alice.core.private_invitations_pending(g).unwrap());
     receive_invite(&mut carol, g).await;
     assert!(!bob.core.in_group(&g).unwrap());
-    assert!(matches!(
-        alice.core.resume_private_group(g).await,
-        Err(songbird_app_core::Error::Server(404))
-    ));
+    // The group is there for the others. Bob's invitation waits, and trying again changes nothing.
+    alice.core.flush_queued().await.unwrap();
+    assert!(alice.core.private_invitations_pending(g).unwrap());
+    assert!(!bob.core.in_group(&g).unwrap());
+    // It goes out by itself once he has accepted her.
     share_access(&bob, &mut alice).await;
-    alice.core.resume_private_group(g).await.unwrap();
-    assert!(!alice.core.private_invitations_pending(g).unwrap());
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while alice.core.private_invitations_pending(g).unwrap() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            alice.core.flush_queued().await.unwrap();
+        }
+    })
+    .await
+    .expect("the invitation goes out");
     receive_invite(&mut bob, g).await;
     assert!(carol.core.in_group(&g).unwrap());
 }
