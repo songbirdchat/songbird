@@ -1,7 +1,7 @@
 //! The account registry in SurrealDB.
 //!
 //! Every change to accounts and devices raises the directory version and logs whose devices or
-//! send settings changed ([`directory`]), so delivery nodes follow it without reading it whole.
+//! send settings changed (`directory`), so delivery nodes follow it without reading it whole.
 //! The registry stores the fields listed in the threat model.
 //!
 //! | Table | Key | Holds | Gone |

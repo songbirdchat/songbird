@@ -64,7 +64,7 @@ pub enum Request {
     LagSome(Vec<DeviceId>),
     /// Any device may have missed one.
     LagAll,
-    /// The asking node (`origin`, its [`node_id`](super::node_id)) holds these devices now.
+    /// The asking node (`origin`, its `node_id`) holds these devices now.
     Takeover {
         /// Who asks.
         origin: u64,
