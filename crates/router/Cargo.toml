@@ -8,8 +8,10 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+songbird-link.workspace = true
 songbird-types.workspace = true
 songbird-valkey.workspace = true
+arc-swap.workspace = true
 bytes.workspace = true
 papaya.workspace = true
 redis.workspace = true
@@ -21,6 +23,7 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 
 [dev-dependencies]
+rcgen.workspace = true
 redis.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }

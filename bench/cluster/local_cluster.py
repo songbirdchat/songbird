@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Exercise real Songbird delivery processes on loopback. Requires local Podman.
+
+    local_cluster.py [valkey|direct]
+
+Three nodes routing over Valkey (default) or over node links serve steady traffic, then traffic
+while each node is restarted in turn, then while each is killed in turn, then a reconnect storm.
 Build songbird-admin, songbird-loadgen and songbird-delivery first. The pinned
 images from deploy/compose/compose.yaml must already be in the local image store.
 """
@@ -12,6 +17,7 @@ import secrets
 import signal
 import socket
 import subprocess as sp
+import sys
 import tempfile
 import time
 import urllib.request
@@ -50,7 +56,7 @@ def check(report, output, scenario):
 
 def ports():
     with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(2 + 3 * len(NODES))]
+        sockets = [stack.enter_context(socket.socket()) for _ in range(2 + 4 * len(NODES))]
         for sock in sockets:
             sock.bind((HOST, 0))
         return [sock.getsockname()[1] for sock in sockets]
@@ -83,9 +89,9 @@ def pod(stack, image, port, env, *args, iggy=False):
     return name
 
 
-def run(w, stack):
+def run(w, stack, router):
     iggy, vk, *links = ports()
-    node = {n: links[3*i:3*i+3] for i, n in enumerate(NODES)}
+    node = {n: links[4*i:4*i+4] for i, n in enumerate(NODES)}
 
     def addr(port):
         return f"{HOST}:{port}"
@@ -112,10 +118,14 @@ def run(w, stack):
     sp.run([BIN / "songbird-loadgen", "keys", "--devices", str(DEVICES),
             "--out", w / "keys"], check=True, stdout=sp.DEVNULL, timeout=30)
     procs = {}
-    for n, (listen, health, link) in node.items():
+    for n, (listen, health, link, routes) in node.items():
         name = f"delivery.{n}.songbird.internal"
         admin("issue", "--ca", w / "ca", "--name", name, "--san", name, "--out", w / n)
         (w / n / "mailbox").mkdir()
+        direct = f"""[delivery.router.direct]
+listen = "{addr(routes)}"
+advertise = "{addr(routes)}"
+""" if router == "direct" else ""
         (w / n / "node.toml").write_text(f"""
 [common]
 environment = "dev"
@@ -145,12 +155,12 @@ idempotency_secret = {{ file = "{w}/idempotency" }}
 key_dir = "{w}/{n}/mailbox"
 master_key = {{ file = "{w}/master" }}
 [delivery.router]
-backend = "valkey"
+backend = "{router}"
 [delivery.router.valkey]
 addr = "{addr(vk)}"
 pass = {{ file = "{w}/valkey" }}
 cluster_secret = {{ file = "{w}/cluster" }}
-[delivery.cluster]
+{direct}[delivery.cluster]
 node_name = "{name}"
 link_listen = "{addr(link)}"
 link_advertise = "{addr(link)}"
@@ -203,8 +213,22 @@ lease_ttl_ms = 3000
             time.sleep(.5)
         raise RuntimeError(f"expected all partitions leased across three nodes, got {counts}")
 
-    def load(scenario, seconds, rolling=False, previous=None):
-        path = w / ("rolling.json" if rolling else f"{scenario}.json")
+    def restart(n):
+        stop(procs[n])
+        if procs[n].returncode:
+            raise RuntimeError("delivery shutdown failed")
+        start(n)
+        return "restarted"
+
+    def kill(n):
+        procs[n].kill()
+        procs[n].wait()
+        start(n)
+        return "killed and started"
+
+    def load(scenario, seconds, disturb=None, previous=None):
+        name = disturb.__name__ if disturb else scenario
+        path = w / f"{name}.json"
         args = [BIN / "songbird-loadgen", "run", "--addr", ",".join(addr(p[0]) for p in node.values()),
                 "--seeds", w / "keys/seeds.txt", "--scenario", scenario, "--secs", str(seconds),
                 "--rate", "24", "--threads", "2", "--settle-secs", "30", "--json-out", path,
@@ -213,23 +237,20 @@ lease_ttl_ms = 3000
             args.extend(["--resume-from", w / f"{previous}.resume"])
         with sp.Popen(args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True) as loadgen:
             try:
-                if rolling:
+                if disturb:
                     time.sleep(3)
                     for n in NODES:
-                        stop(procs[n])
-                        if procs[n].returncode:
-                            raise RuntimeError("delivery shutdown failed")
-                        start(n)
+                        done = disturb(n)
                         if loadgen.poll() is not None:
-                            raise RuntimeError("traffic ended during restart")
-                        print(f"restarted {n}", flush=True)
+                            raise RuntimeError("traffic ended before the nodes were back")
+                        print(done, n, flush=True)
                         time.sleep(1)
                 output, _ = loadgen.communicate(timeout=seconds+60)
             finally:
                 stop(loadgen)
         if not path.exists():
             raise RuntimeError("load generator failed before checker")
-        check(json.loads(path.read_text()), output, "rolling" if rolling else scenario)
+        check(json.loads(path.read_text()), output, name)
         if loadgen.returncode:
             raise RuntimeError("load generator failed")
 
@@ -237,13 +258,18 @@ lease_ttl_ms = 3000
         start(n)
     leases()
     load("steady", 3)
-    load("steady", 24, rolling=True, previous="steady")
+    load("steady", 24, disturb=restart, previous="steady")
     leases()
-    load("storm", 6, previous="rolling")
+    load("steady", 40, disturb=kill, previous="restart")
+    leases()
+    load("storm", 6, previous="kill")
 
 
 if __name__ == "__main__":
+    chosen = sys.argv[1] if len(sys.argv) > 1 else "valkey"
+    if chosen not in ("valkey", "direct"):
+        sys.exit(__doc__)
     os.umask(0o077)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     with tempfile.TemporaryDirectory(prefix="songbird-cluster-") as tmp, ExitStack() as stack:
-        run(Path(tmp), stack)
+        run(Path(tmp), stack, chosen)

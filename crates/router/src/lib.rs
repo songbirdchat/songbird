@@ -12,14 +12,15 @@
 //!   then drains from the mailbox.
 //! - Ephemeral events go through a separate, smaller lane and are simply dropped when it is full.
 //!
-//! [`LocalRouter`] is process-local. Multiple nodes use the Valkey pub/sub router
-//! (one channel per device) behind the same trait.
+//! [`LocalRouter`] is process-local. Behind the same trait, several nodes reach each other's
+//! sessions directly over node links ([`direct`]) or through Valkey pub/sub ([`valkey`]).
 #![forbid(unsafe_code)]
 
 pub mod conn {
     //! The self-healing Valkey connection, now shared from `songbird-valkey`.
     pub use songbird_valkey::conn::ValkeyConn;
 }
+pub mod direct;
 pub mod valkey;
 
 use std::future::{Future, ready};
@@ -305,6 +306,26 @@ impl LocalRouter {
         }
     }
 
+    /// Marks `device`'s session lagged, if it is here, so it drains its mailbox.
+    pub fn lag(&self, device: &DeviceId) {
+        if let Some(h) = self.sessions.pin().get(device) {
+            h.signals.lag();
+        }
+    }
+
+    /// Every device held here, and when its connection was opened.
+    #[must_use]
+    pub fn holdings(&self) -> Vec<direct::wire::Holding> {
+        self.sessions
+            .pin()
+            .iter()
+            .map(|(device, h)| direct::wire::Holding {
+                device: *device,
+                opened_ms: h.opened.at_ms,
+            })
+            .collect()
+    }
+
     /// Whether a connection opened after `opened` holds `device` here.
     #[must_use]
     pub fn holds_newer(&self, device: &DeviceId, opened: Opened) -> bool {
@@ -333,6 +354,35 @@ impl LocalRouter {
             }
             papaya::Compute::Aborted(y) => y,
             _ => Yielded::Nothing,
+        }
+    }
+
+    pub(crate) fn route_now(&self, device: &DeviceId, live: Live) -> Routed {
+        let map = self.sessions.pin();
+        match map.get(device) {
+            None => Routed::Offline,
+            Some(h) => match h.live.try_send(live) {
+                Ok(()) => Routed::Queued,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    h.signals.lag();
+                    Routed::Lagged
+                }
+                // The session ended between lookup and send: it will detach; treat as offline.
+                Err(mpsc::error::TrySendError::Closed(_)) => Routed::Offline,
+            },
+        }
+    }
+
+    pub(crate) fn route_ephemeral_now(&self, device: &DeviceId, payload: Bytes) -> Routed {
+        let map = self.sessions.pin();
+        match map.get(device) {
+            None => Routed::Offline,
+            Some(h) => match h.ephemeral.try_send(payload) {
+                Ok(()) => Routed::Queued,
+                // Ephemeral events are dropped first under pressure and never trigger a drain.
+                Err(mpsc::error::TrySendError::Full(_)) => Routed::Lagged,
+                Err(mpsc::error::TrySendError::Closed(_)) => Routed::Offline,
+            },
         }
     }
 
@@ -393,20 +443,7 @@ impl Router for LocalRouter {
     }
 
     fn route(&self, device: &DeviceId, live: Live) -> impl Future<Output = Routed> + Send {
-        let map = self.sessions.pin();
-        let r = match map.get(device) {
-            None => Routed::Offline,
-            Some(h) => match h.live.try_send(live) {
-                Ok(()) => Routed::Queued,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    h.signals.lag();
-                    Routed::Lagged
-                }
-                // The session ended between lookup and send: it will detach; treat as offline.
-                Err(mpsc::error::TrySendError::Closed(_)) => Routed::Offline,
-            },
-        };
-        ready(r)
+        ready(self.route_now(device, live))
     }
 
     fn route_ephemeral(
@@ -414,17 +451,7 @@ impl Router for LocalRouter {
         device: &DeviceId,
         payload: Bytes,
     ) -> impl Future<Output = Routed> + Send {
-        let map = self.sessions.pin();
-        let r = match map.get(device) {
-            None => Routed::Offline,
-            Some(h) => match h.ephemeral.try_send(payload) {
-                Ok(()) => Routed::Queued,
-                // Ephemeral events are dropped first under pressure and never trigger a drain.
-                Err(mpsc::error::TrySendError::Full(_)) => Routed::Lagged,
-                Err(mpsc::error::TrySendError::Closed(_)) => Routed::Offline,
-            },
-        };
-        ready(r)
+        ready(self.route_ephemeral_now(device, payload))
     }
 
     fn close_everywhere(&self, device: &DeviceId) -> impl Future<Output = ()> + Send {
@@ -457,6 +484,19 @@ pub enum AnyRouter {
     Local(LocalRouter),
     /// Several nodes over Valkey; boxed, it is much larger than the local router.
     Valkey(Box<valkey::ValkeyRouter>),
+    /// Several nodes over node links.
+    Direct(direct::DirectRouter),
+}
+
+impl AnyRouter {
+    /// Tells the other nodes this one stops, after its last session ended.
+    pub async fn leave(&self) {
+        match self {
+            // Subscriptions end with the connection.
+            Self::Local(_) | Self::Valkey(_) => {}
+            Self::Direct(r) => r.leave().await,
+        }
+    }
 }
 
 impl Router for AnyRouter {
@@ -464,6 +504,7 @@ impl Router for AnyRouter {
         match self {
             Self::Local(r) => r.open(),
             Self::Valkey(r) => r.open(),
+            Self::Direct(r) => r.open(),
         }
     }
 
@@ -471,6 +512,7 @@ impl Router for AnyRouter {
         match self {
             Self::Local(r) => r.attach_opened(device, sizes, opened).await,
             Self::Valkey(r) => r.attach_opened(device, sizes, opened).await,
+            Self::Direct(r) => r.attach_opened(device, sizes, opened).await,
         }
     }
 
@@ -478,6 +520,7 @@ impl Router for AnyRouter {
         match self {
             Self::Local(r) => r.detach(device, conn).await,
             Self::Valkey(r) => r.detach(device, conn).await,
+            Self::Direct(r) => r.detach(device, conn).await,
         }
     }
 
@@ -485,6 +528,7 @@ impl Router for AnyRouter {
         match self {
             Self::Local(r) => r.close_everywhere(device).await,
             Self::Valkey(r) => r.close_everywhere(device).await,
+            Self::Direct(r) => r.close_everywhere(device).await,
         }
     }
 
@@ -492,6 +536,7 @@ impl Router for AnyRouter {
         match self {
             Self::Local(r) => r.route(device, live).await,
             Self::Valkey(r) => r.route(device, live).await,
+            Self::Direct(r) => r.route(device, live).await,
         }
     }
 
@@ -499,6 +544,7 @@ impl Router for AnyRouter {
         match self {
             Self::Local(r) => r.route_ephemeral(device, payload).await,
             Self::Valkey(r) => r.route_ephemeral(device, payload).await,
+            Self::Direct(r) => r.route_ephemeral(device, payload).await,
         }
     }
 }

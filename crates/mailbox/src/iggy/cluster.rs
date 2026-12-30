@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use songbird_link::{Handler, LinkClient, LinkStats, LinkTls};
+use songbird_valkey::members::{self, Beat};
 use tokio::sync::watch;
 
 use super::keys::{KeyFile, Replica};
@@ -336,14 +337,6 @@ impl Replicator for Peers {
     }
 }
 
-/// Keeps this node in the members set and lists the live ones, on Valkey's clock: returns
-/// whether this node was added (rather than renewed) and the members.
-const MEMBERS: &str = "local t = redis.call('time') \
-     local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) \
-     local added = redis.call('zadd', KEYS[1], string.format('%.0f', now + tonumber(ARGV[2])), ARGV[1]) \
-     redis.call('zremrangebyscore', KEYS[1], '-inf', '(' .. string.format('%.0f', now)) \
-     return {added, redis.call('zrangebyscore', KEYS[1], string.format('%.0f', now), '+inf')}";
-
 /// Renews the lease only if this node still holds it.
 const RENEW: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then \
      return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
@@ -619,24 +612,15 @@ impl Cluster {
     /// One round: heartbeat, then every partition's lease.
     async fn round(self: &Arc<Self>) {
         let me = self.peers.me.encode();
-        let listed: Result<(i64, Vec<String>), _> = self
-            .conn
-            .query(
-                redis::cmd("EVAL")
-                    .arg(MEMBERS)
-                    .arg(1)
-                    .arg(self.members_key())
-                    .arg(&me)
-                    .arg(self.ttl_ms()),
-            )
-            .await;
-        let Ok((added, members)) = listed else {
+        let Ok((beat, members)) =
+            members::beat(&self.conn, &self.members_key(), &me, self.ttl).await
+        else {
             // Valkey unreachable: keep running what this node owns; renewals resume when it is
             // back (a lease that lapses meanwhile is fenced by Iggy's epochs anyway).
             return;
         };
         let was_member = self.joined.swap(true, std::sync::atomic::Ordering::Relaxed);
-        if added == 1 && was_member {
+        if beat == Beat::Added && was_member {
             // Registered before, gone now: Valkey lost its data (or this node stalled for a
             // lease period). Owners may not have re-registered yet: nobody counts as dead for a
             // while.
@@ -1061,10 +1045,8 @@ impl Cluster {
         for p in 0..self.ctx.parts.count() {
             self.hand_over(p, &me, false).await;
         }
-        let _: Result<i64, _> = self
-            .conn
-            .query(redis::cmd("ZREM").arg(self.members_key()).arg(&me))
-            .await;
+        // Best effort: the entry lapses by itself.
+        let _ = members::leave(&self.conn, &self.members_key(), &me).await;
         let _ = self.stop.send(true);
     }
 

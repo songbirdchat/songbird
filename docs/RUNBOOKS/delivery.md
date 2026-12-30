@@ -67,6 +67,37 @@ code](../PROTOCOL.md#24-close-codes-and-reconnecting).
 - Every node needs the same `master_key`, `idempotency_secret`, `cluster_secret` and Iggy
   topic; certificates `delivery.<host>.songbird.internal` from the internal CA.
 
+## Routing between nodes
+
+`[delivery.router] backend` says how a stored envelope reaches a session on another node. Every
+delivery node, and `api` (`[api.send] router`), must use the same one.
+
+- `valkey`: each node subscribes to its devices' keyed channels; every envelope crosses Valkey.
+- `direct`: nodes ask each other over mutual TLS (`[delivery.router.direct] listen`, port 9213 in
+  deployments, open between the edge hosts). Valkey only lists which nodes are up. Needs
+  `[delivery.cluster]` for the certificate and for `senders = ["api."]`.
+
+**Changing it** needs every delivery node and `api` stopped at once: nodes on different backends
+do not reach each other, so a mixed cluster delivers across nodes only when a device next drains
+its mailbox (its reconnect, or the safety sweep). Nothing is lost.
+
+With `direct`:
+
+- **A node dies or is cut off**: the first send that asks it waits up to 500 ms, later ones do not
+  wait. Devices it held reconnect elsewhere. Each other node remembers which devices it could not
+  announce to there and says so when the node answers again; it keeps trying, at most a second
+  apart, while the node is listed or answers.
+- **Two nodes cannot reach each other, but others reach both**: a device that moved between the
+  two may keep its old session until they can talk again, and announcements may go to that one.
+  When they can, the old session closes and the new one drains. Check port 9213 and both nodes'
+  certificates.
+- **Valkey is down**: nodes that know each other keep routing. A node that starts meanwhile fails
+  to start; one that stops is forgotten once it does not answer.
+- **A new node** is known to the others within about half a second. Sends in that window to a
+  device already on it count as offline (a push wakes it), and it drains when they meet.
+- Log at start: `direct router joined peers=N`. `peers` below the number of other nodes means one
+  did not answer within 3 s of the start.
+
 ## Overload: connections refused (close 4101)
 
 - Detection: `connections_refused_total` rising; clients report 4101 with a retry hint.

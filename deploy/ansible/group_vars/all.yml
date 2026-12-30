@@ -122,6 +122,9 @@ livekit_valkey_maxmemory: 512mb
 
 # Fixed at topic creation. Must match across API and delivery for the topic's lifetime.
 songbird_mailbox_partitions: 64
+# How delivery nodes and api reach sessions on other nodes: valkey or direct. Changing it needs
+# all of them stopped at once (docs/RUNBOOKS/delivery.md, "Routing between nodes").
+songbird_router: valkey
 
 # Per-container file allowlists. Push has its own credential task.
 songbird_secret_files:

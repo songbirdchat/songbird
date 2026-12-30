@@ -1262,6 +1262,17 @@ impl Validate for AdminSettings {
     }
 }
 
+/// How `api` reaches the devices' sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendRouter {
+    /// Over Valkey pub/sub.
+    #[default]
+    Valkey,
+    /// Over node links to the delivery nodes.
+    Direct,
+}
+
 /// `[api.send]`: `PUT /v1/messages` through the shared send path. `api` owns no mailbox
 /// partition: it stores on each partition's owner over node links, admitted there for the store
 /// of a send only. Everything that must match the delivery nodes is named so.
@@ -1307,7 +1318,11 @@ pub struct SendSettings {
     pub key: SecretRef,
     /// PEM root of the internal CA.
     pub ca: PathBuf,
-    /// The router's Valkey (`[delivery.router.valkey]`): routing and the partition leases.
+    /// The delivery nodes' `router.backend`.
+    #[serde(default)]
+    pub router: SendRouter,
+    /// The router's Valkey (`[delivery.router.valkey]`): routing (or, with the direct router,
+    /// which nodes are up) and the partition leases.
     pub valkey: songbird_valkey::ValkeySettings,
     /// The router's cluster secret (64 hex characters).
     pub cluster_secret: SecretRef,

@@ -74,6 +74,7 @@ secret = { file = "/run/songbird/secrets/{{ feature }}_secret" }
 [api.reports]
 moderation_key = {{ secrets.moderation_public_key | to_json }}
 [api.send]
+router = {{ songbird_router | to_json }}
 {{ mailbox() }}
 cluster_secret = { file = "/run/songbird/secrets/cluster_secret" }
 franking_key = { file = "/run/songbird/secrets/franking_key" }
@@ -120,10 +121,15 @@ pass = { file = "/run/songbird/secrets/iggy_password" }
 key_dir = "/var/lib/songbird/mailbox-keys"
 master_key = { file = "/run/songbird/secrets/mailbox_master_key" }
 [delivery.router]
-backend = "valkey"
+backend = {{ songbird_router | to_json }}
 [delivery.router.valkey]
 {{ valkey() }}
 cluster_secret = { file = "/run/songbird/secrets/cluster_secret" }
+{% if songbird_router == 'direct' %}
+[delivery.router.direct]
+listen = "{{ private_ip }}:9213"
+advertise = "{{ private_ip }}:9213"
+{% endif %}
 [delivery.cluster]
 link_listen = "{{ private_ip }}:9211"
 link_advertise = "{{ private_ip }}:9211"

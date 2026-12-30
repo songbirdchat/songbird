@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use songbird_api::config::{ApiConfig, ApiSettings, SendSettings, TlsSettings};
+use songbird_api::config::{ApiConfig, ApiSettings, SendRouter, SendSettings, TlsSettings};
 use songbird_api::messages::{Messages, SendStack};
 use songbird_api::{ApiMetrics, App};
+use songbird_router::AnyRouter;
+use songbird_router::direct::{DirectRouter, members_key};
+use songbird_router::valkey::ValkeyRouter;
 use songbird_service::telemetry::Metrics;
 use songbird_service::{BoxError, Ctx, Service};
 use tokio::sync::watch;
@@ -96,7 +99,7 @@ async fn build_messages(
             partitions: s.partitions,
             idempotency_secret: *s.idempotency_secret.resolve_key32()?,
             timeout: Duration::from_millis(s.timeout_ms),
-            link_tls,
+            link_tls: link_tls.clone(),
             valkey: s.valkey.client()?,
             refresh: Duration::from_millis(s.lease_ttl_ms / 3),
         })
@@ -108,9 +111,15 @@ async fn build_messages(
         "send path: partition owners read"
     );
     let cluster_secret = *s.cluster_secret.resolve_key32()?;
-    let router =
-        songbird_router::valkey::ValkeyRouter::publisher(s.valkey.client()?, &cluster_secret)
-            .await?;
+    let router = match s.router {
+        SendRouter::Valkey => AnyRouter::Valkey(Box::new(
+            ValkeyRouter::publisher(s.valkey.client()?, &cluster_secret).await?,
+        )),
+        SendRouter::Direct => {
+            let members = members_key(&s.stream, &s.topic);
+            AnyRouter::Direct(DirectRouter::sender(link_tls, &members, s.valkey.client()?).await?)
+        }
+    };
     // The directory, followed like the delivery nodes follow it.
     let directory = Arc::new(songbird_send::LiveDirectory::from(
         songbird_send::Directory::from_registry(registry).await?,

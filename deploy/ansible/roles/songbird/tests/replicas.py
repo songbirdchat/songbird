@@ -20,7 +20,7 @@ roles = settings["songbird_services_by_role"]
 files = settings["songbird_secret_files"]
 
 
-def render(root, count, environment, invalid=None):
+def render(root, count, environment, invalid=None, router="valkey"):
     inventory = {}
     for i, role in enumerate(["data", "edge", "calls", "worker"]):
         size = (2 if invalid == "shared data host" else 1) if role == "data" else count
@@ -41,6 +41,7 @@ def render(root, count, environment, invalid=None):
         "ansible_python_interpreter": sys.executable,
         "songbird_env_kind": environment,
         "songbird_env": "stage",
+        "songbird_router": router,
         "songbird_kt_publisher": "worker-0",
         "livekit_valkey_host": "calls-0",
         "secrets": {
@@ -158,6 +159,7 @@ def render(root, count, environment, invalid=None):
                         f"ip saddr {source['private_ip']} ip daddr {inventory[role]['hosts'][host]['private_ip']} tcp dport 9211"
                         in nft
                     )
+                assert ("tcp dport 9213" in nft) == (router == "direct")
                 for source in inventory["worker"]["hosts"].values():
                     assert (
                         f"ip saddr {source['private_ip']} ip daddr {inventory[role]['hosts'][host]['private_ip']} tcp dport 9212"
@@ -212,7 +214,8 @@ def render(root, count, environment, invalid=None):
         for d in configs["delivery"]:
             for k in ("stream", "topic", "partitions", "idempotency_secret"):
                 assert api["send"][k] == d["mailbox"]["iggy"][k]
-            assert d["router"]["backend"] == "valkey"
+            assert d["router"]["backend"] == api["send"]["router"] == router
+            assert ("direct" in d["router"]) == (router == "direct")
             assert d["router"]["valkey"]["addr"] == api["send"]["valkey"]["addr"]
     for service in ("worker", "push", "api", "delivery"):
         assert all(
@@ -234,6 +237,8 @@ if __name__ == "__main__":
     for size, env in [(3, "staging"), (1, "production")]:
         with tempfile.TemporaryDirectory() as work:
             render(Path(work), size, env)
+        with tempfile.TemporaryDirectory() as work:
+            render(Path(work), size, env, router="direct")
     for reason in [
         "shared data host",
         "Duplicate private address",

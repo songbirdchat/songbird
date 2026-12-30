@@ -19,6 +19,7 @@ use songbird_mailbox::AnyMailbox;
 use songbird_mailbox::iggy::{ClusterConfig, IggyConfig, IggyConnection, IggyMailbox};
 use songbird_mailbox::memory::MemoryMailbox;
 use songbird_mailbox::surreal::{SurrealConfig, SurrealMailbox};
+use songbird_router::direct::{self, Address, DirectRouter};
 use songbird_router::valkey::{ValkeyRouter, ValkeyRouterConfig};
 use songbird_router::{AnyRouter, LocalRouter};
 use songbird_service::telemetry::Metrics;
@@ -38,7 +39,7 @@ struct Delivery {
     metrics: DeliveryMetrics,
     tls: Option<Arc<rustls::ServerConfig>>,
     store: Store,
-    route: Option<ValkeyRouterConfig>,
+    route: Route,
     /// The account registry and its poll interval.
     registry: Option<(songbird_surreal::Config, Duration)>,
     /// The job queue for push wake-ups: client, jobs secret, debounce.
@@ -100,10 +101,7 @@ fn cluster_config(
     c: &ClusterSettings,
     valkey: &ValkeyRouterSettings,
 ) -> Result<ClusterConfig, BoxError> {
-    let chain = std::fs::read(&c.cert_chain)?;
-    let key = c.key.resolve()?;
-    let ca = std::fs::read(&c.ca)?;
-    let link_tls = LinkTls::from_pem(&chain, key.expose().as_bytes(), &ca, &c.node_name)?;
+    let link_tls = link_tls(c)?;
     let conn = valkey_conn(valkey)?;
     Ok(ClusterConfig {
         node_name: c.node_name.clone(),
@@ -117,6 +115,54 @@ fn cluster_config(
         zone: c.zone.clone(),
         senders: c.senders.clone(),
     })
+}
+
+/// The router chosen by configuration, resolved before anything listens.
+enum Route {
+    Local,
+    Valkey(Box<ValkeyRouterConfig>),
+    Direct(Box<(direct::NodeConfig, redis::Client)>),
+}
+
+fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
+    let valkey = || d.router.valkey.as_ref().ok_or("router.valkey is required");
+    Ok(match d.router.backend {
+        RouterBackend::Local => Route::Local,
+        RouterBackend::Valkey => Route::Valkey(Box::new(router_config(valkey()?)?)),
+        RouterBackend::Direct => {
+            let c = d.cluster.as_ref().ok_or("cluster is required")?;
+            let at = d
+                .router
+                .direct
+                .as_ref()
+                .ok_or("router.direct is required")?;
+            let iggy = d.mailbox.iggy.as_ref().ok_or("mailbox.iggy is required")?;
+            let cfg = direct::NodeConfig {
+                listen: at.listen,
+                advertise: Address {
+                    name: c.node_name.clone(),
+                    addr: at.advertise,
+                },
+                tls: link_tls(c)?,
+                senders: c.senders.clone(),
+                members_key: direct::members_key(&iggy.stream, &iggy.topic),
+            };
+            Route::Direct(Box::new((cfg, valkey()?.connection().client()?)))
+        }
+    })
+}
+
+/// This node's identity on links to other nodes.
+fn link_tls(c: &ClusterSettings) -> Result<LinkTls, BoxError> {
+    let chain = std::fs::read(&c.cert_chain)?;
+    let key = c.key.resolve()?;
+    let ca = std::fs::read(&c.ca)?;
+    Ok(LinkTls::from_pem(
+        &chain,
+        key.expose().as_bytes(),
+        &ca,
+        &c.node_name,
+    )?)
 }
 
 /// The mailbox store chosen by configuration, resolved before anything listens.
@@ -259,15 +305,7 @@ impl Service for Delivery {
                 Store::Iggy(Box::new(cfg))
             }
         };
-        let route = match d.router.backend {
-            RouterBackend::Local => None,
-            RouterBackend::Valkey => Some(router_config(
-                d.router
-                    .valkey
-                    .as_ref()
-                    .ok_or("router.valkey is required")?,
-            )?),
-        };
+        let route = route(&d)?;
         let registry = d
             .registry
             .as_ref()
@@ -336,7 +374,7 @@ impl Service for Delivery {
             .spawn(open_mailbox(store, max_per_device, generation))
             .await??;
         tracing::info!(storage_threads, "mailbox runtime started");
-        // The router's subscriber tasks also live on the storage runtime.
+        // The router's own tasks also live on the storage runtime.
         let router = storage.handle().spawn(open_router(self.route)).await??;
         let cores = runtime.worker_count();
         // One listener per core on the same address: the kernel spreads connections.
@@ -537,6 +575,7 @@ impl Service for Delivery {
         {
             let _ = t.await;
         }
+        shared.router.leave().await;
         // Cluster mode: key stores written and replicated, leases released, so the standbys take
         // over at once instead of after a lease period.
         if let AnyMailbox::Iggy(m) = &shared.mailbox {
@@ -640,14 +679,20 @@ async fn open_mailbox(
     })
 }
 
-/// The configured router (Valkey: connected on the storage runtime, where its subscribers run).
-async fn open_router(cfg: Option<ValkeyRouterConfig>) -> Result<AnyRouter, BoxError> {
-    Ok(match cfg {
-        None => AnyRouter::Local(LocalRouter::new()),
-        Some(cfg) => {
-            let r = ValkeyRouter::connect(cfg).await?;
+/// Connects the configured router (on the storage runtime, where its tasks run).
+async fn open_router(route: Route) -> Result<AnyRouter, BoxError> {
+    Ok(match route {
+        Route::Local => AnyRouter::Local(LocalRouter::new()),
+        Route::Valkey(cfg) => {
+            let r = ValkeyRouter::connect(*cfg).await?;
             tracing::info!("valkey router connected");
             AnyRouter::Valkey(Box::new(r))
+        }
+        Route::Direct(direct) => {
+            let (cfg, valkey) = *direct;
+            let r = DirectRouter::node(cfg, valkey).await?;
+            tracing::info!(peers = r.peers_up(), "direct router joined");
+            AnyRouter::Direct(r)
         }
     })
 }

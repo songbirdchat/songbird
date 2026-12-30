@@ -15,6 +15,7 @@ songbird-proxy = { path = "../services/proxy" }
 songbird-proto = { path = "../crates/proto" }
 songbird-surreal = { path = "../crates/surreal" }
 songbird-mailbox = { path = "../crates/mailbox" }
+songbird-router = { path = "../crates/router" }
 songbird-pow = { path = "../crates/pow" }
 songbird-keys = { path = "../crates/keys" }
 songbird-akd = { path = "../crates/akd" }
@@ -81,6 +82,13 @@ bench = false
 [[bin]]
 name = "proto_server_frame"
 path = "fuzz_targets/proto_server_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "node_routes"
+path = "fuzz_targets/node_routes.rs"
 test = false
 doc = false
 bench = false

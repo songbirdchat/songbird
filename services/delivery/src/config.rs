@@ -98,19 +98,7 @@ impl Validate for DeliveryConfig {
                     );
                 }
             }
-            v.check(
-                d.router.backend == RouterBackend::Valkey,
-                "delivery.router.backend",
-                "must be valkey in staging and production",
-            );
-            v.check(
-                d.router
-                    .valkey
-                    .as_ref()
-                    .is_some_and(|s| s.tls_ca.is_some() && s.tls_cert.is_some()),
-                "delivery.router.valkey.tls_ca",
-                "and tls_cert are required in staging and production",
-            );
+            d.router.validate_deployed(v);
         }
         v.check(
             d.requests.is_none() || d.registry.is_some(),
@@ -367,6 +355,8 @@ pub enum RouterBackend {
     Local,
     /// Across nodes over Valkey pub/sub.
     Valkey,
+    /// Across nodes over node links; Valkey only says which nodes are up.
+    Direct,
 }
 
 /// `[delivery.router]`.
@@ -375,8 +365,32 @@ pub enum RouterBackend {
 pub struct RouterConfig {
     /// Backend.
     pub backend: RouterBackend,
-    /// Valkey settings (required for `valkey`).
+    /// Valkey settings (required for `valkey` and `direct`).
     pub valkey: Option<ValkeyRouterSettings>,
+    /// The route listener (required for `direct`).
+    pub direct: Option<DirectRouterSettings>,
+}
+
+/// `[delivery.router.direct]`: where other nodes ask this one about its sessions, as the
+/// identity of `[delivery.cluster]` and admitting its `senders`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectRouterSettings {
+    /// Where the listener binds (private address).
+    pub listen: SocketAddr,
+    /// The address other nodes and `api` reach it at.
+    pub advertise: SocketAddr,
+}
+
+impl Validate for DirectRouterSettings {
+    fn validate(&self, v: &mut Validator) {
+        v.check(
+            self.advertise.port() != 0
+                && songbird_types::config::is_internal_ip(self.advertise.ip()),
+            "advertise",
+            "must use a private or loopback address and a nonzero port",
+        );
+    }
 }
 
 /// `[delivery.router.valkey]`: Valkey sees only keyed channel names and sealed payloads
@@ -429,13 +443,46 @@ const fn default_subscribers() -> usize {
     4
 }
 
+impl RouterConfig {
+    /// What staging and production require on top.
+    fn validate_deployed(&self, v: &mut Validator) {
+        v.check(
+            self.backend != RouterBackend::Local,
+            "delivery.router.backend",
+            "must be valkey or direct in staging and production",
+        );
+        v.check(
+            self.valkey
+                .as_ref()
+                .is_some_and(|s| s.tls_ca.is_some() && s.tls_cert.is_some()),
+            "delivery.router.valkey.tls_ca",
+            "and tls_cert are required in staging and production",
+        );
+        v.check(
+            self.direct
+                .as_ref()
+                .is_none_or(|d| !d.advertise.ip().is_loopback()),
+            "delivery.router.direct.advertise",
+            "must be reachable from other delivery nodes",
+        );
+    }
+}
+
 impl Validate for RouterConfig {
     fn validate(&self, v: &mut Validator) {
         v.check(
-            self.backend != RouterBackend::Valkey || self.valkey.is_some(),
+            self.backend == RouterBackend::Local || self.valkey.is_some(),
             "valkey",
-            "is required for the valkey backend",
+            "is required for the valkey and direct backends",
         );
+        v.check(
+            (self.backend == RouterBackend::Direct) == self.direct.is_some(),
+            "direct",
+            "goes with the direct backend, and only with it",
+        );
+        if let Some(d) = &self.direct {
+            v.section("direct", d);
+        }
         if let Some(s) = &self.valkey {
             v.check(!s.addr.is_empty(), "valkey.addr", "must be host:port");
             v.check(
@@ -561,11 +608,21 @@ impl Validate for DeliverySettings {
                 "needs the iggy mailbox",
             );
             v.check(
-                self.router.backend == RouterBackend::Valkey,
+                self.router.valkey.is_some(),
                 "cluster",
-                "needs the valkey router (leases live there)",
+                "needs router.valkey (leases live there)",
+            );
+            v.check(
+                self.router.backend != RouterBackend::Local,
+                "cluster",
+                "needs a router that reaches the other nodes",
             );
         }
+        v.check(
+            self.router.backend != RouterBackend::Direct || self.cluster.is_some(),
+            "router.backend",
+            "direct needs cluster (this node's certificate and the services that send)",
+        );
     }
 }
 
@@ -1183,6 +1240,23 @@ mod tests {
         assert!(e.contains("delivery.directory.file"), "{e}");
         assert!(e.contains("delivery.cluster"), "{e}");
         assert!(e.contains("delivery.router.backend"), "{e}");
+    }
+
+    #[test]
+    fn the_direct_router_needs_its_listener_valkey_and_an_identity() {
+        let direct = "[delivery.router]\nbackend = \"direct\"\n";
+        let e = load(&(DEV.to_owned() + direct)).unwrap_err();
+        assert!(e.contains("delivery.router.valkey"), "{e}");
+        assert!(e.contains("delivery.router.direct"), "{e}");
+        assert!(e.contains("direct needs cluster"), "{e}");
+        let listener = "[delivery.router.direct]\nlisten = \"0.0.0.0:9213\"\n";
+        let public = direct.to_owned() + listener + "advertise = \"203.0.113.1:9213\"\n";
+        let e = load(&(DEV.to_owned() + &public)).unwrap_err();
+        assert!(e.contains("delivery.router.direct.advertise"), "{e}");
+        // A listener nobody would use is a mistake, not a default.
+        let unused = listener.to_owned() + "advertise = \"10.0.0.1:9213\"\n";
+        let e = load(&(DEV.to_owned() + &unused)).unwrap_err();
+        assert!(e.contains("goes with the direct backend"), "{e}");
     }
 
     #[test]
