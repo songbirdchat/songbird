@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 bytes.workspace = true
+futures-util.workspace = true
 songbird-types.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
