@@ -46,7 +46,7 @@ impl<M: Mailbox> Mailbox for Sharded<M> {
                     body: body.clone(),
                 },
             };
-            let part = StoreRequest { idempotency_key: req.idempotency_key, mls: req.mls, payload };
+            let part = StoreRequest { idempotency_key: req.idempotency_key, mls: req.mls, payload, expires_after: req.expires_after };
             futs.push((s, self.shards[s].store(part)));
         }
         for (s, f) in futs {
@@ -70,6 +70,17 @@ impl<M: Mailbox> Mailbox for Sharded<M> {
 
     async fn ack_up_to(&self, device: &DeviceId, up_to_seq: u64) -> Result<(), MailboxError> {
         self.shards[shard_of(device, self.shards.len())].ack_up_to(device, up_to_seq).await
+    }
+
+    async fn forget(&self, devices: &[DeviceId]) -> Result<(), MailboxError> {
+        for d in devices {
+            self.shards[shard_of(d, self.shards.len())].forget(&[*d]).await?;
+        }
+        Ok(())
+    }
+
+    async fn knows(&self, device: &DeviceId) -> Result<bool, MailboxError> {
+        self.shards[shard_of(device, self.shards.len())].knows(device).await
     }
 
     async fn expire_older_than(&self, _age: Duration) -> Result<u64, MailboxError> {
