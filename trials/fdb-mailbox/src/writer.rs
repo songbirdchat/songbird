@@ -12,12 +12,18 @@ use songbird_mailbox::{MailboxError, Payload, StoreOutcome, StoreRequest};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::layout::{Body, BodyId, Counter, Entry, Sent, Tag, number};
+use crate::lock::{BodyKey, Chain};
+use crate::xwing;
 use crate::{BUCKET_MS, Inner, now_ms, unavailable};
 
 type Outcome = Result<StoreOutcome, MailboxError>;
 
 /// Bytes gathered for one transaction (FoundationDB takes 10 MB, and is at its best below 1).
 const BATCH_BYTES: usize = 1 << 20;
+/// Devices a writer keeps a chain for (about 200 bytes each). Past it all begin again.
+const MAX_CHAINS: usize = 100_000;
+/// Chains one task begins: a fan-out to strangers is spread over the cores.
+const CHAINS_PER_TASK: usize = 64;
 /// Devices a writer remembers having noted.
 const MAX_NOTED: usize = 100_000;
 /// Keys, small values and conflict ranges of one entry, about.
@@ -50,6 +56,8 @@ struct Writer {
     batch: u64,
     /// The hour, and the devices a commit has noted in it.
     noted: (u64, HashSet<Tag>),
+    /// Each device's chain of message keys. Only here: never stored.
+    chains: HashMap<Tag, Chain>,
 }
 
 pub(crate) fn start(inner: Arc<Inner>) -> mpsc::Sender<Job> {
@@ -69,6 +77,7 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Job>) {
         id,
         batch: 0,
         noted: (0, HashSet::new()),
+        chains: HashMap::new(),
     };
     while let Some(first) = rx.recv().await {
         let mut bytes = first.bytes();
@@ -122,8 +131,8 @@ impl Writer {
         }
     }
 
-    async fn store(&self, jobs: &[Job]) -> Result<Vec<Outcome>, MailboxError> {
-        let inner = &self.inner;
+    async fn store(&mut self, jobs: &[Job]) -> Result<Vec<Outcome>, MailboxError> {
+        let inner = Arc::clone(&self.inner);
         let mut trx = inner.begin().map_err(unavailable)?;
         // What an earlier attempt answered, while its commit's outcome is unknown.
         let mut unsure: Option<Vec<Outcome>> = None;
@@ -133,6 +142,7 @@ impl Writer {
                 Ok(Some(outcomes)) => match trx.commit().await {
                     Ok(_) => {
                         inner.stats.commits.fetch_add(1, Ordering::Relaxed);
+                        self.stored(jobs, &outcomes);
                         return Ok(outcomes);
                     }
                     Err(e) => {
@@ -151,14 +161,76 @@ impl Writer {
         }
     }
 
+    /// The chains these messages use were stored with them.
+    fn stored(&mut self, jobs: &[Job], outcomes: &[Outcome]) {
+        for (job, outcome) in jobs.iter().zip(outcomes) {
+            if outcome.as_ref().is_ok_and(|o| !o.replayed) {
+                for d in &job.tags {
+                    if let Some(c) = self.chains.get_mut(d) {
+                        c.unstored = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Begins a chain for every device of the batch that has none, or whose chain is for a key
+    /// it has replaced or has too few steps left.
+    async fn begin_chains(
+        &mut self,
+        trx: &Transaction,
+        jobs: &[Job],
+        view: &View,
+    ) -> Result<(), FdbError> {
+        let mut steps: HashMap<Tag, u32> = HashMap::new();
+        for d in jobs.iter().flat_map(|j| &j.tags) {
+            *steps.entry(*d).or_default() += 1;
+        }
+        if self.chains.len() + steps.len() > MAX_CHAINS {
+            self.chains.clear();
+        }
+        let missing = steps.iter().filter(|(d, n)| {
+            let key = view.last.get(*d).map(|c| c.key);
+            let chain = self.chains.get(*d);
+            chain.is_none_or(|c| Some(c.to) != key || c.left() < **n)
+        });
+        let layout = &self.inner.layout;
+        let keys = try_join_all(missing.map(|(d, _)| async move {
+            // Its ID was read with the counter, so a replaced key makes the commit conflict.
+            let public = trx.get(&layout.key(b'P', &[d]), true).await?;
+            Ok::<_, FdbError>(public.map(|p| (*d, p.to_vec())))
+        }))
+        .await?;
+        let keys: Vec<_> = keys.into_iter().flatten().collect();
+        let tasks: Vec<_> = keys
+            .chunks(CHAINS_PER_TASK)
+            .map(|some| {
+                let some = some.to_vec();
+                tokio::task::spawn_blocking(move || {
+                    some.iter()
+                        .filter_map(|(d, value)| {
+                            let (public, _) = value.split_at_checked(xwing::PUBLIC)?;
+                            Some((*d, Chain::begin(public).ok()?))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for task in tasks {
+            // One that failed leaves its devices without a chain: their sends are refused.
+            self.chains.extend(task.await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     /// Reads what the batch needs and writes it; `None` if it is committed already.
     async fn attempt(
-        &self,
+        &mut self,
         trx: &Transaction,
         jobs: &[Job],
         look: bool,
     ) -> Result<Option<Vec<Outcome>>, FdbError> {
-        let inner = &self.inner;
+        let inner = Arc::clone(&self.inner);
         let marker = inner.layout.key(b'W', &[&self.id]);
         if look {
             let done = trx.get(&marker, false).await?;
@@ -167,6 +239,7 @@ impl Writer {
             }
         }
         let mut view = self.read(trx, jobs).await?;
+        self.begin_chains(trx, jobs, &view).await?;
         let now = now_ms();
         let outcomes = jobs
             .iter()
@@ -221,8 +294,9 @@ impl Writer {
     }
 
     /// One send of the batch: refused without a trace, or written.
-    fn take(&self, trx: &Transaction, view: &mut View, job: &Job, now: u64) -> Outcome {
-        let (inner, layout) = (&self.inner, &self.inner.layout);
+    fn take(&mut self, trx: &Transaction, view: &mut View, job: &Job, now: u64) -> Outcome {
+        let inner = Arc::clone(&self.inner);
+        let layout = &inner.layout;
         let recipients = inner.secrets.recipients(&job.tags);
         let id = job
             .req
@@ -278,26 +352,41 @@ impl Writer {
             seqs.push(next.last);
         }
         let mut writes: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(job.tags.len() + 2);
-        let shared: Option<BodyId> = match &job.req.payload {
+        let shared: Option<(BodyId, BodyKey)> = match &job.req.payload {
             Payload::PerDevice(_) => None,
             Payload::Shared { body, .. } => {
                 let mut id = [0; 16];
                 rand::fill(&mut id).map_err(unavailable)?;
                 let place = layout.key(b'B', &[&id]);
-                let sealed = inner.secrets.seal(&place, body)?;
+                let key = BodyKey::generate().map_err(unavailable)?;
+                let sealed = inner
+                    .secrets
+                    .seal(&place, &key.seal(body).map_err(unavailable)?)?;
                 writes.push((place, sealed));
                 let refs = u64::try_from(job.tags.len()).map_err(unavailable)?;
                 writes.push((layout.key(b'R', &[&id]), refs.to_le_bytes().to_vec()));
-                Some(id)
+                Some((id, key))
             }
         };
         for (i, (d, seq)) in job.tags.iter().zip(&seqs).enumerate() {
             let place = layout.key(b'M', &[d, &seq.to_be_bytes()]);
+            let counter = view.last.get(d).copied().unwrap_or_default();
+            // None: the device never gave a key, and nothing is stored that the server could open.
+            let chain = self
+                .chains
+                .get_mut(d)
+                .filter(|c| c.to == counter.key)
+                .ok_or(MailboxError::Unavailable)?;
+            if let Some(start) = &chain.unstored {
+                writes.push((layout.key(b'K', &[d, &chain.to, &chain.id]), start.clone()));
+            }
             let sealed;
-            let body = match shared {
-                Some(id) => {
+            let body = match &shared {
+                Some((id, key)) => {
                     writes.push((layout.key(b'S', &[d, &seq.to_be_bytes()]), id.to_vec()));
-                    Body::Shared(id)
+                    let lock = chain.lock_key(*seq, key).map_err(unavailable)?;
+                    sealed = inner.secrets.seal(&place, &lock)?;
+                    Body::Shared(*id, &sealed)
                 }
                 None => {
                     let e = job
@@ -305,7 +394,8 @@ impl Writer {
                         .payload
                         .envelope(i)
                         .ok_or(MailboxError::Unavailable)?;
-                    sealed = inner.secrets.seal(&place, e)?;
+                    let lock = chain.lock_envelope(*seq, e).map_err(unavailable)?;
+                    sealed = inner.secrets.seal(&place, &lock)?;
                     Body::Sealed(&sealed)
                 }
             };

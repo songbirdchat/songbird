@@ -1,6 +1,8 @@
 //! Processes of a three-process FoundationDB cluster (`double`: every commit on two) die by
 //! SIGKILL while sends go on. Starts its own cluster: `FDBSERVER` and `FDBCLI` name the binaries.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -9,8 +11,10 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use songbird_mailbox::{Mailbox, MailboxError, NewEnvelope, Payload, StoreRequest};
-use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox};
+use songbird_trial_fdb_mailbox::FdbConfig;
 use songbird_types::DeviceId;
+
+use crate::common::WithPhones;
 
 const PORTS: [u16; 3] = [4710, 4711, 4712];
 const DEVICES: u8 = 20;
@@ -118,7 +122,7 @@ async fn killed_processes_lose_and_repeat_nothing() {
     let mut cluster = Cluster::start();
     let mut cfg = FdbConfig::new(cluster.file(), b"kill/".to_vec(), [7; 32]);
     cfg.timeout = Duration::from_secs(2);
-    let m = Arc::new(FdbMailbox::connect(cfg).unwrap());
+    let m = Arc::new(WithPhones::connect(cfg));
     // The new cluster takes a moment to recruit its roles.
     let patience = Instant::now() + Duration::from_secs(30);
     while m.store_generation().await.is_err() {
@@ -151,6 +155,7 @@ async fn killed_processes_lose_and_repeat_nothing() {
             })
         })
         .collect();
+    let started = Instant::now();
     let mut kills = Vec::new();
     for i in 0..PORTS.len() {
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -161,6 +166,8 @@ async fn killed_processes_lose_and_repeat_nothing() {
         tokio::time::sleep(Duration::from_secs(4)).await;
     }
     stop.store(true, Ordering::Relaxed);
+    // The longest wait of each device that waited over a second, one per second it began in.
+    let mut longest: Vec<(Instant, Duration)> = Vec::new();
     let (mut total, mut repeats, mut worst) = (0, 0, vec![Duration::ZERO; kills.len()]);
     for s in senders {
         let (device, sent, repeated, waits) = s.await.unwrap();
@@ -179,12 +186,25 @@ async fn killed_processes_lose_and_repeat_nothing() {
         assert_eq!(next - 1, sent, "device {device}");
         (total, repeats) = (total + sent, repeats + repeated);
         for (began, waited) in waits {
+            let near = |(b, _): &(Instant, Duration)| {
+                b.max(&began).duration_since(*b.min(&began)) < Duration::from_secs(1)
+            };
+            if waited > Duration::from_secs(1) && !longest.iter().any(near) {
+                longest.push((began, waited));
+            }
             // The kill it ran into: the last one before it ended.
             let kill = kills.iter().rposition(|k| *k < began + waited);
             if let Some(w) = kill.and_then(|k| worst.get_mut(k)) {
                 *w = waited.max(*w);
             }
         }
+    }
+    for (began, waited) in &longest {
+        let at = began.duration_since(started).as_secs_f32();
+        println!(
+            "waited from {at:.1} s to {:.1} s",
+            at + waited.as_secs_f32()
+        );
     }
     println!("{total} sends, {repeats} repeated, longest wait after each kill {worst:.1?}");
 }

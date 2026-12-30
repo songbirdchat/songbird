@@ -4,9 +4,11 @@
 //!
 //! | Key | Value |
 //! | --- | --- |
-//! | `C` device | last `seq` allocated, last one with a shared body |
+//! | `C` device | last `seq` allocated, last one with a shared body, ID of the device's key, last `seq` before that key |
+//! | `P` device | the device's public key, ID of the one before |
+//! | `K` device key chain | what the device needs to begin a chain of message keys |
 //! | `F` device | last `seq` acknowledged |
-//! | `M` device seq | stored ms, deadline ms, sealed envelope or the ID of a shared body |
+//! | `M` device seq | stored ms, deadline ms, sealed: the locked envelope, or the ID of a shared body and its locked key |
 //! | `S` device seq | ID of the shared body (shared entries only: what an ACK must release) |
 //! | `B` body | sealed shared body |
 //! | `R` body | entries that still refer to it |
@@ -22,6 +24,8 @@
 pub(crate) type Tag = [u8; 16];
 /// A shared body's random ID.
 pub(crate) type BodyId = [u8; 16];
+
+use crate::lock::KeyId;
 
 /// No deadline of its own.
 pub(crate) const NEVER: u64 = u64::MAX;
@@ -73,6 +77,13 @@ impl Layout {
         (self.key(kind, &[device, &first]), end)
     }
 
+    /// Every key of `kind` for `device`.
+    pub(crate) fn all(&self, kind: u8, device: &Tag) -> (Vec<u8>, Vec<u8>) {
+        let mut end = self.key(kind, &[device]);
+        end.extend_from_slice(&[0xFF; 64]);
+        (self.key(kind, &[device]), end)
+    }
+
     /// The `seq` at the end of an `M`, `S` or `D` key.
     pub(crate) fn seq_of(key: &[u8]) -> Option<u64> {
         key.last_chunk::<8>().map(|b| u64::from_be_bytes(*b))
@@ -96,18 +107,31 @@ pub(crate) struct Counter {
     pub(crate) last: u64,
     /// So an ACK looks for shared bodies only where there are some.
     pub(crate) last_shared: u64,
+    /// The device key in use.
+    pub(crate) key: KeyId,
+    /// Messages after this one are locked for it.
+    pub(crate) key_since: u64,
 }
 
 impl Counter {
-    pub(crate) fn encode(self) -> [u8; 16] {
-        (u128::from(self.last) << 64 | u128::from(self.last_shared)).to_be_bytes()
+    pub(crate) fn encode(self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(32);
+        v.extend_from_slice(&self.last.to_be_bytes());
+        v.extend_from_slice(&self.last_shared.to_be_bytes());
+        v.extend_from_slice(&self.key);
+        v.extend_from_slice(&self.key_since.to_be_bytes());
+        v
     }
 
     pub(crate) fn decode(b: &[u8]) -> Option<Self> {
-        let (last, shared) = b.split_first_chunk::<8>()?;
+        let ([last, shared, key, since], []) = b.as_chunks::<8>() else {
+            return None;
+        };
         Some(Self {
             last: u64::from_be_bytes(*last),
-            last_shared: u64::from_be_bytes(shared.try_into().ok()?),
+            last_shared: u64::from_be_bytes(*shared),
+            key: *key,
+            key_since: u64::from_be_bytes(*since),
         })
     }
 }
@@ -123,19 +147,21 @@ pub(crate) struct Entry<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Body<'a> {
     Sealed(&'a [u8]),
-    Shared(BodyId),
+    /// The body, and its key: locked for this device, then sealed.
+    Shared(BodyId, &'a [u8]),
 }
 
 impl<'a> Entry<'a> {
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let (kind, body): (u8, &[u8]) = match &self.body {
-            Body::Sealed(b) => (INLINE, b),
-            Body::Shared(id) => (SHARED, id),
+        let (kind, id, body): (u8, &[u8], &[u8]) = match &self.body {
+            Body::Sealed(b) => (INLINE, &[], b),
+            Body::Shared(id, key) => (SHARED, id, key),
         };
-        let mut v = Vec::with_capacity(17 + body.len());
+        let mut v = Vec::with_capacity(17 + id.len() + body.len());
         v.push(kind);
         v.extend_from_slice(&self.stored_ms.to_be_bytes());
         v.extend_from_slice(&self.deadline_ms.to_be_bytes());
+        v.extend_from_slice(id);
         v.extend_from_slice(body);
         v
     }
@@ -146,7 +172,10 @@ impl<'a> Entry<'a> {
         let (deadline, b) = b.split_first_chunk::<8>()?;
         let body = match *kind {
             INLINE => Body::Sealed(b),
-            SHARED => Body::Shared(b.try_into().ok()?),
+            SHARED => {
+                let (id, key) = b.split_first_chunk::<16>()?;
+                Body::Shared(*id, key)
+            }
             _ => return None,
         };
         Some(Self {
@@ -194,7 +223,7 @@ mod tests {
 
     #[test]
     fn values_survive() {
-        for body in [Body::Sealed(b"sealed"), Body::Shared([7; 16])] {
+        for body in [Body::Sealed(b"sealed"), Body::Shared([7; 16], b"key")] {
             let e = Entry {
                 stored_ms: 5,
                 deadline_ms: NEVER,
@@ -211,6 +240,8 @@ mod tests {
         let c = Counter {
             last: 8,
             last_shared: 3,
+            key: [5; 8],
+            key_since: 2,
         };
         assert_eq!(Counter::decode(&c.encode()), Some(c));
         assert_eq!(Entry::decode(&[SHARED; 20]), None);

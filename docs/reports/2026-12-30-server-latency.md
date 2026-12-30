@@ -99,6 +99,10 @@ SIGKILL and restarted, while 20 devices were sent messages
 - 286,265 sends confirmed; none lost, repeated or out of order.
 - Sends waited 4.5 to 5.5 s after each kill in the two runs that timed each one. The longest wait in
   the first run was 12.6 s.
+- Four more runs came later, with keys the device holds: 338,194 sends, again nothing lost, repeated or
+  out of order. In two of them sends waited 24.5 s and 16.6 s. Together with the 12.6 s, three of seven
+  runs had such a wait. In the one that was timed closely it began when the second process was killed,
+  7 s after the first came back. The cause was not found.
 - The processes shared one machine, so this shows recovery from a dead process, not from a dead
   machine or a cut network.
 
@@ -112,15 +116,16 @@ undelivered messages are lost too: [no backup brings them back](../RUNBOOKS/deli
 | Iggy mailbox (`crates/mailbox/src/iggy`) | 6,928 |
 | of these, the key store (`keys.rs`) | 1,131 |
 | of these, partition ownership and failover (`cluster.rs`) | 909 |
-| FoundationDB mailbox (`trials/fdb-mailbox/src`) | 1,082 |
+| FoundationDB mailbox (`trials/fdb-mailbox/src`) as measured above | 1,082 |
+| the same with [keys the device holds](../proposals/device-held-mailbox-keys.md), its side included | 1,632 |
 
-The trial does less. Above all, **it cannot make an acknowledged message unopenable.** The Iggy
-mailbox destroys each message's key within about a second of the ACK. FoundationDB keeps a deleted
-value in its files until it reuses the page, and those files are on several machines. Keeping the
-guarantee needs keys outside FoundationDB. If they stay on the delivery nodes' disks as now, the key
-store and some form of ownership stay too, and about 2,000 fewer lines go away.
+**Deleting is not enough.** The Iggy mailbox destroys each message's key within about a second of the
+ACK. FoundationDB keeps a deleted value in its files until it reuses the page. The trial was
+measured above without an answer to this. It has one since: messages are locked for the device, and the
+server keeps no key that opens them. That adds 0.04 ms to a single send and takes 16 % off the peak
+([proposal, costs and tests](../proposals/device-held-mailbox-keys.md)).
 
-It also has no TLS, metrics, configuration, backup or runbook yet.
+The trial has no TLS, metrics, configuration, backup or runbook yet.
 
 ### What Signal does
 
@@ -139,7 +144,8 @@ over several clusters and splits a large fan-out into transactions of at most 1 
 FoundationDB is worth having for what happens when a machine dies, not for speed. Before it could
 replace Iggy:
 
-1. Decide how an acknowledged message stays unopenable, or that it need not.
+1. Decide on [keys the device holds](../proposals/device-held-mailbox-keys.md): it changes the protocol
+   and the apps.
 2. Try versionstamps for the order in the store. Clients would need another way to notice a gap, or
    `seq` would be given out when a device reads.
 3. Bring a send to 1,000 devices down from 0.4 s.

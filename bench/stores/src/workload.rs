@@ -47,6 +47,11 @@ struct Result_ {
 }
 
 pub async fn run<M: Mailbox>(m: Arc<M>) {
+    run_after(m, async |_: Vec<DeviceId>| {}).await;
+}
+
+/// As [`run`], after `prepare` has seen every device.
+pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<DeviceId>)) {
     let senders = setting("SENDERS", 64);
     let secs = setting("SECS", 10);
     let recipients = setting("RECIPIENTS", 1) as usize;
@@ -58,6 +63,7 @@ pub async fn run<M: Mailbox>(m: Arc<M>) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos() as u64;
+    prepare((0..devices).map(|n| device(n, run_id)).collect()).await;
     let deadline = Instant::now() + Duration::from_secs(secs);
     let start = Instant::now();
     let mut tasks = Vec::new();

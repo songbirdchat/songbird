@@ -4,6 +4,7 @@
 //! ```text
 //! STORE=fdb  FDB_CLUSTER_FILE=/etc/foundationdb/fdb.cluster SENDERS=64 SECS=8 fdb-bench
 //! STORE=iggy IGGY_ADDR=127.0.0.1:8090 IGGY_PASS=... SENDERS=64 SECS=8 fdb-bench
+//! STORE=none fdb-bench   # what the locks alone cost
 //! ```
 
 #[allow(dead_code)]
@@ -12,12 +13,19 @@ mod workload;
 
 use std::sync::Arc;
 
+use songbird_trial_fdb_mailbox::xwing::Secret;
 use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox};
-use workload::{env, random_secret, run, setting};
+use songbird_types::DeviceId;
+use workload::{env, random_secret, setting};
 
 #[tokio::main(worker_threads = 4)]
 async fn main() {
     match env("STORE").as_str() {
+        "none" => {
+            for (what, mean) in songbird_trial_fdb_mailbox::lock::costs(5_000).expect("keys") {
+                println!("{what}: {mean:.1?}");
+            }
+        }
         "iggy" => workload::run_iggy().await,
         "fdb" => {
             let prefix = format!("bench{}", std::process::id()).into_bytes();
@@ -26,7 +34,10 @@ async fn main() {
             cfg.max_batch = setting("MAX_BATCH", 256) as usize;
             cfg.max_per_device = 1_000_000;
             let m = Arc::new(FdbMailbox::connect(cfg).expect("foundationdb"));
-            run(Arc::clone(&m)).await;
+            workload::run_after(Arc::clone(&m), async |devices| {
+                give_keys(&m, &devices).await
+            })
+            .await;
             let stats = m.stats();
             let read =
                 |n: &std::sync::atomic::AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
@@ -39,4 +50,29 @@ async fn main() {
         }
         other => panic!("unknown STORE {other}"),
     }
+}
+
+/// Every device registers its key, 256 at a time, before the clock starts.
+async fn give_keys(m: &Arc<FdbMailbox>, devices: &[DeviceId]) {
+    let began = std::time::Instant::now();
+    for some in devices.chunks(256) {
+        let tasks: Vec<_> = some
+            .iter()
+            .map(|d| {
+                let (m, d) = (Arc::clone(m), *d);
+                tokio::spawn(async move {
+                    let public = Secret::generate().and_then(|s| s.public()).expect("key");
+                    m.set_key(&d, &public).await.expect("registered");
+                })
+            })
+            .collect();
+        for t in tasks {
+            t.await.expect("task");
+        }
+    }
+    println!(
+        "  {} devices gave a key in {:.1?}",
+        devices.len(),
+        began.elapsed()
+    );
 }

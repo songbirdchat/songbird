@@ -13,6 +13,8 @@ description = "The mailbox on FoundationDB, to compare with Iggy. Not part of th
 [dependencies]
 songbird-mailbox = { path = "../../crates/mailbox" }
 songbird-types = { path = "../../crates/types" }
+songbird-keys = { path = "../../crates/keys" }
+songbird-aws-lc-ext = { path = "../../crates/aws-lc-ext" }
 foundationdb = { version = "0.12.0", default-features = false, features = ["embedded-fdb-include", "fdb-7_3"] }
 aws-lc-rs = "1"
 bytes = "1"
@@ -21,6 +23,11 @@ iggy = "0.12.0"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+zeroize = "1"
+
+[dev-dependencies]
+# An independent X-Wing, to check ours against.
+x-wing = "0.1.1"
 
 [profile.release]
 lto = "fat"

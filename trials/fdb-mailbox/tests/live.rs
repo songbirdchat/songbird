@@ -1,6 +1,8 @@
 //! The mailbox contract on a real FoundationDB: the tests of `crates/mailbox/tests/surreal_live.rs`,
 //! with this store's own checks. `FDB_CLUSTER_FILE` names the cluster file.
 
+mod common;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -10,6 +12,8 @@ use bytes::Bytes;
 use songbird_mailbox::{Mailbox, MailboxError, MlsCommit, NewEnvelope, Payload, StoreRequest};
 use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox};
 use songbird_types::DeviceId;
+
+use crate::common::{Phones, WithPhones};
 
 /// A mailbox of its own per test.
 fn config(name: &str) -> FdbConfig {
@@ -62,7 +66,7 @@ async fn wait_pending(m: &FdbMailbox, dev: &DeviceId, want: u64) {
 #[tokio::test]
 async fn store_fetch_ack_and_seq_rules() {
     let cfg = config("basic");
-    let m = FdbMailbox::connect(cfg).unwrap();
+    let m = WithPhones::connect(cfg);
     assert_eq!(m.store_generation().await.unwrap(), 1);
     let out = m
         .store(per(&[(d(1), "a"), (d(2), "b"), (d(1), "c")]))
@@ -84,7 +88,7 @@ async fn store_fetch_ack_and_seq_rules() {
 #[tokio::test]
 async fn idempotency_replays_and_conflicts() {
     let cfg = config("idem");
-    let m = FdbMailbox::connect(cfg).unwrap();
+    let m = WithPhones::connect(cfg);
     let mut req = per(&[(d(1), "a"), (d(2), "b")]);
     req.idempotency_key = Some([3; 16]);
     let first = m.store(req.clone()).await.unwrap();
@@ -108,7 +112,7 @@ async fn idempotency_replays_and_conflicts() {
 async fn one_bad_send_does_not_fail_its_batch() {
     let mut cfg = config("partial");
     cfg.max_per_device = 2;
-    let m = Arc::new(FdbMailbox::connect(cfg).unwrap());
+    let m = Arc::new(WithPhones::connect(cfg));
     m.store(per(&[(d(9), "x"), (d(9), "y")])).await.unwrap();
     // Sent together so they share a transaction: one full mailbox, one fine send.
     let (a, b) = tokio::join!(m.store(per(&[(d(9), "z")])), m.store(per(&[(d(8), "ok")])));
@@ -120,7 +124,7 @@ async fn one_bad_send_does_not_fail_its_batch() {
 #[tokio::test]
 async fn shared_body_is_stored_once() {
     let cfg = config("shared");
-    let m = FdbMailbox::connect(cfg).unwrap();
+    let m = WithPhones::connect(cfg);
     let devices: Vec<DeviceId> = (0..1000u32)
         .map(|i| {
             let mut b = [0u8; 16];
@@ -149,7 +153,7 @@ async fn shared_body_is_stored_once() {
     assert_eq!(count(&m, "shared", b'B').await, 1);
     assert_eq!(count(&m, "shared", b'M').await, 1000);
     let all = m.dump().await.unwrap();
-    let holding = |(_, v): &&(Vec<u8>, Vec<u8>)| v.len() == 12 + 4096 + 16;
+    let holding = |(_, v): &&(Vec<u8>, Vec<u8>)| v.len() == 12 + 16 + 4096 + 16;
     assert_eq!(all.iter().filter(holding).count(), 1);
     assert_eq!(
         m.fetch_after(&devices[500], 0, 10).await.unwrap()[0].envelope,
@@ -171,7 +175,7 @@ async fn shared_body_is_stored_once() {
 #[tokio::test]
 async fn mls_commits_are_ordered_by_epoch() {
     let cfg = config("mls");
-    let m = Arc::new(FdbMailbox::connect(cfg).unwrap());
+    let m = Arc::new(WithPhones::connect(cfg));
     let commit = |epoch, key: u8| StoreRequest {
         expires_after: None,
         idempotency_key: Some([key; 16]),
@@ -208,7 +212,7 @@ async fn mls_commits_are_ordered_by_epoch() {
 #[tokio::test]
 async fn concurrent_senders_get_gap_free_unique_seqs() {
     let cfg = config("concurrent");
-    let m = Arc::new(FdbMailbox::connect(cfg).unwrap());
+    let m = Arc::new(WithPhones::connect(cfg));
     let mut tasks = Vec::new();
     for t in 0..50u8 {
         let m = Arc::clone(&m);
@@ -245,7 +249,7 @@ async fn concurrent_senders_get_gap_free_unique_seqs() {
 #[tokio::test]
 async fn expiry_deletes_old_entries_and_bodies() {
     let cfg = config("expiry");
-    let m = FdbMailbox::connect(cfg).unwrap();
+    let m = WithPhones::connect(cfg);
     m.store(per(&[(d(1), "old")])).await.unwrap();
     m.store(StoreRequest {
         expires_after: None,
@@ -275,7 +279,7 @@ async fn expiry_deletes_old_entries_and_bodies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_devices_ack_in_bulk() {
     let cfg = config("bulkack");
-    let m = Arc::new(FdbMailbox::connect(cfg).unwrap());
+    let m = Arc::new(WithPhones::connect(cfg));
     let devices: Vec<DeviceId> = (0..500).map(|_| DeviceId::random().unwrap()).collect();
     for round in 0..10u64 {
         let mut tasks = Vec::new();
@@ -307,7 +311,7 @@ async fn many_devices_ack_in_bulk() {
 #[tokio::test]
 async fn the_disappearing_hint_skips_then_deletes() {
     let cfg = config("disappearing");
-    let m = FdbMailbox::connect(cfg).unwrap();
+    let m = WithPhones::connect(cfg);
     m.store(per(&[(d(1), "keep")])).await.unwrap();
     let mut short = per(&[(d(1), "gone")]);
     short.expires_after = Some(Duration::from_secs(1));
@@ -349,8 +353,9 @@ async fn the_disappearing_hint_skips_then_deletes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nodes_that_store_for_one_device_share_its_counter() {
     let cfg = config("nodes");
+    let phones = Phones::default();
     let nodes: Vec<_> = (0..3)
-        .map(|_| Arc::new(FdbMailbox::connect(cfg.clone()).unwrap()))
+        .map(|_| Arc::new(WithPhones::node(cfg.clone(), Arc::clone(&phones))))
         .collect();
     let mut tasks = Vec::new();
     for i in 0..300usize {
@@ -371,7 +376,7 @@ async fn nodes_that_store_for_one_device_share_its_counter() {
 
 #[tokio::test]
 async fn the_store_learns_no_device_group_or_content_and_forgets_devices() {
-    let m = FdbMailbox::connect(config("private")).unwrap();
+    let m = WithPhones::connect(config("private"));
     m.store(StoreRequest {
         expires_after: None,
         idempotency_key: Some([4; 16]),
@@ -397,7 +402,7 @@ async fn the_store_learns_no_device_group_or_content_and_forgets_devices() {
     assert!(!m.knows(&d(1)).await.unwrap());
     assert_eq!(m.fetch_after(&d(2), 0, 9).await.unwrap().len(), 1);
     m.forget(&[d(2)]).await.unwrap();
-    for kind in *b"MSBRCF" {
+    for kind in *b"MSBRCFPK" {
         assert_eq!(count(&m, "private", kind).await, 0, "{kind}");
     }
 }
@@ -408,7 +413,7 @@ async fn the_store_learns_no_device_group_or_content_and_forgets_devices() {
 async fn an_ack_reaches_no_further_than_the_mailbox() {
     let mut cfg = config("overack");
     cfg.max_per_device = 3;
-    let m = FdbMailbox::connect(cfg).unwrap();
+    let m = WithPhones::connect(cfg);
     m.store(per(&[(d(1), "a")])).await.unwrap();
     m.ack_up_to(&d(1), u64::MAX).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;

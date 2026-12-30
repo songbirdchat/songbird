@@ -12,13 +12,18 @@
 //! - **No node owns anything**: any node serves any device, so there is nothing to hand over when
 //!   one dies.
 //!
-//! It does **not** make an acknowledged message impossible to open: a cleared value stays in
-//! FoundationDB's files until it reuses the page, and the sealing key is not punctured.
+//! - **Nobody but the device opens a stored message** ([`lock`]): the server keeps no key that
+//!   could, so nothing has to be destroyed when it is acknowledged.
+//!
+//! What still tells something in FoundationDB's files until it reuses the page, to someone who also
+//! has the master key and a device's ID: how many envelopes that device got, when, and how large.
 #![forbid(unsafe_code)]
 
 mod layout;
+pub mod lock;
 mod secrets;
 mod writer;
+pub mod xwing;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -38,6 +43,7 @@ use songbird_types::DeviceId;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::layout::{Body, BodyId, Counter, Entry, Layout, NEVER, Tag, number};
+use crate::lock::ChainId;
 use crate::secrets::Secrets;
 
 /// Width of a `T` bucket: a device is noted once per bucket it was written to in.
@@ -100,6 +106,20 @@ pub struct Stats {
     pub commits: AtomicU64,
     /// Transactions tried again (conflicts, a changing cluster).
     pub retries: AtomicU64,
+}
+
+/// Why a device's key was not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KeyError {
+    /// Not an honest X-Wing key.
+    #[error("not a valid key")]
+    Invalid,
+    /// Messages locked for the key before are still waiting.
+    #[error("messages for the previous key are waiting")]
+    Waiting,
+    /// Try again.
+    #[error("mailbox unavailable")]
+    Unavailable,
 }
 
 /// Why it could not start.
@@ -208,6 +228,62 @@ impl FdbMailbox {
         })
     }
 
+    /// Takes a device's public key; every message stored from now on is locked for it. Answers
+    /// the last `seq` before it: once that is acknowledged, the device deletes the key before.
+    /// Giving the same key again changes nothing.
+    ///
+    /// # Errors
+    /// [`KeyError::Waiting`]: the change before this one is not finished, so a device never needs
+    /// more than two keys. Nothing has changed.
+    pub async fn set_key(&self, device: &DeviceId, public: &[u8]) -> Result<u64, KeyError> {
+        if !songbird_keys::kem::xwing_public_key_ok(public) {
+            return Err(KeyError::Invalid);
+        }
+        self.inner
+            .set_key(&self.inner.secrets.device(device.as_bytes()), public)
+            .await
+            .map_err(|_| KeyError::Unavailable)?
+            .ok_or(KeyError::Waiting)
+    }
+
+    /// What the device needs to open its messages: the start of every chain, by its ID.
+    ///
+    /// # Errors
+    /// [`MailboxError::Unavailable`].
+    pub async fn chains(
+        &self,
+        device: &DeviceId,
+    ) -> Result<HashMap<ChainId, Vec<u8>>, MailboxError> {
+        let device = self.inner.secrets.device(device.as_bytes());
+        let (from, to) = self.inner.layout.all(b'K', &device);
+        let trx = self.inner.begin().map_err(unavailable)?;
+        let starts = rows(&trx, &from, &to, 0, true).await.map_err(unavailable)?;
+        Ok(starts
+            .into_iter()
+            .filter_map(|(k, v)| Some((*k.last_chunk()?, v)))
+            .collect())
+    }
+
+    /// Everything the store holds, with every layer removed that the server can remove: what
+    /// someone gets who has the disks, the master key and this code (tests).
+    ///
+    /// # Errors
+    /// [`MailboxError::Unavailable`].
+    pub async fn seize(&self) -> Result<Vec<Vec<u8>>, MailboxError> {
+        let mut out = Vec::new();
+        for (key, value) in self.dump().await? {
+            if let Some(Body::Sealed(s) | Body::Shared(_, s)) =
+                Entry::decode(&value).map(|e| e.body)
+            {
+                out.extend(self.inner.secrets.open(&key, s));
+            }
+            out.extend(self.inner.secrets.open(&key, &value));
+            out.push(key);
+            out.push(value);
+        }
+        Ok(out)
+    }
+
     /// Counters.
     #[must_use]
     pub fn stats(&self) -> Arc<Stats> {
@@ -260,6 +336,43 @@ async fn rows(
 }
 
 impl Inner {
+    /// `None`: refused, for messages wait that need the key before.
+    async fn set_key(&self, device: &Tag, public: &[u8]) -> Result<Option<u64>, MailboxError> {
+        let (counter_key, public_key) = (
+            self.layout.key(b'C', &[device]),
+            self.layout.key(b'P', &[device]),
+        );
+        let id = lock::key_id(public);
+        transact!(self, |trx| {
+            let counter = trx.get(&counter_key, false).await?;
+            let mut counter = counter
+                .and_then(|v| Counter::decode(&v))
+                .unwrap_or_default();
+            if counter.key == id {
+                return Ok(Some(counter.key_since));
+            }
+            let (from, to) = self.layout.seqs(b'M', device, 0, counter.key_since);
+            if !rows(trx, &from, &to, 1, false).await?.is_empty() {
+                return Ok(None);
+            }
+            // No message needs the chains of the key before the current one any more.
+            let old = trx.get(&public_key, false).await?;
+            if let Some((_, before)) = old.as_ref().and_then(|v| v.split_at_checked(xwing::PUBLIC))
+                && !before.is_empty()
+            {
+                let from = self.layout.key(b'K', &[device, before]);
+                let to = self.layout.key(b'K', &[device, before, &[0xFF; 17]]);
+                trx.clear_range(&from, &to);
+            }
+            let before: &[u8] = if old.is_some() { &counter.key } else { &[] };
+            trx.set(&public_key, &[public, before].concat());
+            counter.key = id;
+            counter.key_since = counter.last;
+            trx.set(&counter_key, &counter.encode());
+            Ok(Some(counter.key_since))
+        })
+    }
+
     fn begin(&self) -> Result<Transaction, FdbError> {
         let trx = self.db.create_trx()?;
         let ms = i64::try_from(self.cfg.timeout.as_millis()).unwrap_or(i64::MAX);
@@ -346,7 +459,7 @@ impl Inner {
                 };
                 trx.clear(&place);
                 let body = match Entry::decode(&value).map(|e| e.body) {
-                    Some(Body::Shared(id)) => {
+                    Some(Body::Shared(id, _)) => {
                         trx.clear(&self.layout.key(b'S', &[device, &seq.to_be_bytes()]));
                         Some(id)
                     }
@@ -558,12 +671,13 @@ impl Mailbox for FdbMailbox {
                     return Ok(None);
                 }
                 let envelope = match entry.body {
-                    Body::Sealed(sealed) => inner.secrets.open(key, sealed)?,
-                    Body::Shared(id) => {
+                    Body::Sealed(sealed) => lock::whole(&inner.secrets.open(key, sealed)?),
+                    Body::Shared(id, sealed) => {
+                        let lock = inner.secrets.open(key, sealed)?;
                         let place = inner.layout.key(b'B', &[&id]);
                         let sealed = trx.get(&place, true).await.map_err(unavailable)?;
                         let sealed = sealed.ok_or(MailboxError::Unavailable)?;
-                        inner.secrets.open(&place, &sealed)?
+                        lock::by_key(&lock, &inner.secrets.open(&place, &sealed)?)
                     }
                 };
                 Ok(Some(Stored {
@@ -618,9 +732,11 @@ impl Mailbox for FdbMailbox {
                     let (from, to) = inner.layout.seqs(kind, &device, 0, u64::MAX);
                     trx.clear_range(&from, &to);
                 }
-                for kind in *b"CF" {
+                for kind in *b"CFP" {
                     trx.clear(&inner.layout.key(kind, &[&device]));
                 }
+                let (from, to) = inner.layout.all(b'K', &device);
+                trx.clear_range(&from, &to);
                 inner.release(trx, &bodies).await
             })?;
         }
