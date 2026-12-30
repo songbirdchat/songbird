@@ -1710,6 +1710,13 @@ build generation and fresh groups. There is no downgrade negotiation.
   automatically from the invitation. Expire after 30 days. Limit pending bodies to 32
   invitations and 8 MiB in total. Discard excess without evicting earlier ones.
   Sender retries reuse the stored sealed bytes and original creation deadline.
+- Someone who hasn't accepted the creator can't be invited yet (§10.3), and may never
+  accept. The group doesn't wait for them: their invitation goes later, like any other
+  packet that a device can't take (below), until 30 days after the group was made. The
+  creator's device tries at once when it learns their profile key. Meanwhile the group
+  changes as usual, and what follows the invitation goes after it. Removing them ends the
+  invitation, and they never hear of the group. The creator's app says which groups have
+  an open invitation; the server learns nothing new.
 - A later admission starts with `PG1J`. After the same group and recipient
   IDs come epoch, revision and sequence (three big-endian u64 values), then
   the same fields as in `PG1I`. Validate the issuer's Add authority and match
@@ -1754,7 +1761,11 @@ build generation and fresh groups. There is no downgrade negotiation.
   for just this device. Verify the record, MLS committer, session sender,
   role change and grant before advancing. An evicted leaf verifies removal
   without a new grant. Retain at most 128 pending controls and 16 MiB
-  across groups in the encrypted store for at most 30 days.
+  across groups in the encrypted store for at most 30 days. A supplement for a
+  group this device doesn't have is kept only if an invitation to it waits, or if
+  its sender is an accepted contact, whose supplement can come before the creator's
+  invitation. Of the second kind keep at most 32 and 4 MiB. They admit to nothing:
+  each is verified against the log after the invitation, like any other.
 - A voluntary leave uses the same sealed prefix with a different tag in
   the digest field. Hash ASCII `songbird private departure v1`, a zero byte,
   group ID and current read-key hash, in that order. The body is an MLS
@@ -1767,8 +1778,10 @@ build generation and fresh groups. There is no downgrade negotiation.
   packet is taken. Dying before the write leaves the group as it was. Dying
   after it, everyone already holds their keys. Retry with identical ciphertext.
   - A device that can't take its packet holds nobody up. It gets it later,
-    after 5 seconds and then twice as long each time, up to an hour. While no
-    device at all can, the service may be down: wait for it up to 10 minutes.
+    after 5 seconds and then twice as long each time, up to an hour. What waits
+    for one device goes in its order, and at once when that device takes
+    something again. While no device at all can, the service may be down: wait
+    for it up to 10 minutes.
   - A message may take the place first. A change that makes new keys is then
     signed again for the next place and its packets stay good. An invitation
     names the exact place, so an Add is made again with new keys and only the

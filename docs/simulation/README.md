@@ -113,6 +113,9 @@ These are how the product works now. The website says so where a visitor would r
 - Computers get no wake-ups. One whose app is behind other windows (`background`) looks at each group
   every 30 to 90 seconds.
 - Muting, stories and what a notice says are not modelled. The tests over real services cover them.
+- Every group exists from the start, and everyone in it has accepted the others. Making a group, and
+  an invitation that isn't accepted yet, are not modelled. The tests of `app-core` and
+  [`group_admin.rs`](../../crates/songbird-ffi/tests/group_admin.rs) cover them.
 - A device that was away for more than 30 days misses a group's entries that have been deleted. When
   that is certain, the chat says that messages are missing, and nothing newer is read or sent until
   someone adds the device again. When it can't be known, the chat says that they may be missing.

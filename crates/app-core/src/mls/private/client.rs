@@ -2,6 +2,7 @@
 //! each sealed invitation survive an interrupted network request.
 use super::{
     Checkpoint, Error, Invitation, Result,
+    admin::{Answer, PATIENCE},
     bootstrap::{self, Start},
     directory::Directory,
     enroll,
@@ -16,6 +17,15 @@ use songbird_proto::private_group::rpc;
 use std::collections::BTreeSet;
 type Id = [u8; 16];
 type PendingInvite = (Option<Vec<u8>>, u64);
+
+/// Groups being made, and who still waits for an invitation to one. `wire` is empty once the
+/// invitation goes with what else that device couldn't take yet (`pg1_late`).
+pub(super) const OUTBOX: &str = "
+    CREATE TABLE IF NOT EXISTS pg1_creating(g BLOB PRIMARY KEY, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS pg1_invites(g BLOB NOT NULL,device BLOB NOT NULL,wire BLOB,
+        expires INTEGER NOT NULL,PRIMARY KEY(g,device));";
+/// How long an invitation may stay open (s): the group's log keeps what it leads to as long.
+const KEPT: u64 = 30 * 86400;
 
 fn welcome(g: Id) -> String {
     format!("pg1-welcome-{}", hex(&g))
@@ -37,21 +47,18 @@ impl<N: Net> Messenger<N> {
         proof.extend(songbird_keys::sealed::access_key(&key));
         Ok(proof)
     }
-    // A group created before a contact accepted can have a saved Welcome
-    // without contact access. Only attach newly granted access to that form.
-    // The target, sealed invitation and server deduplication key stay the same.
-    fn saved_welcome(&self, a: Id, d: Id, wire: Vec<u8>) -> Result<Vec<u8>> {
-        let frame = rpc::Frame::parse(&wire).ok_or(Error::Malformed)?;
+    /// The sealed invitation in a saved request. Each try sends it with the access this phone
+    /// has by then: whoever accepts gets the very bytes that were refused before.
+    fn sealed_in(wire: &[u8], d: Id) -> Result<&[u8]> {
+        let frame = rpc::Frame::parse(wire).ok_or(Error::Malformed)?;
         if frame.kind != rpc::WELCOME || frame.target != d {
             return Err(Error::Verify);
         }
-        if let [0, 0, sealed @ ..] = frame.payload {
-            let access = self.welcome_access(a)?;
-            if access.first() == Some(&1) {
-                return Ok(rpc::encode(rpc::WELCOME, d, &[&access, sealed]));
-            }
-        }
-        Ok(wire)
+        let access = match frame.payload {
+            [key @ (0 | 1), 0, ..] => 2 + 16 * usize::from(*key),
+            _ => return Err(Error::Malformed),
+        };
+        frame.payload.get(access..).ok_or(Error::Malformed)
     }
 
     pub(crate) fn private_directory(&self, g: Id) -> Result<Directory> {
@@ -122,7 +129,7 @@ impl<N: Net> Messenger<N> {
             let tx = db(self.store.db_ref().unchecked_transaction())?;
             db(tx.execute(
                 "INSERT INTO pg1_creating(g,expires) VALUES(?1,?2)",
-                params![g, now_ms() / 1000 + 30 * 86400],
+                params![g, now_ms() / 1000 + KEPT],
             ))?;
             Start::prepare_with(
                 &self.store,
@@ -156,27 +163,26 @@ impl<N: Net> Messenger<N> {
             // rather than inviting a second CREATE with a new group id.
             self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
             return Ok(());
-        } else if matches!(result, Err(Error::Network)) {
+        } else if matches!(result, Err(Error::Network)) || self.late_soon()? {
             self.left_waiting(crate::messenger::NETWORK_RETRY_MS);
         }
         result
     }
 
-    /// Initial invitations still awaiting an acknowledgement on this device.
-    /// The welcome marker is written with activation and removed on completion.
+    /// Whether someone's invitation from when this device made the group is still open: not sent
+    /// yet, or not taken because they haven't accepted this account.
     pub fn private_invitations_pending(&self, g: Id) -> Result<bool> {
+        self.ensure_private_outbox()?;
         db(self.store.db_ref().query_row(
-            "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)",
-            [format!("s.{}", welcome(g))],
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)
+             OR EXISTS(SELECT 1 FROM pg1_invites WHERE g=?2 AND expires>?3)",
+            params![format!("s.{}", welcome(g)), g, now_ms() / 1000],
             |r| r.get(0),
         ))
     }
 
     fn ensure_private_outbox(&self) -> Result<()> {
-        db(self.store.db_ref().execute_batch("CREATE TABLE IF NOT EXISTS pg1_creating(
-            g BLOB PRIMARY KEY, expires INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS pg1_invites(
-            g BLOB NOT NULL,device BLOB NOT NULL,wire BLOB,expires INTEGER NOT NULL,PRIMARY KEY(g,device));"))
+        db(self.store.db_ref().execute_batch(OUTBOX))
     }
 
     pub(crate) fn private_work(&self) -> Result<Vec<(Id, bool)>> {
@@ -274,6 +280,28 @@ impl<N: Net> Messenger<N> {
             .optional())
     }
 
+    /// Seals one device's invitation and saves it with the session, before it leaves this phone.
+    async fn seal_invitation(&mut self, g: Id, to: (Id, Id), packet: &[u8]) -> Result<Vec<u8>> {
+        let invite = Invitation::prepare(&self.net, packet).await?.encode()?;
+        let mut sessions = self.sessions.clone();
+        let sealed = sessions.encrypt(&self.local, &to, &invite)?;
+        let access = self.welcome_access(to.0)?;
+        let wire = rpc::encode(rpc::WELCOME, to.1, &[&access, &sealed]);
+        rpc::Frame::parse(&wire).ok_or(Error::Malformed)?;
+        let tx = db(self.store.db_ref().unchecked_transaction())?;
+        Store::write_sessions(&tx, &sessions, &to)?;
+        if db(tx.execute(
+            "UPDATE pg1_invites SET wire=?3 WHERE g=?1 AND device=?2 AND wire IS NULL",
+            params![g, to.1, wire],
+        ))? != 1
+        {
+            return Err(Error::Storage);
+        }
+        db(tx.commit())?;
+        self.sessions = sessions;
+        Ok(wire)
+    }
+
     pub async fn resume_private_group(&mut self, g: Id) -> Result<()> {
         self.ensure_private_outbox()?;
         let Some(deadline) = self.creation_deadline(g)? else {
@@ -314,68 +342,66 @@ impl<N: Net> Messenger<N> {
             return Ok(());
         };
         let active = Checkpoint::load(g, &self.store)?;
-        let mut refused = false;
-        for (a, d) in dir.addresses().filter(|(_, d)| *d != self.local.device) {
-            let pending = self.pending_invite(g, d)?;
-            let Some((saved, expires)) = pending else {
+        let (mut works, mut unable) = (false, Vec::new());
+        let me = self.local.device;
+        for (a, d) in dir.addresses().filter(|(_, d)| *d != me) {
+            let Some((saved, expires)) = self.pending_invite(g, d)? else {
+                works = true;
                 continue;
             };
-            if expires <= now_ms() / 1000 || self.store.is_blocked(&a)? {
+            if saved.as_deref().is_some_and(<[u8]>::is_empty) {
+                works = true;
+                continue; // it goes later, with what else that device couldn't take
+            }
+            if expires <= now_ms() / 1000 {
                 return Err(Error::Verify);
             }
             let first_send = saved.is_none();
             let wire = if let Some(bytes) = saved {
-                self.saved_welcome(a, d, bytes)?
+                bytes
             } else {
                 let packet =
                     enroll::packet(&active, &self.store, &self.local, &dir, d, &raw, &title)?;
-                let invite = Invitation::prepare(&self.net, &packet).await?.encode()?;
-                let mut sessions = self.sessions.clone();
-                let sealed = sessions.encrypt(&self.local, &(a, d), &invite)?;
-                let payload = self.welcome_access(a)?;
-                let wire = rpc::encode(rpc::WELCOME, d, &[&payload, &sealed]);
-                rpc::Frame::parse(&wire).ok_or(Error::Malformed)?;
-                let tx = db(self.store.db_ref().unchecked_transaction())?;
-                Store::write_sessions(&tx, &sessions, &(a, d))?;
-                if db(tx.execute(
-                    "UPDATE pg1_invites SET wire=?3 WHERE g=?1 AND device=?2 AND wire IS NULL",
-                    params![g, d, wire],
-                ))? != 1
-                {
-                    return Err(Error::Storage);
-                }
-                db(tx.commit())?;
-                self.sessions = sessions;
-                wire
+                self.seal_invitation(g, (a, d), &packet).await?
             };
-            // The API follows the account registry asynchronously. A new
-            // contact may not yet be listed when we deliver their Welcome.
-            // Reuse the identical saved request once. The server checks its
-            // current policy on every attempt, including permanent refusals.
-            let log = Log(&self.net);
-            let result = match log.request(wire.clone()).await {
-                Err(Error::Server(404)) if first_send => {
-                    self.net.wait_for_directory().await;
-                    log.request(wire).await
+            let sealed = Self::sealed_in(&wire, d)?;
+            let answer = if self.store.is_blocked(&a)? {
+                Answer::Refused
+            } else {
+                // The API follows the account registry asynchronously. A new contact may not yet
+                // be listed when we deliver their Welcome, so ask once more. The server checks
+                // its current policy on every attempt.
+                match self.hand_to(a, d, sealed).await? {
+                    Answer::Refused if first_send => {
+                        self.net.wait_for_directory().await;
+                        self.hand_to(a, d, sealed).await?
+                    }
+                    other => other,
                 }
-                other => other,
             };
-            // Refusal is specific to one recipient. Keep their saved wire
-            // for the normal outbox and continue with the other devices.
-            if matches!(result, Err(Error::Server(404))) {
-                refused = true;
-                continue;
+            match answer {
+                Answer::Taken => {
+                    works = true;
+                    db(self.store.db_ref().execute(
+                        "DELETE FROM pg1_invites WHERE g=?1 AND device=?2",
+                        params![g, d],
+                    ))?;
+                }
+                // They haven't accepted this account yet, and may take weeks. The group is there
+                // for everyone else meanwhile.
+                Answer::Refused => {
+                    works = true;
+                    self.invite_later(g, (a, d), sealed, deadline)?;
+                }
+                Answer::Unable => unable.push((a, d, wire)),
             }
-            if result?.is_some() {
-                return Err(Error::Verify);
-            }
-            db(self.store.db_ref().execute(
-                "DELETE FROM pg1_invites WHERE g=?1 AND device=?2",
-                params![g, d],
-            ))?;
         }
-        if refused {
-            return Err(Error::Server(404));
+        let made = deadline.saturating_sub(KEPT).saturating_mul(1000);
+        if !unable.is_empty() && !works && now_ms().saturating_sub(made) < PATIENCE {
+            return Err(Error::Network); // the service may be down
+        }
+        for (a, d, wire) in unable {
+            self.invite_later(g, (a, d), Self::sealed_in(&wire, d)?, deadline)?;
         }
         self.finish_invites(g, false)
     }

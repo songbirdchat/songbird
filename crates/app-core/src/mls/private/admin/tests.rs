@@ -377,6 +377,143 @@ fn a_device_that_cant_take_its_packet_holds_up_nobody() {
     }
 }
 
+/// Cy hasn't accepted Ana yet, so no server takes Cy's invitation to the group she makes.
+fn with_an_open_invitation() -> World {
+    let w = World::of(5);
+    let [ana, bo, cy, di, _] = five(&w);
+    w.server.refuses.borrow_mut().insert(cy.device);
+    let members = [bo.account, cy.account, di.account];
+    ana.with(|m| run(m.create_group_with_id(G, "Trip", &members)))
+        .unwrap();
+    w.settle();
+    assert!(bo.in_group() && di.in_group() && !cy.in_group());
+    assert!(ana.with(|m| m.private_invitations_pending(G).unwrap()));
+    w
+}
+
+/// Cy accepts Ana: her phone learns Cy's profile key, and with it may send the invitation.
+fn accepts(w: &World) {
+    let [ana, _, cy, ..] = five(w);
+    w.server.refuses.borrow_mut().remove(&cy.device);
+    ana.with(|m| m.late_due(&cy.account).unwrap());
+    w.settle();
+}
+
+#[test]
+fn an_open_invitation_holds_up_nobody() {
+    let w = with_an_open_invitation();
+    let [ana, bo, cy, di, eva] = five(&w);
+    ana.with(|m| run(m.private_link(G, false, 0, 0))).unwrap();
+    ana.with(|m| run(m.set_role(&G, &bo.account, Role::Admin)))
+        .unwrap();
+    ana.with(|m| run(m.remove_members(&G, &[di.account])))
+        .unwrap();
+    ana.with(|m| run(m.add_members(&G, &[eva.account])))
+        .unwrap();
+    w.settle();
+    bo.say("while Cy thinks about it").unwrap();
+    w.settle();
+    assert!(ana.has_read("while Cy thinks about it"));
+    assert!(eva.has_read("while Cy thinks about it"));
+    assert!(ana.with(|m| m.private_invitations_pending(G).unwrap()));
+
+    ana.restart();
+    accepts(&w);
+    assert!(cy.in_group());
+    assert!(cy.has_read("while Cy thinks about it"));
+    assert!(!ana.with(|m| m.private_invitations_pending(G).unwrap()));
+    agree(&[ana, bo, cy, eva]);
+    goes_on(&w, "Cy accepted");
+}
+
+/// Bo changes the group before Cy has the invitation. What Cy gets for it comes first.
+#[test]
+fn keys_that_come_before_the_invitation_are_kept() {
+    let w = with_an_open_invitation();
+    let [ana, bo, cy, di, _] = five(&w);
+    ana.with(|m| run(m.set_role(&G, &bo.account, Role::Admin)))
+        .unwrap();
+    w.settle();
+    // Cy knows Bo, and nobody else in the group.
+    cy.with(|m| m.store.set_accepted(&bo.account)).unwrap();
+    w.server.refuses.borrow_mut().clear();
+    bo.with(|m| run(m.remove_members(&G, &[di.account])))
+        .unwrap();
+    cy.sync();
+    assert!(!cy.in_group(), "the invitation still waits at Ana's");
+    accepts(&w);
+    assert!(cy.in_group());
+    agree(&[ana, bo, cy]);
+    goes_on(&w, "Bo changed the group first");
+}
+
+#[test]
+fn whoever_is_removed_before_the_invitation_came_hears_nothing() {
+    for by_bo in [false, true] {
+        let w = with_an_open_invitation();
+        let [ana, bo, cy, ..] = five(&w);
+        if by_bo {
+            ana.with(|m| run(m.set_role(&G, &bo.account, Role::Admin)))
+                .unwrap();
+            w.settle();
+        }
+        let who = if by_bo { bo } else { ana };
+        who.with(|m| run(m.remove_members(&G, &[cy.account])))
+            .unwrap();
+        w.settle();
+        assert!(!ana.with(|m| m.private_invitations_pending(G).unwrap()));
+        accepts(&w);
+        assert!(!cy.in_group());
+        assert!(!cy.with(|m| m.is_group(&G)), "not even an empty chat");
+        // Invited again, Cy joins like anyone else.
+        ana.with(|m| run(m.add_members(&G, &[cy.account]))).unwrap();
+        w.settle();
+        assert!(cy.in_group());
+        ana.say("welcome after all").unwrap();
+        w.settle();
+        assert!(cy.has_read("welcome after all"));
+    }
+}
+
+/// The phone may die between any two requests while it makes the group, and a full mailbox
+/// counts like a refusal.
+#[test]
+fn a_new_group_survives_a_phone_that_dies_with_an_open_invitation() {
+    for full in [false, true] {
+        for step in 1.. {
+            let w = World::of(5);
+            let [ana, bo, cy, di, _] = five(&w);
+            let stuck = if full {
+                &w.server.full
+            } else {
+                &w.server.refuses
+            };
+            stuck.borrow_mut().insert(cy.device);
+            ana.die_after(step, step % 2 == 0);
+            let members = [bo.account, cy.account, di.account];
+            let made = ana.with(|m| run(m.create_group_with_id(G, "Trip", &members)));
+            let died = ana.died();
+            ana.restart();
+            w.settle();
+            if !ana.in_group() {
+                assert!(made.is_err(), "step {step}: said it was made");
+                continue;
+            }
+            assert!(bo.in_group() && di.in_group(), "step {step}");
+            ana.with(|m| run(m.set_role(&G, &bo.account, Role::Admin)))
+                .unwrap();
+            stuck.borrow_mut().clear();
+            accepts(&w);
+            assert!(cy.in_group(), "step {step}");
+            goes_on(&w, "Cy accepted");
+            if !died {
+                assert!(step > 5, "there is something to interrupt");
+                break;
+            }
+        }
+    }
+}
+
 /// A phone that looks by itself connects for the keys of a change that it can't read on without:
 /// a few times, not for ever, and not for a group that may wait.
 #[test]

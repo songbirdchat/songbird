@@ -28,6 +28,7 @@ mod handout;
 mod maintenance;
 mod retirement;
 use again::again_name;
+pub(super) use handout::{Answer, PATIENCE};
 use handout::{Packet, Recipe};
 type Id = [u8; 16];
 #[derive(Clone, Copy)]
@@ -53,6 +54,7 @@ fn tables(store: &Store) -> Result<()> {
     CREATE TABLE IF NOT EXISTS pg1_control(g BLOB,echo BLOB,device BLOB,account BLOB,body BLOB,expires INTEGER,
         PRIMARY KEY(g,echo,device));"))?;
     db(store.db_ref().execute_batch(handout::TABLES))?;
+    db(store.db_ref().execute_batch(super::client::OUTBOX))?;
     db(store.db_ref().execute(
         "DELETE FROM pg1_control WHERE expires<=?1",
         [now_ms() / 1000],
@@ -68,6 +70,24 @@ pub(super) fn held(store: &Store, g: Id) -> Result<Vec<Vec<u8>>> {
         .prepare("SELECT body FROM pg1_control WHERE g=?1"))?;
     let rows = db(stmt.query_map([g], |r| r.get(0)))?;
     db(rows.collect())
+}
+
+/// Whether another packet for a group that this device doesn't have, nor an invitation to, may
+/// be kept: a quarter of the places, so that such packets never crowd out those of its groups.
+fn room_for_strangers(store: &Store) -> Result<bool> {
+    let mut stmt = db(store
+        .db_ref()
+        .prepare("SELECT g,length(body) FROM pg1_control"))?;
+    let rows = db(stmt.query_map([], |r| Ok((r.get::<_, Id>(0)?, r.get::<_, usize>(1)?))))?;
+    let (mut held, mut size) = (0usize, 0usize);
+    for row in rows {
+        let (g, len) = db(row)?;
+        if store.secret(&Checkpoint::store_key(g))?.is_none() {
+            held += 1;
+            size += len;
+        }
+    }
+    Ok(held < 32 && size < 4 * 1024 * 1024)
 }
 
 pub(crate) fn receive_control(
@@ -102,9 +122,13 @@ pub(crate) fn receive_control(
         // reviewing the invitation. Do not lose the supplement required
         // to advance later. apply_control still verifies the signed record,
         // sender, old roster and grant after normal invitation admission.
-        let until = super::deferred::pending_until(store, msg, identity, g, recipient)?
-            .ok_or(Error::Verify)?;
-        expires = expires.min(until);
+        match super::deferred::pending_until(store, msg, identity, g, recipient)? {
+            Some(until) => expires = expires.min(until),
+            // The invitation itself may come after it: whoever made the group sends it once this
+            // person accepts them, and another admin may have changed the group before that.
+            None if store.is_accepted(&msg.account)? && room_for_strangers(store)? => {}
+            None => return Err(Error::Verify),
+        }
     }
     tables(store)?;
     let tx = db(store.db_ref().unchecked_transaction())?;
@@ -438,6 +462,7 @@ impl<N: Net> Messenger<N> {
                 params![g, echo, row],
             ))?;
             drop_dead(&tx, g, next.checkpoint.epoch)?;
+            handout::end_invitations(&tx, g, &dir)?;
             db(tx.execute("DELETE FROM meta WHERE key=?1", [format!("s.{review}")]))?;
             self.settle_group(&g)?;
             db(tx.commit())?;

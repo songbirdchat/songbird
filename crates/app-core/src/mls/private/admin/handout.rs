@@ -36,7 +36,7 @@ const PLACES: usize = 8;
 /// it is written later than that, they are told again.
 const FRESH: u64 = 20_000;
 /// While no device at all could take a packet, the service may be down: wait this long for it.
-const PATIENCE: u64 = 600_000;
+pub(in crate::mls::private) const PATIENCE: u64 = 600_000;
 /// Between two tries of a packet that couldn't be taken: this, doubling up to [`LATE_MOST`].
 const LATE: u64 = 5_000;
 const LATE_MOST: u64 = 3_600_000;
@@ -71,7 +71,7 @@ pub(super) struct Packet {
 
 /// What the server said to a packet.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Answer {
+pub(in crate::mls::private) enum Answer {
     Taken,
     /// Not this device, or not from this account.
     Refused,
@@ -153,6 +153,36 @@ impl Recipe {
 /// The wait before try number `tries` of a packet that couldn't be taken.
 fn late_wait(tries: u32) -> u64 {
     LATE.saturating_mul(1 << tries.min(16)).min(LATE_MOST)
+}
+
+/// Takes back an invitation that nobody has taken yet, with everything that was to follow it.
+fn forget_invitation(tx: &rusqlite::Transaction<'_>, g: Id, device: Id) -> Result<()> {
+    for sql in [
+        "DELETE FROM pg1_late WHERE g=?1 AND device=?2",
+        "DELETE FROM pg1_invites WHERE g=?1 AND device=?2",
+    ] {
+        db(tx.execute(sql, params![g, device]))?;
+    }
+    Ok(())
+}
+
+/// Whoever is no longer in `g`, as `dir` has it, and never took the invitation hears nothing.
+pub(super) fn end_invitations(
+    tx: &rusqlite::Transaction<'_>,
+    g: Id,
+    dir: &super::Directory,
+) -> Result<()> {
+    let open: Vec<Id> = {
+        let mut stmt = db(tx.prepare("SELECT device FROM pg1_invites WHERE g=?1 AND wire=x''"))?;
+        let rows = db(stmt.query_map([g], |r| r.get(0)))?;
+        db(rows.collect())?
+    };
+    for device in open {
+        if !dir.addresses().any(|(_, d)| d == device) {
+            forget_invitation(tx, g, device)?;
+        }
+    }
+    Ok(())
 }
 
 impl<N: Net> Messenger<N> {
@@ -425,7 +455,12 @@ impl<N: Net> Messenger<N> {
 }
 
 impl<N: Net> Messenger<N> {
-    async fn hand_to(&self, account: Id, device: Id, sealed: &[u8]) -> Result<Answer> {
+    pub(in crate::mls::private) async fn hand_to(
+        &self,
+        account: Id,
+        device: Id,
+        sealed: &[u8],
+    ) -> Result<Answer> {
         let access = self.welcome_access(account)?;
         let wire = rpc::encode(rpc::WELCOME, device, &[&access, sealed]);
         Ok(match self.net.private_log(wire).await?.0 {
@@ -446,6 +481,28 @@ impl<N: Net> Messenger<N> {
         ))?;
         db(tx.execute(
             "DELETE FROM pg1_packet WHERE g=?1 AND device=?2",
+            params![g, device],
+        ))?;
+        db(tx.commit())
+    }
+
+    /// Leaves an invitation to a new group for later. Its row in `pg1_invites` stays, empty, until
+    /// it is taken: the group's info says so.
+    pub(in crate::mls::private) fn invite_later(
+        &self,
+        g: Id,
+        (account, device): (Id, Id),
+        sealed: &[u8],
+        expires: u64,
+    ) -> Result<()> {
+        super::tables(&self.store)?;
+        let tx = db(self.store.db_ref().unchecked_transaction())?;
+        db(tx.execute(
+            "INSERT INTO pg1_late VALUES(?1,?2,?3,?4,0,?5,?6)",
+            params![g, device, account, sealed, now_ms() + LATE, expires],
+        ))?;
+        db(tx.execute(
+            "UPDATE pg1_invites SET wire=x'' WHERE g=?1 AND device=?2",
             params![g, device],
         ))?;
         db(tx.commit())
@@ -489,6 +546,11 @@ impl<N: Net> Messenger<N> {
                                 "UPDATE pg1_packet SET sent=?3 WHERE g=?1 AND device=?2",
                                 params![g, device, now_ms()],
                             ))?;
+                            // Room again: what it couldn't take before goes now.
+                            db(conn.execute(
+                                "UPDATE pg1_late SET next=0,tries=0 WHERE device=?1",
+                                [device],
+                            ))?;
                         }
                         Ok(Some(Answer::Refused)) => self.hand_later(g, device)?,
                         Ok(Some(Answer::Unable)) => unable.push(device),
@@ -524,24 +586,34 @@ impl<N: Net> Messenger<N> {
         Ok(())
     }
 
-    /// Tries the packets again that couldn't be taken.
+    /// Tries the packets again that couldn't be taken, those of one device in their order.
     pub(in crate::mls::private) async fn hand_out_late(&self) -> Result<()> {
         super::tables(&self.store)?;
         let conn = self.store.db_ref();
-        db(conn.execute("DELETE FROM pg1_late WHERE expires<=?1", [now_ms() / 1000]))?;
+        for sql in [
+            "DELETE FROM pg1_late WHERE expires<=?1",
+            "DELETE FROM pg1_invites WHERE wire=x'' AND expires<=?1",
+        ] {
+            db(conn.execute(sql, [now_ms() / 1000]))?;
+        }
         for _ in 0..16 {
-            let Some((row, account, device, sealed, tries)) = db(conn
+            let Some((row, g, account, device, sealed, tries, invited)) = db(conn
                 .query_row(
-                    "SELECT rowid,account,device,wire,tries FROM pg1_late
-                     WHERE next<=?1 ORDER BY rowid LIMIT 1",
+                    "SELECT rowid,g,account,device,wire,tries,EXISTS(SELECT 1 FROM pg1_invites i
+                        WHERE i.g=l.g AND i.device=l.device AND i.wire=x'')
+                     FROM pg1_late l WHERE next<=?1 AND NOT EXISTS(SELECT 1 FROM pg1_late o
+                        WHERE o.g=l.g AND o.device=l.device AND o.rowid<l.rowid)
+                     ORDER BY rowid LIMIT 1",
                     [now_ms()],
                     |r| {
                         Ok((
                             r.get::<_, i64>(0)?,
                             r.get::<_, Id>(1)?,
                             r.get::<_, Id>(2)?,
-                            r.get::<_, Vec<u8>>(3)?,
-                            r.get::<_, u32>(4)?,
+                            r.get::<_, Id>(3)?,
+                            r.get::<_, Vec<u8>>(4)?,
+                            r.get::<_, u32>(5)?,
+                            r.get::<_, bool>(6)?,
                         ))
                     },
                 )
@@ -549,8 +621,36 @@ impl<N: Net> Messenger<N> {
             else {
                 break;
             };
-            if self.hand_to(account, device, &sealed).await? == Answer::Taken {
-                db(conn.execute("DELETE FROM pg1_late WHERE rowid=?1", [row]))?;
+            if invited && !self.has_private_group(g)? {
+                // This phone is out of the group itself, and invites nobody.
+                let tx = db(conn.unchecked_transaction())?;
+                forget_invitation(&tx, g, device)?;
+                db(tx.commit())?;
+                continue;
+            }
+            let answer = if invited && self.store.is_blocked(&account)? {
+                Answer::Refused
+            } else {
+                self.hand_to(account, device, &sealed).await?
+            };
+            if answer == Answer::Taken {
+                let tx = db(conn.unchecked_transaction())?;
+                db(tx.execute("DELETE FROM pg1_late WHERE rowid=?1", [row]))?;
+                db(tx.execute(
+                    "UPDATE pg1_late SET next=0,tries=0 WHERE device=?1",
+                    [device],
+                ))?;
+                db(tx.execute(
+                    "DELETE FROM pg1_invites WHERE g=?1 AND device=?2 AND wire=x''",
+                    params![g, device],
+                ))?;
+                db(tx.commit())?;
+                if invited {
+                    self.private_event(crate::messenger::Received::GroupUpdated {
+                        group: g,
+                        title: String::new(),
+                    });
+                }
             } else {
                 let tries = tries.saturating_add(1);
                 db(conn.execute(
@@ -560,6 +660,17 @@ impl<N: Net> Messenger<N> {
             }
         }
         Ok(())
+    }
+
+    /// `account` may take what it couldn't before: it has accepted this one. Answers whether
+    /// anything waits for it.
+    pub(crate) fn late_due(&self, account: &Id) -> Result<bool> {
+        super::tables(&self.store)?;
+        db(self.store.db_ref().execute(
+            "UPDATE pg1_late SET next=0,tries=0 WHERE account=?1",
+            [account],
+        ))
+        .map(|n| n > 0)
     }
 
     /// Whether a packet that couldn't be taken goes again soon.
@@ -609,6 +720,7 @@ impl<N: Net> Messenger<N> {
         self.store.save_verified_directory(g, &t.dir)?;
         self.settle_group(&g)?;
         super::drop_dead(&tx, g, t.state.checkpoint.epoch)?;
+        end_invitations(&tx, g, &t.dir)?;
         db(tx.execute("DELETE FROM pg1_packet WHERE g=?1", [g]))?;
         db(tx.execute(
             "UPDATE pg1_plan SET request=NULL,snapshot=NULL,directory=NULL,grant_data=NULL,

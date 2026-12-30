@@ -4459,6 +4459,9 @@ impl<N: Net> Messenger<N> {
             && self.store.set_profile_key(&account, &pk)?
         {
             self.new_profile_keys.push(account);
+            if self.late_due(&account)? {
+                self.left_waiting(KEYS_RETRY_MS);
+            }
         }
         let content = opened.content.clone();
         match &content.body {

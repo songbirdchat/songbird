@@ -392,3 +392,90 @@ async fn group_creation_limit_is_distinct_from_being_offline() {
     }
     phone.stop().await;
 }
+
+/// Cy hasn't accepted Ana when she makes a group with Cy in it. Everyone else has a group that
+/// works, and Cy joins it as it is by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_invitation_leaves_the_group_usable() {
+    let Some(stack) = servers().await else {
+        eprintln!("skipped: the compose stack's settings aren't in the environment");
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let ep = &stack.endpoint;
+    let mut ana = Phone::start("ana", data.path().join("ana"), ep).await;
+    let mut ben = Phone::start("ben", data.path().join("ben"), ep).await;
+    let mut cy = Phone::start("cy", data.path().join("cy"), ep).await;
+    let suffix = format!(
+        "{:x}",
+        u32::from_le_bytes(random_key()[..4].try_into().unwrap())
+    );
+    let a = ana.register(&format!("ana{suffix}")).await;
+    let b = ben.register(&format!("ben{suffix}")).await;
+    let c = cy.register(&format!("cy{suffix}")).await;
+    // Everyone has found the others. Ana is Ben's contact, and nobody is Cy's.
+    for p in [&ana, &ben, &cy] {
+        p.core.set_app_focused(true);
+        p.core
+            .set_profile(p.name.to_owned(), String::new())
+            .await
+            .unwrap();
+        for who in ["ana", "ben", "cy"].iter().filter(|who| **who != p.name) {
+            p.core.find(format!("{who}{suffix}")).await.unwrap();
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    ana.core
+        .send_text(b.id, "hello".into(), None)
+        .await
+        .unwrap();
+    ben.receives(a.id).await;
+    ben.core.accept_request(a.id).await.unwrap();
+    ana.core
+        .send_text(c.id, "hello".into(), None)
+        .await
+        .unwrap();
+    cy.receives(a.id).await;
+
+    let g = ana
+        .core
+        .create_group("Trip".into(), vec![b.id, c.id])
+        .await
+        .unwrap();
+    ben.event(30, joined(g)).await;
+    let pending = async |p: &Phone| p.core.group_info(g).await.unwrap().invitations_pending;
+    assert!(pending(&ana).await);
+    ana.core
+        .create_group_link(g, false, 86_400, 0)
+        .await
+        .expect("a link, although Cy hasn't answered");
+    ana.core.set_role(g, b.id, Role::Admin).await.unwrap();
+    ana.core
+        .send_text(g, "while Cy thinks about it".into(), None)
+        .await
+        .unwrap();
+    ben.receives(a.id).await;
+    assert!(pending(&ana).await);
+
+    // The app is closed and opened, and only then does Cy accept Ana.
+    let ana = ana.restart(ep).await;
+    ana.core.set_app_focused(true);
+    cy.core.accept_request(a.id).await.unwrap();
+    cy.event(30, joined(g)).await;
+    cy.core.open_chat(g, 50).await.unwrap();
+    cy.conversation_until(|all| {
+        all.iter()
+            .any(|m| text(m) == "while Cy thinks about it")
+            .then_some(())
+    })
+    .await;
+    eventually("the invitation to be taken", 30, async || {
+        (!pending(&ana).await).then_some(())
+    })
+    .await;
+    assert_eq!(cy.core.group_info(g).await.unwrap().members.len(), 3);
+
+    for p in [ana, ben, cy] {
+        p.stop().await;
+    }
+}
