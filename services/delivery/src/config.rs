@@ -603,9 +603,13 @@ impl Validate for DeliverySettings {
         if let Some(c) = &self.cluster {
             v.section("cluster", c);
             v.check(
-                self.mailbox.backend == MailboxBackend::Iggy,
+                self.mailbox.backend == MailboxBackend::Iggy
+                    || (cfg!(feature = "compio-ws")
+                        && self.mailbox.backend == MailboxBackend::Surrealdb
+                        && self.router.backend == RouterBackend::Direct
+                        && self.requests.is_none()),
                 "cluster",
-                "needs the iggy mailbox",
+                "needs iggy or the development direct SurrealDB trial without requests",
             );
             v.check(
                 self.router.valkey.is_some(),
@@ -1257,6 +1261,46 @@ mod tests {
         let unused = listener.to_owned() + "advertise = \"10.0.0.1:9213\"\n";
         let e = load(&(DEV.to_owned() + &unused)).unwrap_err();
         assert!(e.contains("goes with the direct backend"), "{e}");
+    }
+
+    #[test]
+    fn shared_surreal_direct_is_a_native_development_trial_only() {
+        let config = DEV.to_owned()
+            + r#"
+        [delivery.router]
+        backend = "direct"
+        [delivery.router.direct]
+        listen = "127.0.0.1:9213"
+        advertise = "127.0.0.1:9213"
+        [delivery.router.valkey]
+        addr = "127.0.0.1:6379"
+        cluster_secret = {env="CLUSTER_SECRET"}
+        pass = {env="VK_PASS"}
+        [delivery.cluster]
+        node_name = "delivery.a.songbird.internal"
+        link_listen = "127.0.0.1:9211"
+        link_advertise = "127.0.0.1:9211"
+        cert_chain = "chain.pem"
+        ca = "ca.pem"
+        key = {env="KEY"}
+        [delivery.mailbox]
+        backend = "surrealdb"
+        [delivery.mailbox.surrealdb]
+        addr = "127.0.0.1:8000"
+        host = "localhost"
+        user = "db:mail"
+        pass = {env="DB_PASS"}
+        idempotency_secret = {env="IDEM"}
+        "#;
+        #[cfg(feature = "compio-ws")]
+        load(&config).unwrap();
+        #[cfg(not(feature = "compio-ws"))]
+        assert!(load(&config).is_err());
+        assert!(load(&config.replace(r#""surrealdb""#, r#""memory""#)).is_err());
+        for deployed in ["production", "staging"] {
+            let err = load(&config.replace(r#""dev""#, &format!(r#""{deployed}""#))).unwrap_err();
+            assert!(err.contains("must be iggy"), "{err}");
+        }
     }
 
     #[test]

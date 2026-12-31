@@ -14,6 +14,8 @@
 //! - **No identifiers in logs** (invariant 6): errors are counted and logged without peers or
 //!   payloads.
 
+#[cfg(feature = "compio-links")]
+pub mod completion;
 pub mod devices;
 
 use std::collections::HashMap;

@@ -37,9 +37,7 @@ pub async fn beat(
     me: &str,
     ttl: Duration,
 ) -> RedisResult<(Beat, Vec<String>)> {
-    let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
-    let mut cmd = redis::cmd("EVAL");
-    cmd.arg(BEAT).arg(1).arg(key).arg(me).arg(ttl);
+    let cmd = beat_command(key, me, ttl);
     let (added, members): (i64, Vec<String>) = conn.query(&cmd).await?;
     let beat = if added == 1 {
         Beat::Added
@@ -64,4 +62,13 @@ pub async fn list(conn: &ValkeyConn, key: &str) -> RedisResult<Vec<String>> {
 /// Valkey refused or is unreachable; the entry lapses by itself.
 pub async fn leave(conn: &ValkeyConn, key: &str, me: &str) -> RedisResult<()> {
     conn.query(redis::cmd("ZREM").arg(key).arg(me)).await
+}
+
+/// The same atomic membership update for non-Tokio connection owners.
+#[must_use]
+pub fn beat_command(key: &str, me: &str, ttl: Duration) -> redis::Cmd {
+    let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+    let mut cmd = redis::cmd("EVAL");
+    cmd.arg(BEAT).arg(1).arg(key).arg(me).arg(ttl);
+    cmd
 }

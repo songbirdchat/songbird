@@ -7,12 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+compio-rpc = ["dep:compio", "songbird-surreal/compio-rpc"]
+
 [dependencies]
+compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling", "rustls"], optional = true }
 songbird-delivery-rules.workspace = true
 redis.workspace = true
 songbird-link.workspace = true
 songbird-router.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["async-await-macro"] }
 songbird-surreal.workspace = true
 songbird-valkey.workspace = true
 iggy.workspace = true

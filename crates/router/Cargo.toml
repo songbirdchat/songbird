@@ -8,9 +8,13 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+compio-links = ["dep:compio", "dep:flume", "dep:futures-channel", "portable-inbox", "songbird-link/compio-links"]
 portable-inbox = ["dep:concurrent-queue"]
 
 [dependencies]
+compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling"], optional = true }
+flume = { version = "0.12", default-features = false, features = ["async"], optional = true }
+futures-channel = { version = "0.3", optional = true }
 concurrent-queue = { version = "2.5", optional = true }
 songbird-link.workspace = true
 songbird-types.workspace = true
@@ -22,7 +26,7 @@ redis.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 aws-lc-rs.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["async-await-macro"] }
 tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 

@@ -131,7 +131,27 @@ fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
                 .direct
                 .as_ref()
                 .ok_or("router.direct is required")?;
-            let iggy = d.mailbox.iggy.as_ref().ok_or("mailbox.iggy is required")?;
+            let members_key = match d.mailbox.backend {
+                MailboxBackend::Iggy => {
+                    let i = d.mailbox.iggy.as_ref().ok_or("mailbox.iggy is required")?;
+                    direct::members_key(&i.stream, &i.topic)
+                }
+                MailboxBackend::Surrealdb => {
+                    let db = d
+                        .mailbox
+                        .surrealdb
+                        .as_ref()
+                        .ok_or("mailbox.surrealdb is required")?;
+                    format!(
+                        "songbird-surreal:{}:{}:routes",
+                        hex::encode(&db.namespace),
+                        hex::encode(&db.database)
+                    )
+                }
+                MailboxBackend::Memory => {
+                    return Err("direct routing requires a shared mailbox".into());
+                }
+            };
             let cfg = direct::NodeConfig {
                 listen: at.listen,
                 advertise: Address {
@@ -140,7 +160,7 @@ fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
                 },
                 tls: link_tls(c)?,
                 senders: c.senders.clone(),
-                members_key: direct::members_key(&iggy.stream, &iggy.topic),
+                members_key,
             };
             Route::Direct(Box::new((cfg, valkey()?.connection().client()?)))
         }
@@ -351,26 +371,50 @@ impl Service for Delivery {
         let runtime = self.settings.runtime;
         // The mailbox runs on its own multi-thread runtime: each Iggy partition's writer
         // gets a thread, apart from the delivery cores and from this control thread.
+        // The Iggy SDK and request gate require Tokio. Never enter their executor
+        // from the native path or dispatch a session operation to their pool.
+        let native = cfg!(feature = "compio-ws")
+            && self.settings.router.backend == RouterBackend::Direct
+            && matches!(self.store, Store::Surreal(_))
+            && self.settings.requests.is_none();
         let storage_threads = runtime.storage_thread_count(&self.settings.mailbox);
-        let storage = StorageRuntime(Some(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(storage_threads)
-                .thread_name("storage")
-                .enable_all()
-                .build()?,
-        ));
+        let storage = StorageRuntime(if native {
+            None
+        } else {
+            Some(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(storage_threads)
+                    .thread_name("storage")
+                    .enable_all()
+                    .build()?,
+            )
+        });
         let (max_per_device, generation) = (
             self.settings.mailbox.max_per_device,
             self.settings.mailbox.store_generation,
         );
         let store = self.store;
-        let mailbox = storage
-            .handle()
-            .spawn(open_mailbox(store, max_per_device, generation))
-            .await??;
-        tracing::info!(storage_threads, "mailbox runtime started");
-        // The router's own tasks also live on the storage runtime.
-        let router = storage.handle().spawn(open_router(self.route)).await??;
+        let mailbox = if native {
+            open_mailbox(store, max_per_device, generation, true).await?
+        } else {
+            storage
+                .handle()
+                .spawn(open_mailbox(store, max_per_device, generation, false))
+                .await??
+        };
+        tracing::info!(
+            tokio_storage_threads = if native { 0 } else { storage_threads },
+            native,
+            "mailbox started"
+        );
+        let router = if native {
+            open_router(self.route, true).await?
+        } else {
+            storage
+                .handle()
+                .spawn(open_router(self.route, false))
+                .await??
+        };
         let cores = runtime.worker_count();
         // One listener per core on the same address: the kernel spreads connections.
         let listeners =
@@ -486,7 +530,7 @@ impl Service for Delivery {
         };
         let tls = self.tls;
         #[cfg(feature = "compio-ws")]
-        let storage_handle = storage.handle();
+        let (compio_stop, native_rx) = flume::bounded::<()>(0);
         let worker_shared = shared.clone();
         let worker_config = songbird_runtime::Config {
             workers: cores,
@@ -515,16 +559,10 @@ impl Service for Delivery {
                 return;
             };
             #[cfg(feature = "compio-ws")]
-            if shared.config.router.backend == RouterBackend::Direct {
-                server::direct_worker(
-                    listener,
-                    tls,
-                    shared,
-                    stop,
-                    core,
-                    &started,
-                    storage_handle.clone(),
-                );
+            if native {
+                server::direct_worker(listener, tls, shared, native_rx.clone(), core, |r| {
+                    started.try_send(r).is_ok()
+                });
                 return;
             }
             let tls = tls.map(tokio_rustls::TlsAcceptor::from);
@@ -577,6 +615,8 @@ impl Service for Delivery {
         });
         ctx.shutdown().await;
         watcher.abort();
+        #[cfg(feature = "compio-ws")]
+        drop(compio_stop);
         let _ = stop_tx.send(true);
         let panicked = serve.await?;
         let _ = served_tx.send(true);
@@ -674,9 +714,18 @@ async fn open_mailbox(
     store: Store,
     max_per_device: usize,
     generation: u64,
+    native: bool,
 ) -> Result<AnyMailbox, BoxError> {
+    #[cfg(not(feature = "compio-ws"))]
+    debug_assert!(!native);
     Ok(match store {
         Store::Surreal(cfg) => {
+            #[cfg(feature = "compio-ws")]
+            if native {
+                return Ok(AnyMailbox::Surreal(
+                    SurrealMailbox::connect_compio(*cfg).await?,
+                ));
+            }
             let m = SurrealMailbox::connect(*cfg).await?;
             tracing::info!("surrealdb mailbox connected");
             AnyMailbox::Surreal(m)
@@ -691,7 +740,9 @@ async fn open_mailbox(
 }
 
 /// Connects the configured router (on the storage runtime, where its tasks run).
-async fn open_router(route: Route) -> Result<AnyRouter, BoxError> {
+async fn open_router(route: Route, native: bool) -> Result<AnyRouter, BoxError> {
+    #[cfg(not(feature = "compio-ws"))]
+    debug_assert!(!native);
     Ok(match route {
         Route::Local => AnyRouter::Local(LocalRouter::new()),
         Route::Valkey(cfg) => {
@@ -701,6 +752,12 @@ async fn open_router(route: Route) -> Result<AnyRouter, BoxError> {
         }
         Route::Direct(direct) => {
             let (cfg, valkey) = *direct;
+            #[cfg(feature = "compio-ws")]
+            if native {
+                return Ok(AnyRouter::Direct(
+                    DirectRouter::compio_node(cfg, valkey).await?,
+                ));
+            }
             let r = DirectRouter::node(cfg, valkey).await?;
             tracing::info!(peers = r.peers_up(), "direct router joined");
             AnyRouter::Direct(r)

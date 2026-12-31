@@ -6237,7 +6237,6 @@ dependencies = [
  "bytes",
  "compio",
  "flume",
- "futures-channel",
  "futures-core",
  "futures-rustls",
  "futures-sink",
@@ -6459,6 +6458,10 @@ name = "songbird-link"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "compio",
+ "flume",
+ "futures-channel",
+ "futures-rustls",
  "futures-util",
  "rcgen",
  "rustls",
@@ -6507,6 +6510,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
+ "compio",
  "futures-util",
  "getrandom 0.4.4",
  "iggy",
@@ -6634,7 +6638,10 @@ dependencies = [
  "arc-swap",
  "aws-lc-rs",
  "bytes",
+ "compio",
  "concurrent-queue",
+ "flume",
+ "futures-channel",
  "futures-util",
  "hex",
  "papaya",
@@ -6840,6 +6847,7 @@ name = "songbird-surreal"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "compio",
  "futures-core",
  "futures-sink",
  "hex",

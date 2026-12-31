@@ -1,4 +1,4 @@
-//! Shared session interface and legacy stream adapter. Direct delivery uses
+//! Shared session interface and legacy stream adapter. The native direct path uses
 //! the Compio transport in server/completion.rs and Sockudo's frame protocol.
 
 use std::future::poll_fn;

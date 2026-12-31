@@ -44,7 +44,6 @@ redis.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
-futures-channel = "0.3"
 futures-sink.workspace = true
 getrandom.workspace = true
 hex.workspace = true
@@ -73,7 +72,7 @@ proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-compio-ws = ["dep:compio", "dep:httparse", "dep:flume", "songbird-router/portable-inbox", "dep:futures-rustls", "sockudo-ws/compio-runtime"]
+compio-ws = ["songbird-mailbox/compio-rpc", "dep:compio", "dep:httparse", "dep:flume", "songbird-router/compio-links", "dep:futures-rustls", "sockudo-ws/compio-runtime"]
 default = ["private-groups", "compio-ws"]
 private-groups = ["songbird-accounts/private-groups"]
 # Benchmark only: the system allocator in place of mimalloc.

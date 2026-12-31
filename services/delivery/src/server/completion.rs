@@ -1,6 +1,5 @@
-//! Direct delivery on one Compio runtime per listener. The service boundary
-//! carries owned requests. Only this worker touches its TLS and WebSocket state.
-use super::Services;
+//! Direct delivery on one Compio runtime per listener. Sessions poll their
+//! mailbox and router directly. TLS and WebSocket state stay on the listener core.
 use crate::{
     Shared,
     config::SessionConfig,
@@ -59,7 +58,6 @@ pub(super) fn worker<M: Mailbox, R: Router>(
     stop: flume::Receiver<()>,
     core: songbird_runtime::Core,
     ready: impl FnOnce(std::io::Result<()>) -> bool,
-    services: Services,
 ) {
     let start = || {
         let rt = runtime()?;
@@ -74,7 +72,7 @@ pub(super) fn worker<M: Mailbox, R: Router>(
         Ok((rt, listener)) => {
             tracing::info!(driver=?rt.driver_type(),"direct WebSocket worker started");
             if ready(Ok(())) {
-                rt.block_on(serve(listener, tls, shared, stop, core, services));
+                rt.block_on(serve(listener, tls, shared, stop, core));
             }
         }
     }
@@ -86,7 +84,6 @@ async fn serve<M: Mailbox, R: Router>(
     shared: Arc<Shared<M, R>>,
     stop: flume::Receiver<()>,
     core: songbird_runtime::Core,
-    services: Services,
 ) {
     let mut bucket = super::accept_bucket(&shared.config.session, core.count);
     let mut tasks = FuturesUnordered::new();
@@ -97,12 +94,9 @@ async fn serve<M: Mailbox, R: Router>(
             pending::<()>().await;
         }
         loop {
-            let expired = services
-                .call(shared.clone(), |s| async move {
-                    s.mailbox
-                        .expire_older_than(songbird_mailbox::MAX_ENVELOPE_AGE)
-                        .await
-                })
+            let expired = shared
+                .mailbox
+                .expire_older_than(songbird_mailbox::MAX_ENVELOPE_AGE)
                 .await;
             if expired.is_err() {
                 shared.metrics.mailbox_errors.inc();
@@ -134,7 +128,6 @@ async fn serve<M: Mailbox, R: Router>(
             shared.clone(),
             stop.clone(),
             refuse,
-            services.clone(),
         )));
     }
     drop(listener);
@@ -154,7 +147,6 @@ async fn connection<M: Mailbox, R: Router>(
     shared: Arc<Shared<M, R>>,
     stop: flume::Receiver<()>,
     refuse: Option<Duration>,
-    services: Services,
 ) {
     let cfg = &shared.config.session;
     let deadline = cfg.handshake_timeout();
@@ -207,19 +199,20 @@ async fn connection<M: Mailbox, R: Router>(
         let _ = stop.recv_async().await;
         true
     };
-    let left = session::run(socket, shared.clone(), drain, services.clone(), binding).await;
+    let left = session::run(socket, shared.clone(), drain, binding).await;
     shared.metrics.connections_open.dec();
     if let Some(left) = left
         && shared.push.is_enabled()
     {
-        services
-            .call(shared, move |s| async move {
-                handover::settle_until(&s, left, async {
-                    let _ = stop.recv_async().await;
-                })
-                .await;
-            })
-            .await;
+        handover::settle_until(
+            &shared,
+            left,
+            async {
+                let _ = stop.recv_async().await;
+            },
+            compio::time::sleep,
+        )
+        .await;
     }
 }
 

@@ -18,7 +18,10 @@
 //!
 //! `docs/RUNBOOKS/delivery.md` has the failure modes.
 
+#[cfg(feature = "compio-links")]
+mod completion;
 mod peer;
+use futures_util::FutureExt as _;
 pub mod wire;
 
 use std::net::SocketAddr;
@@ -161,6 +164,7 @@ enum Rights {
 }
 
 struct Inner {
+    native: bool,
     local: LocalRouter,
     /// The other delivery nodes known. Read on every send, replaced when one comes or goes.
     peers: ArcSwap<Vec<Arc<Peer>>>,
@@ -175,7 +179,9 @@ struct Inner {
 /// Routes across nodes over node links; within the node through [`LocalRouter`].
 pub struct DirectRouter {
     inner: Arc<Inner>,
-    valkey: Arc<ValkeyConn>,
+    valkey: Option<Arc<ValkeyConn>>,
+    #[cfg(feature = "compio-links")]
+    finished: Option<flume::Receiver<()>>,
     members_key: Arc<str>,
     stop: watch::Sender<bool>,
 }
@@ -249,6 +255,7 @@ impl DirectRouter {
     ) -> Result<Self, DirectRouterError> {
         Ok(Self {
             inner: Arc::new(Inner {
+                native: false,
                 local: LocalRouter::new(),
                 peers: ArcSwap::from_pointee(Vec::new()),
                 hints: papaya::HashMap::new(),
@@ -256,7 +263,9 @@ impl DirectRouter {
                 me,
                 stats: Arc::default(),
             }),
-            valkey: Arc::new(ValkeyConn::connect(valkey).await?),
+            valkey: Some(Arc::new(ValkeyConn::connect(valkey).await?)),
+            #[cfg(feature = "compio-links")]
+            finished: None,
             members_key: Arc::from(members_key),
             stop: watch::Sender::new(false),
         })
@@ -265,10 +274,10 @@ impl DirectRouter {
     /// Reads the members (registering first, if this node is one), waits a moment to have greeted
     /// them, and keeps doing the former.
     async fn join(&self) -> Result<(), DirectRouterError> {
-        let listed = self
-            .inner
-            .read_members(&self.valkey, &self.members_key)
-            .await?;
+        let Some(conn) = &self.valkey else {
+            return Ok(());
+        };
+        let listed = self.inner.read_members(conn, &self.members_key).await?;
         self.inner.meet(&listed, &self.stop);
         let peers = self.inner.peers.load_full();
         let met = async {
@@ -280,7 +289,7 @@ impl DirectRouter {
         let _ = tokio::time::timeout(MEET_TIMEOUT, met).await;
         let (inner, valkey, key, stop) = (
             Arc::clone(&self.inner),
-            Arc::clone(&self.valkey),
+            Arc::clone(conn),
             Arc::clone(&self.members_key),
             self.stop.clone(),
         );
@@ -318,9 +327,13 @@ impl DirectRouter {
     /// Leaves at a planned stop, after the last session ended, so the others stop asking at once.
     pub async fn leave(&self) {
         let _ = self.stop.send(true);
-        if let Some(me) = &self.inner.me {
+        #[cfg(feature = "compio-links")]
+        if let Some(done) = &self.finished {
+            let _ = done.recv_async().await;
+        }
+        if let (Some(me), Some(valkey)) = (&self.inner.me, &self.valkey) {
             // Best effort: the entry lapses by itself.
-            let _ = members::leave(&self.valkey, &self.members_key, me).await;
+            let _ = members::leave(valkey, &self.members_key, me).await;
         }
     }
 }
@@ -369,7 +382,7 @@ impl Inner {
             .filter(|m| Some(*m) != self.me.as_ref())
             .filter_map(|m| Address::decode(m))
             .filter(|a| known.iter().all(|p| p.address != *a))
-            .map(|a| Arc::new(Peer::new(a, self.tls.clone())))
+            .map(|a| Arc::new(Peer::new(a, self.tls.clone(), self.native)))
             .collect();
         if new.is_empty() {
             return;
@@ -380,33 +393,53 @@ impl Inner {
             next
         });
         for p in new {
-            tokio::spawn(Arc::clone(self).tend(p, stop.subscribe()));
+            #[cfg(feature = "compio-links")]
+            if self.native {
+                compio::runtime::spawn(Arc::clone(self).tend(
+                    p,
+                    stop.subscribe(),
+                    compio::time::sleep,
+                ))
+                .detach();
+                continue;
+            }
+            tokio::spawn(Arc::clone(self).tend(p, stop.subscribe(), tokio::time::sleep));
         }
     }
 
-    /// Keeps one node greeted for as long as it is listed or answers.
-    async fn tend(self: Arc<Self>, peer: Arc<Peer>, mut stop: watch::Receiver<bool>) {
+    /// Keep a peer greeted until it is unlisted and no longer answers.
+    async fn tend<F: Future<Output = ()>>(
+        self: Arc<Self>,
+        peer: Arc<Peer>,
+        mut stop: watch::Receiver<bool>,
+        sleep: impl Fn(Duration) -> F,
+    ) {
         let mut wait = RETRY.0;
+        let stopped = async {
+            let _ = stop.wait_for(|s| *s).await;
+        }
+        .fuse();
+        let mut stopped = std::pin::pin!(stopped);
         loop {
-            let greeted = tokio::select! {
-                g = self.greet(&peer) => g,
-                _ = stop.wait_for(|s| *s) => return,
+            let greeted = futures_util::select_biased! {
+                ()=stopped=>return,
+                g=self.greet(&peer).fuse()=>g,
             };
             if greeted {
                 wait = RETRY.0;
                 self.stats.greeted.fetch_add(1, Ordering::Relaxed);
-                tokio::select! {
-                    () = Self::watch(&peer) => {}
-                    _ = stop.wait_for(|s| *s) => return,
+                futures_util::select_biased! {
+                    ()=stopped=>return,
+                    ()=Self::watch(&peer,&sleep).fuse()=>{},
                 }
             }
             peer.hang_up().await;
             if !*peer.listed.borrow() {
                 break;
             }
-            tokio::select! {
-                () = tokio::time::sleep(wait) => {}
-                _ = stop.wait_for(|s| *s) => return,
+            futures_util::select_biased! {
+                ()=stopped=>return,
+                ()=sleep(wait).fuse()=>{},
             }
             wait = (wait * 2).min(RETRY.1);
         }
@@ -419,12 +452,13 @@ impl Inner {
     }
 
     /// Returns when a node stopped answering.
-    async fn watch(peer: &Peer) {
+    async fn watch<F: Future<Output = ()>>(peer: &Peer, sleep: &impl Fn(Duration) -> F) {
         while peer.state() == State::Up {
-            let silent = tokio::time::timeout(PING_EVERY, peer.failed.notified()).await;
-            if silent.is_err()
-                && peer.tell(&Request::Ping, GREET_TIMEOUT).await != Some(Reply::Done)
-            {
+            let silent = futures_util::select_biased! {
+                ()=peer.failed.notified().fuse()=>false,
+                ()=sleep(PING_EVERY).fuse()=>true,
+            };
+            if silent && peer.tell(&Request::Ping, GREET_TIMEOUT).await != Some(Reply::Done) {
                 peer.lower(Missed::default());
             }
         }

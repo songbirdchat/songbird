@@ -20,7 +20,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::server::Services;
 use bytes::{Bytes, BytesMut};
 use futures_util::FutureExt as _;
 use sockudo_ws::Message;
@@ -76,7 +75,6 @@ pub(crate) async fn run<S, M, R>(
     mut ws: S,
     shared: Arc<Shared<M, R>>,
     drain: impl Future<Output = bool>,
-    services: Services,
     channel_binding: [u8; CHANNEL_BINDING_LEN],
 ) -> Option<Left>
 where
@@ -87,7 +85,7 @@ where
     // Before `Hello`: a device's later connections are opened later, whichever authenticates first.
     let opened = shared.router.open();
     let mut left = None;
-    let exit = match authenticate(&mut ws, &shared, &services, &channel_binding).await {
+    let exit = match authenticate(&mut ws, &shared, &channel_binding).await {
         Err(e) => e,
         Ok((device, last_acked)) => {
             let sizes = InboxSizes {
@@ -95,15 +93,10 @@ where
                 ephemeral: shared.config.session.ephemeral_inbox,
             };
             let attached_at_ms = now_ms();
-            let inbox = services
-                .call(shared.clone(), move |s| async move {
-                    s.router.attach_opened(device, sizes, opened).await
-                })
-                .await;
+            let inbox = shared.router.attach_opened(device, sizes, opened).await;
             let conn = inbox.conn;
             shared.metrics.auth_ok.inc();
             let mut s = Session {
-                services: services.clone(),
                 device,
                 cursor: Cursor::new(last_acked),
                 buf: BytesMut::with_capacity(1024),
@@ -139,11 +132,7 @@ where
             } else {
                 s.live(&mut ws, inbox, drain).await
             };
-            services
-                .call(shared.clone(), move |s| async move {
-                    s.router.detach(&device, conn).await;
-                })
-                .await;
+            shared.router.detach(&device, conn).await;
             left = Some(Left {
                 device,
                 acked: s.acked,
@@ -202,7 +191,6 @@ where
 async fn authenticate<S, M, R>(
     ws: &mut S,
     shared: &Arc<Shared<M, R>>,
-    services: &Services,
     channel_binding: &[u8; CHANNEL_BINDING_LEN],
 ) -> Res<(DeviceId, u64)>
 where
@@ -215,10 +203,9 @@ where
     getrandom::fill(&mut nonce).map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?;
     // The registry's generation when known, else the mailbox's configured one.
     let store_generation = match shared.generation.load(std::sync::atomic::Ordering::Acquire) {
-        0 => services
-            .call(shared.clone(), |s| async move {
-                s.mailbox.store_generation().await
-            })
+        0 => shared
+            .mailbox
+            .store_generation()
             .await
             .map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?,
         g => g,
@@ -283,12 +270,7 @@ where
     // The device holds everything up to `last_acked_seq`: treat it as an ACK, so a reconnect
     // after a lost ACK frame still deletes (invariant 3).
     if auth.last_acked_seq > 0 {
-        match services
-            .call(shared.clone(), move |s| async move {
-                s.mailbox.ack_up_to(&device, auth.last_acked_seq).await
-            })
-            .await
-        {
+        match shared.mailbox.ack_up_to(&device, auth.last_acked_seq).await {
             Ok(()) => {
                 shared.metrics.acks.inc();
             }
@@ -306,7 +288,6 @@ where
 }
 
 struct Session<M, R> {
-    services: Services,
     device: DeviceId,
     cursor: Cursor,
     /// Reused encode buffer: frames are split off it, so its capacity is recycled once the
@@ -582,13 +563,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             let limit = usize::try_from(page.min(room)).unwrap_or(usize::MAX);
             let device = self.device;
             let after = self.cursor.last_sent();
-            let Ok(batch) = self
-                .services
-                .call(self.shared.clone(), move |s| async move {
-                    s.mailbox.fetch_after(&device, after, limit).await
-                })
-                .await
-            else {
+            let Ok(batch) = self.shared.mailbox.fetch_after(&device, after, limit).await else {
                 // Keep the socket open; retry on a short timer ("SurrealDB unavailable" row of
                 // the failure matrix).
                 self.shared.metrics.mailbox_errors.inc();
@@ -631,13 +606,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 }
                 // Advance the mailbox cursor only after validating the cumulative ACK.
                 let device = self.device;
-                match self
-                    .services
-                    .call(self.shared.clone(), move |s| async move {
-                        s.mailbox.ack_up_to(&device, up_to_seq).await
-                    })
-                    .await
-                {
+                match self.shared.mailbox.ack_up_to(&device, up_to_seq).await {
                     Ok(()) => {
                         self.shared.metrics.acks.inc();
                     }
@@ -658,12 +627,9 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 if self.ephemerals.take(now).is_err() {
                     m.ephemeral_dropped.inc();
                 } else if self
-                    .services
-                    .call(self.shared.clone(), move |s| async move {
-                        s.router
-                            .route_ephemeral(&to, class::tag(class::EPHEMERAL, &payload))
-                            .await
-                    })
+                    .shared
+                    .router
+                    .route_ephemeral(&to, class::tag(class::EPHEMERAL, &payload))
                     .await
                     == Routed::Queued
                 {
@@ -696,22 +662,21 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             dir.listed_account(&self.device)
                 .zip(dir.listed_account(&to))
         };
-        let routed = self
-            .services
-            .call(self.shared.clone(), move |s| async move {
-                let admitted = match (accounts, s.policy.gate.as_ref()) {
-                    (Some((from, dest)), Some(gate)) => {
-                        gate.attention(&from, &dest).await == songbird_send::Admit::Allow
-                    }
-                    _ => false,
-                };
-                admitted
-                    && s.router
-                        .route_ephemeral(&to, class::tag(class::ATTENTION, &payload))
-                        .await
-                        == Routed::Queued
-            })
-            .await;
+        let routed = {
+            let admitted = match (accounts, self.shared.policy.gate.as_ref()) {
+                (Some((from, dest)), Some(gate)) => {
+                    gate.attention(&from, &dest).await == songbird_send::Admit::Allow
+                }
+                _ => false,
+            };
+            admitted
+                && self
+                    .shared
+                    .router
+                    .route_ephemeral(&to, class::tag(class::ATTENTION, &payload))
+                    .await
+                    == Routed::Queued
+        };
         if routed {
             m.attention_routed.inc();
         } else {
@@ -729,9 +694,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         self.send_now(ws, b, t).await
     }
 
-    /// Rate limit locally, then store before accepting. A remote backend handles
-    /// store and route in one request. The inline path queues acceptance between
-    /// those operations. Both return the session's scratch list for reuse.
+    /// Store on the current executor. Flush acceptance while routing to peers.
     async fn on_send<S>(&mut self, ws: &mut S, mut s: SendFrame, now: Instant) -> Res
     where
         S: Socket,
@@ -753,35 +716,6 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             };
             return self.reply(ws, s.req_id, status).await;
         }
-        if self.services.remote() {
-            // Let the socket flush the durable result while the service routes.
-            // Still await both before the next send, even on a failed write.
-            let req_id = s.req_id;
-            let device = self.device;
-            let mut scratch = std::mem::take(&mut self.scratch);
-            let (accepted, result) = futures_channel::oneshot::channel();
-            let services = self.services.clone();
-            let task = services.call(self.shared.clone(), move |shared| async move {
-                let path = shared.send_path();
-                match path.store(&device, &mut s, now, &mut scratch).await {
-                    Ok(outcome) => {
-                        let _ = accepted.send(SendStatus::Accepted);
-                        path.route(s.payload, outcome.seqs, s.hints.silent).await;
-                    }
-                    Err(status) => {
-                        let _ = accepted.send(status);
-                    }
-                }
-                scratch
-            });
-            let reply = async {
-                let status = result.await.map_err(|_| Exit::Gone)?;
-                self.reply(ws, req_id, status).await
-            };
-            let (scratch, sent) = futures_util::future::join(task, reply).await;
-            self.scratch = scratch;
-            return sent;
-        }
         // Borrows only (no `Arc` clone: a shared reference count touched by every core on every
         // send would be a contended cache line).
         let path = self.shared.send_path();
@@ -801,7 +735,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             Ok(Err(_)) => return Err(Exit::Gone),
             Err(()) => return Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
-        // Same scheduling as the service path. Route even if the flush fails.
+        // Route even if the flush fails.
         let (sent, ()) = futures_util::future::join(
             Self::flush(ws, t),
             path.route(s.payload, outcome.seqs, s.hints.silent),

@@ -7,63 +7,18 @@
 #[cfg(feature = "compio-ws")]
 mod completion;
 
-/// The direct WebSocket worker owns no storage or node-link runtime. Service
-/// operations run on the existing storage pool and only their results cross back.
-#[derive(Clone, Default)]
-pub(crate) struct Services(Option<tokio::runtime::Handle>);
-
-impl Services {
-    pub(crate) fn remote(&self) -> bool {
-        self.0.is_some()
-    }
-
-    pub(crate) async fn call<A, T, F>(&self, state: Arc<A>, op: impl FnOnce(Arc<A>) -> F) -> T
-    where
-        F: Future<Output = T> + Send + 'static,
-        T: Send + 'static,
-    {
-        let job = op(state);
-        match &self.0 {
-            None => job.await,
-            Some(handle) => match handle.spawn(job).await {
-                Ok(value) => value,
-                Err(e) => std::panic::resume_unwind(
-                    e.try_into_panic()
-                        .unwrap_or_else(|_| Box::new("storage worker stopped")),
-                ),
-            },
-        }
-    }
-}
-
 #[cfg(feature = "compio-ws")]
-/// Start a direct delivery worker, passing lifecycle signals from the host.
-/// The Compio thread never enters the storage executor.
+/// Run a native Compio node with an executor-independent mailbox and router.
+/// Dropping the last stop sender begins drain on all sessions.
 pub fn direct_worker<M: Mailbox, R: Router>(
     listener: std::net::TcpListener,
     tls: Option<Arc<ServerConfig>>,
     shared: Arc<Shared<M, R>>,
-    mut stop: watch::Receiver<bool>,
+    stop: flume::Receiver<()>,
     core: songbird_runtime::Core,
-    ready: &tokio::sync::mpsc::Sender<std::io::Result<()>>,
-    storage: tokio::runtime::Handle,
+    ready: impl FnOnce(std::io::Result<()>) -> bool,
 ) {
-    let (notify, exit) = flume::bounded::<()>(0);
-    let watcher = storage.spawn(async move {
-        let _ = stop.wait_for(|b| *b).await;
-        drop(notify);
-    });
-    let services = Services(Some(storage));
-    completion::worker(
-        listener,
-        tls,
-        shared,
-        exit,
-        core,
-        |result| ready.try_send(result).is_ok(),
-        services,
-    );
-    watcher.abort();
+    completion::worker(listener, tls, shared, stop, core, ready);
 }
 
 use std::io::BufReader;
@@ -293,7 +248,6 @@ pub(crate) async fn connected<S: Socket, M: Mailbox, R: Router>(
         ws,
         Arc::clone(&shared),
         async move { stop.wait_for(|v| *v).await.is_ok() },
-        Services::default(),
         binding,
     )
     .await;

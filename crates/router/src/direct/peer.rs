@@ -5,9 +5,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
+use crate::Notify;
 use songbird_link::{LinkClient, LinkTls};
 use songbird_types::DeviceId;
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 
 use super::Address;
 use super::wire::{MAX_ITEMS, Reply, Request};
@@ -88,10 +89,16 @@ impl Missed {
     }
 }
 
+enum Transport {
+    Tokio(LinkClient),
+    #[cfg(feature = "compio-links")]
+    Compio(songbird_link::completion::Client),
+}
+
 pub(super) struct Peer {
     pub(super) id: u64,
     pub(super) address: Address,
-    link: LinkClient,
+    link: Transport,
     /// Written under `missed`, so "not up, note it" and "up, take the notes" exclude each other.
     state: AtomicU8,
     missed: Mutex<Missed>,
@@ -110,10 +117,26 @@ impl std::fmt::Debug for Peer {
 }
 
 impl Peer {
-    pub(super) fn new(address: Address, tls: LinkTls) -> Self {
+    pub(super) fn new(address: Address, tls: LinkTls, native: bool) -> Self {
+        let link = if native {
+            #[cfg(feature = "compio-links")]
+            {
+                Transport::Compio(songbird_link::completion::Client::new(
+                    address.addr,
+                    address.name.clone(),
+                    tls,
+                ))
+            }
+            #[cfg(not(feature = "compio-links"))]
+            {
+                Transport::Tokio(LinkClient::new(address.addr, &address.name, tls))
+            }
+        } else {
+            Transport::Tokio(LinkClient::new(address.addr, &address.name, tls))
+        };
         Self {
             id: address.id(),
-            link: LinkClient::new(address.addr, &address.name, tls),
+            link,
             address,
             state: AtomicU8::new(State::Down.code()),
             // Sends made before this node knew the peer may have been for devices there.
@@ -121,7 +144,7 @@ impl Peer {
                 routes: Routes::All,
                 closes: HashSet::new(),
             }),
-            failed: Notify::new(),
+            failed: Notify::default(),
             listed: watch::Sender::new(true),
         }
     }
@@ -203,8 +226,15 @@ impl Peer {
     /// Asks it; `None` if it did not answer in time. The caller decides what that means.
     pub(super) async fn ask(&self, request: &[u8], timeout: Duration) -> Option<Reply> {
         // The timeout covers connecting too.
-        let answer = tokio::time::timeout(timeout, self.link.call(request, timeout)).await;
-        Reply::decode(&answer.ok()?.ok()?)
+        let answer = match &self.link {
+            Transport::Tokio(link) => tokio::time::timeout(timeout, link.call(request, timeout))
+                .await
+                .ok()?
+                .ok()?,
+            #[cfg(feature = "compio-links")]
+            Transport::Compio(link) => link.call(request, timeout).await?,
+        };
+        Reply::decode(&answer)
     }
 
     pub(super) async fn tell(&self, request: &Request, timeout: Duration) -> Option<Reply> {
@@ -213,7 +243,11 @@ impl Peer {
 
     /// Drops the connection, so the next request opens a new one.
     pub(super) async fn hang_up(&self) {
-        self.link.disconnect().await;
+        match &self.link {
+            Transport::Tokio(link) => link.disconnect().await,
+            #[cfg(feature = "compio-links")]
+            Transport::Compio(link) => link.disconnect().await,
+        }
     }
 }
 

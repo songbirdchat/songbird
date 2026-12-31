@@ -98,6 +98,9 @@ impl Cluster {
             senders: vec!["api.".to_owned()],
             members_key: self.members_key.clone(),
         };
+        #[cfg(feature = "compio-links")]
+        let router = DirectRouter::compio_node(cfg, self.valkey()).await.unwrap();
+        #[cfg(not(feature = "compio-links"))]
         let router = DirectRouter::node(cfg, self.valkey()).await.unwrap();
         Node {
             router: Arc::new(router),
