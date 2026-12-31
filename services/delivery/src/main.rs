@@ -26,12 +26,7 @@ use songbird_service::telemetry::Metrics;
 use songbird_service::{BoxError, Ctx, Service};
 use tokio::sync::watch;
 
-// mimalloc. `--features system-allocator` builds with the system allocator
-// instead, only to measure the two against each other.
-// Sanitizer builds keep the system allocator too: ASan and TSan see only allocations they intercept.
-#[cfg(not(any(feature = "system-allocator", songbird_sanitizer)))]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+mod allocator;
 
 struct Delivery {
     settings: DeliverySettings,

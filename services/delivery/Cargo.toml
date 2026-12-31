@@ -44,10 +44,12 @@ redis.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
+futures-channel = "0.3"
 futures-sink.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 mimalloc.workspace = true
+tikv-jemallocator = { version = "0.7", optional = true }
 prometheus-client.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
@@ -76,6 +78,8 @@ default = ["private-groups", "compio-ws"]
 private-groups = ["songbird-accounts/private-groups"]
 # Benchmark only: the system allocator in place of mimalloc.
 system-allocator = []
+# Opt-in for the delivery binary and its direct_ws benchmark.
+jemalloc = ["dep:tikv-jemallocator"]
 
 [lints]
 workspace = true

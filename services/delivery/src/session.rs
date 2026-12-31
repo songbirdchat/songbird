@@ -522,7 +522,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 None
             };
         }
-        self.flush(ws, write_timeout).await
+        Self::flush(ws, write_timeout).await
     }
 
     /// Queues a `Deliver` frame (written at the next flush or when the buffer fills).
@@ -538,7 +538,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         }
     }
 
-    async fn flush<S>(&mut self, ws: &mut S, timeout: Duration) -> Res
+    async fn flush<S>(ws: &mut S, timeout: Duration) -> Res
     where
         S: Socket,
     {
@@ -602,7 +602,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                     self.shared.metrics.delivered_drained.inc();
                 }
             }
-            self.flush(ws, timeout).await?;
+            Self::flush(ws, timeout).await?;
             if n < limit {
                 self.needs_drain = false;
                 return Ok(());
@@ -754,19 +754,33 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             return self.reply(ws, s.req_id, status).await;
         }
         if self.services.remote() {
-            // One service request covers policy, durable acceptance and peer routing.
+            // Let the socket flush the durable result while the service routes.
+            // Still await both before the next send, even on a failed write.
             let req_id = s.req_id;
             let device = self.device;
             let mut scratch = std::mem::take(&mut self.scratch);
-            let (status, scratch) = self
-                .services
-                .call(self.shared.clone(), move |shared| async move {
-                    let status = shared.send_path().send(&device, s, now, &mut scratch).await;
-                    (status, scratch)
-                })
-                .await;
+            let (accepted, result) = futures_channel::oneshot::channel();
+            let services = self.services.clone();
+            let task = services.call(self.shared.clone(), move |shared| async move {
+                let path = shared.send_path();
+                match path.store(&device, &mut s, now, &mut scratch).await {
+                    Ok(outcome) => {
+                        let _ = accepted.send(SendStatus::Accepted);
+                        path.route(s.payload, outcome.seqs, s.hints.silent).await;
+                    }
+                    Err(status) => {
+                        let _ = accepted.send(status);
+                    }
+                }
+                scratch
+            });
+            let reply = async {
+                let status = result.await.map_err(|_| Exit::Gone)?;
+                self.reply(ws, req_id, status).await
+            };
+            let (scratch, sent) = futures_util::future::join(task, reply).await;
             self.scratch = scratch;
-            return self.reply(ws, req_id, status).await;
+            return sent;
         }
         // Borrows only (no `Arc` clone: a shared reference count touched by every core on every
         // send would be a contended cache line).
@@ -787,7 +801,12 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             Ok(Err(_)) => return Err(Exit::Gone),
             Err(()) => return Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
-        path.route(s.payload, outcome.seqs, s.hints.silent).await;
-        self.flush(ws, t).await
+        // Same scheduling as the service path. Route even if the flush fails.
+        let (sent, ()) = futures_util::future::join(
+            Self::flush(ws, t),
+            path.route(s.payload, outcome.seqs, s.hints.silent),
+        )
+        .await;
+        sent
     }
 }

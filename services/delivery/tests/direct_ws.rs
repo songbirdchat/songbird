@@ -10,6 +10,9 @@
     clippy::too_many_lines,
     reason = "test and benchmark"
 )]
+#[path = "../src/allocator.rs"]
+mod allocator;
+
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     PKCS_ECDSA_P256_SHA256,
@@ -293,7 +296,11 @@ async fn direct_delivery() {
     let count = std::env::var("WS_PER_PAIR")
         .ok()
         .map_or(100, |s| s.parse().unwrap());
+    let tls_only = std::env::var_os("WS_TLS_ONLY").is_some();
     for secure in [false, true] {
+        if tls_only && !secure {
+            continue;
+        }
         let reverse = std::env::var_os("WS_REVERSE").is_some();
         for compio in [reverse, !reverse] {
             tokio::time::timeout(
