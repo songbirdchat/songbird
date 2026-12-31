@@ -20,7 +20,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::server::Services;
 use bytes::{Bytes, BytesMut};
+use futures_util::FutureExt as _;
 use sockudo_ws::Message;
 use songbird_mailbox::Mailbox;
 use songbird_proto::auth::CHANNEL_BINDING_LEN;
@@ -29,7 +31,6 @@ use songbird_proto::{ClientFrame, CloseCode, NONCE_LEN, PROTOCOL_VERSION, Server
 use songbird_router::{InboxSizes, Live, Routed, Router, class};
 use songbird_types::DeviceId;
 use std::time::Instant;
-use tokio::sync::watch;
 
 use crate::Shared;
 use crate::bucket::Bucket;
@@ -53,12 +54,29 @@ enum Exit {
 
 type Res<T = ()> = Result<T, Exit>;
 
+async fn receive<T>(future: impl Future<Output = Option<T>>) -> T {
+    if let Some(item) = future.await {
+        item
+    } else {
+        std::future::pending().await
+    }
+}
+
+enum Wake {
+    Drain(bool),
+    Signal,
+    Delivery(Live),
+    Ephemeral(Bytes),
+    Sweep,
+}
+
 /// Runs one upgraded connection to completion. A device that authenticated comes back with what
 /// it confirmed, for [`crate::handover::settle`].
 pub(crate) async fn run<S, M, R>(
     mut ws: S,
     shared: Arc<Shared<M, R>>,
-    drain: watch::Receiver<bool>,
+    drain: impl Future<Output = bool>,
+    services: Services,
     channel_binding: [u8; CHANNEL_BINDING_LEN],
 ) -> Option<Left>
 where
@@ -69,7 +87,7 @@ where
     // Before `Hello`: a device's later connections are opened later, whichever authenticates first.
     let opened = shared.router.open();
     let mut left = None;
-    let exit = match authenticate(&mut ws, &shared, &channel_binding).await {
+    let exit = match authenticate(&mut ws, &shared, &services, &channel_binding).await {
         Err(e) => e,
         Ok((device, last_acked)) => {
             let sizes = InboxSizes {
@@ -77,10 +95,15 @@ where
                 ephemeral: shared.config.session.ephemeral_inbox,
             };
             let attached_at_ms = now_ms();
-            let inbox = shared.router.attach_opened(device, sizes, opened).await;
+            let inbox = services
+                .call(shared.clone(), move |s| async move {
+                    s.router.attach_opened(device, sizes, opened).await
+                })
+                .await;
             let conn = inbox.conn;
             shared.metrics.auth_ok.inc();
             let mut s = Session {
+                services: services.clone(),
                 device,
                 cursor: Cursor::new(last_acked),
                 buf: BytesMut::with_capacity(1024),
@@ -116,7 +139,11 @@ where
             } else {
                 s.live(&mut ws, inbox, drain).await
             };
-            shared.router.detach(&device, conn).await;
+            services
+                .call(shared.clone(), move |s| async move {
+                    s.router.detach(&device, conn).await;
+                })
+                .await;
             left = Some(Left {
                 device,
                 acked: s.acked,
@@ -131,7 +158,7 @@ where
             .map(songbird_proto::close::retry_reason)
             .unwrap_or_default();
         // Bounded by the WebSocket close timeout; a stuck peer cannot hold the task.
-        let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(code.code(), &reason)).await;
+        let _ = S::timeout(Duration::from_secs(2), ws.close(code.code(), &reason)).await;
     }
     left
 }
@@ -164,17 +191,18 @@ where
         ws.feed(Message::Binary(bytes)).await?;
         ws.flush().await
     };
-    match tokio::time::timeout(timeout, w).await {
+    match S::timeout(timeout, w).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) => Err(Exit::Gone),
-        Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+        Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
     }
 }
 
 /// `Hello`, then a valid `Auth` within the timeout. Returns the device and its last ACK.
 async fn authenticate<S, M, R>(
     ws: &mut S,
-    shared: &Shared<M, R>,
+    shared: &Arc<Shared<M, R>>,
+    services: &Services,
     channel_binding: &[u8; CHANNEL_BINDING_LEN],
 ) -> Res<(DeviceId, u64)>
 where
@@ -187,9 +215,10 @@ where
     getrandom::fill(&mut nonce).map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?;
     // The registry's generation when known, else the mailbox's configured one.
     let store_generation = match shared.generation.load(std::sync::atomic::Ordering::Acquire) {
-        0 => shared
-            .mailbox
-            .store_generation()
+        0 => services
+            .call(shared.clone(), |s| async move {
+                s.mailbox.store_generation().await
+            })
             .await
             .map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?,
         g => g,
@@ -208,12 +237,16 @@ where
         if Instant::now() >= deadline {
             return Err(Exit::Close(CloseCode::AuthTimeout, None));
         }
-        let incoming = tokio::time::timeout_at(deadline.into(), ws.next()).await;
+        let incoming = S::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            ws.next(),
+        )
+        .await;
         if let Ok(Some(Err(e))) = &incoming {
             ws.answer_error(e).await;
         }
         match incoming {
-            Err(_) => return Err(Exit::Close(CloseCode::AuthTimeout, None)),
+            Err(()) => return Err(Exit::Close(CloseCode::AuthTimeout, None)),
             Ok(Some(Ok(Message::Binary(b)))) => match ClientFrame::decode(&b, &shared.limits) {
                 Ok(ClientFrame::Auth(a)) => break a,
                 _ => return Err(Exit::Close(CloseCode::ProtocolError, None)),
@@ -250,7 +283,12 @@ where
     // The device holds everything up to `last_acked_seq`: treat it as an ACK, so a reconnect
     // after a lost ACK frame still deletes (invariant 3).
     if auth.last_acked_seq > 0 {
-        match shared.mailbox.ack_up_to(&device, auth.last_acked_seq).await {
+        match services
+            .call(shared.clone(), move |s| async move {
+                s.mailbox.ack_up_to(&device, auth.last_acked_seq).await
+            })
+            .await
+        {
             Ok(()) => {
                 shared.metrics.acks.inc();
             }
@@ -268,6 +306,7 @@ where
 }
 
 struct Session<M, R> {
+    services: Services,
     device: DeviceId,
     cursor: Cursor,
     /// Reused encode buffer: frames are split off it, so its capacity is recycled once the
@@ -310,11 +349,15 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         Instant::now() + Duration::try_from_secs_f64(secs).unwrap_or(Duration::from_secs(base))
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep wake priorities and their handling together"
+    )]
     async fn live<S>(
         &mut self,
         ws: &mut S,
         mut inbox: songbird_router::Inbox,
-        mut drain: watch::Receiver<bool>,
+        drain: impl Future<Output = bool>,
     ) -> Exit
     where
         S: Socket,
@@ -326,31 +369,44 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         // One timer for the whole session, re-armed in place (re-creating it on every wake-up
         // registered a new timer entry each time: 9 % of user CPU in a CPU profile).
         let mut sweep_at = self.safety_sweep_deadline();
-        let sweep = tokio::time::sleep_until(sweep_at.into());
-        tokio::pin!(sweep);
+        let mut sweep = std::pin::pin!(S::sleep_until(sweep_at));
         // The shutdown and router-signal waits live across iterations too: re-creating them on
         // every wake-up registered and dropped a waiter each time (CPU profile: about 4 % of user
         // CPU at 580,000 messages/s).
-        let draining = async { drain.wait_for(|d| *d).await.is_ok() };
-        tokio::pin!(draining);
+        let mut draining = std::pin::pin!(drain);
         let signals = Arc::clone(&inbox.signals);
-        let notified = signals.notified();
-        tokio::pin!(notified);
+        let mut notified = std::pin::pin!(signals.notified());
         let write_timeout = self.shared.config.session.write_timeout();
         loop {
-            let step: Res = tokio::select! {
-                biased;
-                draining = &mut draining => {
+            let event = ws
+                .wait(
+                    async {
+                        futures_util::select_biased! {
+                            draining = draining.as_mut().fuse() => Wake::Drain(draining),
+                            () = notified.as_mut().fuse() => Wake::Signal,
+                        }
+                    },
+                    async {
+                        futures_util::select_biased! {
+                            first = receive(inbox.live.recv()).fuse() => Wake::Delivery(first),
+                            tagged = receive(inbox.ephemeral.recv()).fuse() => Wake::Ephemeral(tagged),
+                            () = sweep.as_mut().fuse() => Wake::Sweep,
+                        }
+                    },
+                )
+                .await;
+            let step: Res = match event {
+                Err(Wake::Drain(draining)) => {
                     // Deploy drain: close at a random point in the window so clients do not
                     // reconnect all at once.
                     if draining {
                         let window = self.shared.config.session.drain_window_ms;
                         let at = u64::from(getrandom::u32().unwrap_or(0)) % window.max(1);
-                        tokio::time::sleep(Duration::from_millis(at)).await;
+                        S::sleep_until(Instant::now() + Duration::from_millis(at)).await;
                     }
                     return Exit::Close(CloseCode::Draining, None);
                 }
-                () = &mut notified => {
+                Err(Wake::Signal) => {
                     notified.set(signals.notified());
                     if signals.is_replaced() {
                         return Exit::Close(CloseCode::Replaced, None);
@@ -362,31 +418,12 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                         Ok(())
                     }
                 }
-                msg = ws.next() => {
-                    if let Some(Err(e))=&msg {
-                        ws.answer_error(e).await;
-                    }
-                    match msg {
-                        Some(Ok(Message::Binary(b))) => self.on_frame(ws, &b).await,
-                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(()),
-                        Some(Ok(Message::Text(_))) => Err(Exit::Close(CloseCode::ProtocolError, None)),
-                        Some(Err(e)) if e.is_protocol_error() || matches!(
-                            e,
-                            sockudo_ws::Error::MessageTooLarge | sockudo_ws::Error::FrameTooLarge
-                        ) => {
-                            // The WebSocket layer already failed the connection.
-                            self.shared.metrics.protocol_errors.inc();
-                            Err(Exit::Gone)
-                        }
-                        // Peer close, transport error, or idle/heartbeat timeout: the stream has
-                        // already answered or ended the connection.
-                        _ => Err(Exit::Gone),
-                    }
+                Ok(msg) => self.on_message(ws, msg).await,
+                Err(Wake::Delivery(first)) => {
+                    self.on_live(ws, first, &mut inbox.live, write_timeout)
+                        .await
                 }
-                Some(first) = inbox.live.recv() => {
-                    self.on_live(ws, first, &mut inbox.live, write_timeout).await
-                }
-                Some(tagged) = inbox.ephemeral.recv() => {
+                Err(Wake::Ephemeral(tagged)) => {
                     // The class the server wrote; anything else is dropped.
                     let frame = match class::untag(&tagged) {
                         Some((class::EPHEMERAL, payload)) => ServerFrame::Ephemeral { payload },
@@ -397,9 +434,9 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                     let b = self.buf.split().freeze();
                     self.send_now(ws, b, write_timeout).await
                 }
-                () = &mut sweep => {
+                Err(Wake::Sweep) => {
                     sweep_at = self.safety_sweep_deadline();
-                    sweep.as_mut().reset(sweep_at.into());
+                    sweep.set(S::sleep_until(sweep_at));
                     self.drain(ws).await
                 }
             };
@@ -410,9 +447,38 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 let soon = self.safety_sweep_deadline();
                 if soon < sweep_at {
                     sweep_at = soon;
-                    sweep.as_mut().reset(soon.into());
+                    sweep.set(S::sleep_until(soon));
                 }
             }
+        }
+    }
+
+    async fn on_message<S: Socket>(
+        &mut self,
+        ws: &mut S,
+        msg: Option<sockudo_ws::Result<Message>>,
+    ) -> Res {
+        if let Some(Err(e)) = &msg {
+            ws.answer_error(e).await;
+        }
+        match msg {
+            Some(Ok(Message::Binary(b))) => self.on_frame(ws, &b).await,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(()),
+            Some(Ok(Message::Text(_))) => Err(Exit::Close(CloseCode::ProtocolError, None)),
+            Some(Err(e))
+                if e.is_protocol_error()
+                    || matches!(
+                        e,
+                        sockudo_ws::Error::MessageTooLarge | sockudo_ws::Error::FrameTooLarge
+                    ) =>
+            {
+                // The WebSocket layer already failed the connection.
+                self.shared.metrics.protocol_errors.inc();
+                Err(Exit::Gone)
+            }
+            // Peer close, transport error, or idle/heartbeat timeout: the stream has
+            // already answered or ended the connection.
+            _ => Err(Exit::Gone),
         }
     }
 
@@ -422,7 +488,7 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         &mut self,
         ws: &mut S,
         first: Live,
-        rx: &mut tokio::sync::mpsc::Receiver<Live>,
+        rx: &mut songbird_router::Lane<Live>,
         write_timeout: Duration,
     ) -> Res
     where
@@ -464,14 +530,11 @@ impl<M: Mailbox, R: Router> Session<M, R> {
     where
         S: Socket,
     {
-        // Encode the header and envelope into a single WebSocket frame.
-        frame::encode_deliver(&mut self.buf, seq, envelope);
-        let b = self.buf.split().freeze();
         let timeout = self.shared.config.session.write_timeout();
-        match tokio::time::timeout(timeout, ws.feed(Message::Binary(b))).await {
+        match S::timeout(timeout, ws.deliver(&mut self.buf, seq, envelope)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(Exit::Gone),
-            Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
     }
 
@@ -479,10 +542,10 @@ impl<M: Mailbox, R: Router> Session<M, R> {
     where
         S: Socket,
     {
-        match tokio::time::timeout(timeout, ws.flush()).await {
+        match S::timeout(timeout, ws.flush()).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(Exit::Gone),
-            Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
     }
 
@@ -494,10 +557,10 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             ws.feed(Message::Binary(b)).await?;
             ws.flush().await
         };
-        match tokio::time::timeout(timeout, w).await {
+        match S::timeout(timeout, w).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(Exit::Gone),
-            Err(_) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(()) => Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
     }
 
@@ -517,10 +580,13 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 return Ok(());
             }
             let limit = usize::try_from(page.min(room)).unwrap_or(usize::MAX);
+            let device = self.device;
+            let after = self.cursor.last_sent();
             let Ok(batch) = self
-                .shared
-                .mailbox
-                .fetch_after(&self.device, self.cursor.last_sent(), limit)
+                .services
+                .call(self.shared.clone(), move |s| async move {
+                    s.mailbox.fetch_after(&device, after, limit).await
+                })
                 .await
             else {
                 // Keep the socket open; retry on a short timer ("SurrealDB unavailable" row of
@@ -564,7 +630,14 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                     return Err(Exit::Close(CloseCode::ProtocolError, None));
                 }
                 // Advance the mailbox cursor only after validating the cumulative ACK.
-                match self.shared.mailbox.ack_up_to(&self.device, up_to_seq).await {
+                let device = self.device;
+                match self
+                    .services
+                    .call(self.shared.clone(), move |s| async move {
+                        s.mailbox.ack_up_to(&device, up_to_seq).await
+                    })
+                    .await
+                {
                     Ok(()) => {
                         self.shared.metrics.acks.inc();
                     }
@@ -585,9 +658,12 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 if self.ephemerals.take(now).is_err() {
                     m.ephemeral_dropped.inc();
                 } else if self
-                    .shared
-                    .router
-                    .route_ephemeral(&to, class::tag(class::EPHEMERAL, &payload))
+                    .services
+                    .call(self.shared.clone(), move |s| async move {
+                        s.router
+                            .route_ephemeral(&to, class::tag(class::EPHEMERAL, &payload))
+                            .await
+                    })
                     .await
                     == Routed::Queued
                 {
@@ -620,20 +696,23 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             dir.listed_account(&self.device)
                 .zip(dir.listed_account(&to))
         };
-        let admitted = match (accounts, self.shared.policy.gate.as_ref()) {
-            (Some((from, dest)), Some(gate)) => {
-                gate.attention(&from, &dest).await == songbird_send::Admit::Allow
-            }
-            _ => false,
-        };
-        if admitted
-            && self
-                .shared
-                .router
-                .route_ephemeral(&to, class::tag(class::ATTENTION, &payload))
-                .await
-                == Routed::Queued
-        {
+        let routed = self
+            .services
+            .call(self.shared.clone(), move |s| async move {
+                let admitted = match (accounts, s.policy.gate.as_ref()) {
+                    (Some((from, dest)), Some(gate)) => {
+                        gate.attention(&from, &dest).await == songbird_send::Admit::Allow
+                    }
+                    _ => false,
+                };
+                admitted
+                    && s.router
+                        .route_ephemeral(&to, class::tag(class::ATTENTION, &payload))
+                        .await
+                        == Routed::Queued
+            })
+            .await;
+        if routed {
             m.attention_routed.inc();
         } else {
             m.attention_dropped.inc();
@@ -650,12 +729,9 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         self.send_now(ws, b, t).await
     }
 
-    /// One `Send` frame through the shared send path (`songbird-send`), in the order
-    /// the hot path needs: rate limit, check and store (durable), `SendResult` queued, route,
-    /// then one flush for both. Splitting `store` from `route` (instead of one `send` call) is
-    /// what keeps the acknowledgement ahead of routing in the same write, as before the
-    /// extraction; the path is built from borrows and the recipient scratch list is this
-    /// session's, so the allocation budget is unchanged.
+    /// Rate limit locally, then store before accepting. A remote backend handles
+    /// store and route in one request. The inline path queues acceptance between
+    /// those operations. Both return the session's scratch list for reuse.
     async fn on_send<S>(&mut self, ws: &mut S, mut s: SendFrame, now: Instant) -> Res
     where
         S: Socket,
@@ -677,6 +753,21 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             };
             return self.reply(ws, s.req_id, status).await;
         }
+        if self.services.remote() {
+            // One service request covers policy, durable acceptance and peer routing.
+            let req_id = s.req_id;
+            let device = self.device;
+            let mut scratch = std::mem::take(&mut self.scratch);
+            let (status, scratch) = self
+                .services
+                .call(self.shared.clone(), move |shared| async move {
+                    let status = shared.send_path().send(&device, s, now, &mut scratch).await;
+                    (status, scratch)
+                })
+                .await;
+            self.scratch = scratch;
+            return self.reply(ws, req_id, status).await;
+        }
         // Borrows only (no `Arc` clone: a shared reference count touched by every core on every
         // send would be a contended cache line).
         let path = self.shared.send_path();
@@ -691,10 +782,10 @@ impl<M: Mailbox, R: Router> Session<M, R> {
         frame::encode_send_accepted(&mut self.buf, s.req_id);
         let ack = self.buf.split().freeze();
         let t = self.shared.config.session.write_timeout();
-        match tokio::time::timeout(t, ws.feed(Message::Binary(ack))).await {
+        match S::timeout(t, ws.feed(Message::Binary(ack))).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return Err(Exit::Gone),
-            Err(_) => return Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
+            Err(()) => return Err(Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS))),
         }
         path.route(s.payload, outcome.seqs, s.hints.silent).await;
         self.flush(ws, t).await

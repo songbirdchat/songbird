@@ -4,6 +4,68 @@
 //! connections per second and a cap limits open ones. Refused connections still get a
 //! WebSocket close (4101) with a retry hint, so clients back off instead of hammering.
 
+#[cfg(feature = "compio-ws")]
+mod completion;
+
+/// The direct WebSocket worker owns no storage or node-link runtime. Service
+/// operations run on the existing storage pool and only their results cross back.
+#[derive(Clone, Default)]
+pub(crate) struct Services(Option<tokio::runtime::Handle>);
+
+impl Services {
+    pub(crate) fn remote(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) async fn call<A, T, F>(&self, state: Arc<A>, op: impl FnOnce(Arc<A>) -> F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let job = op(state);
+        match &self.0 {
+            None => job.await,
+            Some(handle) => match handle.spawn(job).await {
+                Ok(value) => value,
+                Err(e) => std::panic::resume_unwind(
+                    e.try_into_panic()
+                        .unwrap_or_else(|_| Box::new("storage worker stopped")),
+                ),
+            },
+        }
+    }
+}
+
+#[cfg(feature = "compio-ws")]
+/// Start a direct delivery worker, passing lifecycle signals from the host.
+/// The Compio thread never enters the storage executor.
+pub fn direct_worker<M: Mailbox, R: Router>(
+    listener: std::net::TcpListener,
+    tls: Option<Arc<ServerConfig>>,
+    shared: Arc<Shared<M, R>>,
+    mut stop: watch::Receiver<bool>,
+    core: songbird_runtime::Core,
+    ready: &tokio::sync::mpsc::Sender<std::io::Result<()>>,
+    storage: tokio::runtime::Handle,
+) {
+    let (notify, exit) = flume::bounded::<()>(0);
+    let watcher = storage.spawn(async move {
+        let _ = stop.wait_for(|b| *b).await;
+        drop(notify);
+    });
+    let services = Services(Some(storage));
+    completion::worker(
+        listener,
+        tls,
+        shared,
+        exit,
+        core,
+        |result| ready.try_send(result).is_ok(),
+        services,
+    );
+    watcher.abort();
+}
+
 use std::io::BufReader;
 use std::sync::Arc;
 use std::time::Duration;
@@ -226,7 +288,15 @@ pub(crate) async fn connected<S: Socket, M: Mailbox, R: Router>(
     }
     shared.metrics.connections.inc();
     shared.metrics.connections_open.inc();
-    let left = session::run(ws, Arc::clone(&shared), drain.clone(), binding).await;
+    let mut stop = drain.clone();
+    let left = session::run(
+        ws,
+        Arc::clone(&shared),
+        async move { stop.wait_for(|v| *v).await.is_ok() },
+        Services::default(),
+        binding,
+    )
+    .await;
     shared.metrics.connections_open.dec();
     if let Some(left) = left {
         handover::settle(&shared, left, drain).await;

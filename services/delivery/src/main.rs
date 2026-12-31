@@ -489,7 +489,9 @@ impl Service for Delivery {
             Some(i) => Some(start_internal(i, Arc::clone(&shared), stop_rx.clone()).await?),
             None => None,
         };
-        let tls = self.tls.map(tokio_rustls::TlsAcceptor::from);
+        let tls = self.tls;
+        #[cfg(feature = "compio-ws")]
+        let storage_handle = storage.handle();
         let worker_shared = shared.clone();
         let worker_config = songbird_runtime::Config {
             workers: cores,
@@ -510,13 +512,27 @@ impl Service for Delivery {
             ))
         };
         // A worker can fail to register its listener. Do not mark the node
-        // ready until every per-core Tokio reactor is accepting connections.
+        // ready until every per-core reactor is accepting connections.
         let (started, mut ready) = tokio::sync::mpsc::channel(cores);
         let workers = songbird_runtime::start_threads(worker_config, move |core| {
             let Some((listener, tls, shared, stop)) = prepare(core) else {
                 let _ = started.try_send(Err(std::io::Error::other("missing listener")));
                 return;
             };
+            #[cfg(feature = "compio-ws")]
+            if shared.config.router.backend == RouterBackend::Direct {
+                server::direct_worker(
+                    listener,
+                    tls,
+                    shared,
+                    stop,
+                    core,
+                    &started,
+                    storage_handle.clone(),
+                );
+                return;
+            }
+            let tls = tls.map(tokio_rustls::TlsAcceptor::from);
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

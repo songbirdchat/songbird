@@ -7,7 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+portable-inbox = ["dep:concurrent-queue"]
+
 [dependencies]
+concurrent-queue = { version = "2.5", optional = true }
 songbird-link.workspace = true
 songbird-types.workspace = true
 songbird-valkey.workspace = true

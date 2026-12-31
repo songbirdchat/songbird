@@ -28,8 +28,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bytes::Bytes;
+#[cfg(feature = "portable-inbox")]
+use portable::{Notify, mpsc};
 use songbird_types::DeviceId;
+#[cfg(not(feature = "portable-inbox"))]
 use tokio::sync::{Notify, mpsc};
+#[cfg(feature = "portable-inbox")]
+mod portable;
+
+/// Single-consumer lane used by a delivery session.
+pub type Lane<T> = mpsc::Receiver<T>;
 
 /// A stored envelope, announced to the session that holds its device.
 #[derive(Clone)]
@@ -368,7 +376,7 @@ impl LocalRouter {
                     Routed::Lagged
                 }
                 // The session ended between lookup and send: it will detach; treat as offline.
-                Err(mpsc::error::TrySendError::Closed(_)) => Routed::Offline,
+                Err(_) => Routed::Offline,
             },
         }
     }
@@ -381,7 +389,7 @@ impl LocalRouter {
                 Ok(()) => Routed::Queued,
                 // Ephemeral events are dropped first under pressure and never trigger a drain.
                 Err(mpsc::error::TrySendError::Full(_)) => Routed::Lagged,
-                Err(mpsc::error::TrySendError::Closed(_)) => Routed::Offline,
+                Err(_) => Routed::Offline,
             },
         }
     }

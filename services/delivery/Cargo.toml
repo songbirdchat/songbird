@@ -53,17 +53,26 @@ rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 sockudo-ws = { workspace = true, features = ["tokio-runtime"] }
+compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling", "rustls"], optional = true }
+futures-util = { workspace = true, features = ["async-await-macro", "io"] }
+http = "1"
+httparse = { version = "1", optional = true }
+flume = { version = "0.12", default-features = false, features = ["async"], optional = true }
+futures-rustls = { version = "0.26", default-features = false, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+songbird-client.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-default = ["private-groups"]
+compio-ws = ["dep:compio", "dep:httparse", "dep:flume", "songbird-router/portable-inbox", "dep:futures-rustls", "sockudo-ws/compio-runtime"]
+default = ["private-groups", "compio-ws"]
 private-groups = ["songbird-accounts/private-groups"]
 # Benchmark only: the system allocator in place of mimalloc.
 system-allocator = []

@@ -41,18 +41,28 @@ pub(crate) async fn settle<M: Mailbox, R: Router>(
     left: Left,
     mut stopping: watch::Receiver<bool>,
 ) {
+    settle_until(shared, left, async move {
+        if stopping.wait_for(|s| *s).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    })
+    .await;
+}
+
+/// Post-session work belongs to the storage service.
+pub(crate) async fn settle_until<M: Mailbox, R: Router>(
+    shared: &Shared<M, R>,
+    left: Left,
+    stopping: impl Future<Output = ()>,
+) {
+    tokio::pin!(stopping);
     if !shared.push.is_enabled() {
         return;
     }
     for _ in 0..LOOKS {
-        let stops = async {
-            if stopping.wait_for(|s| *s).await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
         let last = tokio::select! {
             () = tokio::time::sleep(BACK_WITHIN) => false,
-            () = stops => {
+            () = &mut stopping => {
                 tokio::time::sleep(STOPPING).await;
                 true
             }
