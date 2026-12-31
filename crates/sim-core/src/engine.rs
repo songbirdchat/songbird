@@ -2076,6 +2076,7 @@ impl Engine {
             return;
         };
         match f {
+            ServerFrame::LockedDeliver { .. } => {} // v1-only simulation
             ServerFrame::Hello(h) => {
                 let up = self.devices[d].inbound.acked();
                 self.devices[d].inbound.ack_sent(up);
@@ -2085,6 +2086,8 @@ impl Engine {
                     signature: vec![0; SIGNATURE_LEN],
                     last_acked_seq: up,
                     client_version: "songbird-sim/1".into(),
+                    mailbox_key: vec![],
+                    next_mailbox_key: vec![],
                     protocol_version: h
                         .protocol_versions
                         .first()
@@ -3529,6 +3532,7 @@ impl Engine {
         );
         let ok = ServerFrame::AuthOk(control::AuthOk {
             store_generation: 1,
+            mailbox_rotated: false,
             resume_after_seq: a.last_acked_seq,
         });
         self.carry_down(d, c, &ok, id);

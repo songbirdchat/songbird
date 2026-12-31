@@ -110,8 +110,15 @@ franking_key = { file = "/run/songbird/secrets/franking_key" }
 [delivery.tls]
 {{ tls() }}
 [delivery.mailbox]
-# No production backend is available. Site and rollout stop before provisioning.
-backend = "disabled"
+backend = "foundationdb"
+[delivery.mailbox.foundationdb]
+cluster_file = "/run/songbird/fdb/fdb.cluster"
+prefix = "songbird/mailbox/v1/"
+master_key = { file = "/run/songbird/secrets/fdb_master" }
+[delivery.mailbox.foundationdb.tls]
+ca = "/run/songbird/fdb/ca.pem"
+cert = "/run/songbird/fdb/client.pem"
+key = "/run/songbird/fdb/client.key"
 [delivery.router]
 backend = {{ songbird_router | to_json }}
 [delivery.router.valkey]

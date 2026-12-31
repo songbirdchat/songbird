@@ -5,7 +5,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     PKCS_ECDSA_P256_SHA256,
 };
-use songbird_link::{LinkClient, LinkTls};
+use songbird_link::{LinkTls, completion};
 use songbird_mailbox::{
     Mailbox, MailboxError, NewEnvelope, Payload, StoreRequest, StoreSend, memory::MemoryMailbox,
 };
@@ -39,21 +39,18 @@ async fn only_api_peers_can_submit_and_retries_share_the_inbox() {
         .unwrap()
     };
     let server = "delivery.test.songbird.internal";
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (stop, rx) = tokio::sync::watch::channel(false);
     let db = Arc::new(MemoryMailbox::new(100, 1));
-    let task = tokio::spawn(songbird_link::serve(
-        listener,
+    let task = completion::listen(
+        "127.0.0.1:0".parse().unwrap(),
         issue(server),
         "api.".into(),
         handler(db.clone(), Limits::DEFAULT),
-        Arc::default(),
-        rx,
-    ));
+    )
+    .unwrap();
+    let addr = task.addr;
     let sender = |name| {
         Submitter::new(
-            vec![LinkClient::new(addr, server, issue(name))],
+            completion::clients(vec![(addr, server.into())], issue(name)).unwrap(),
             Duration::from_secs(3),
         )
     };
@@ -81,6 +78,5 @@ async fn only_api_peers_can_submit_and_retries_share_the_inbox() {
     assert!(db.store(req.clone()).await.unwrap().replayed);
     assert!(api.store_send(req).await.unwrap().replayed);
     assert_eq!(db.count_pending(&d).await.unwrap(), 1);
-    stop.send(true).unwrap();
-    task.await.unwrap();
+    drop(task);
 }

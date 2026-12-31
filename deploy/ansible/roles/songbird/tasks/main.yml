@@ -68,6 +68,7 @@
     volumes: >-
       {{ ['/etc/songbird/' ~ item ~ '.toml:/etc/songbird/config.toml:ro',
           songbird_pki_dir ~ '/' ~ item ~ ':/etc/songbird/tls:ro']
+         + ([songbird_fdb_dir ~ ':/run/songbird/fdb:ro'] if item == 'delivery' else [])
          + (['/etc/songbird/secrets/push:/run/songbird/secrets:ro'] if item == 'push' else [])
          + (['/etc/songbird/secrets/' ~ item ~ ':/run/songbird/secrets:ro'] if item != 'push' else []) }}
     labels:

@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-compio-links = ["dep:compio", "dep:flume", "dep:futures-channel", "portable-inbox", "songbird-link/compio-links"]
+compio-links = ["songbird-valkey/compio-gate","dep:compio", "dep:flume", "dep:futures-channel", "portable-inbox", "songbird-link/compio-links"]
 portable-inbox = ["dep:concurrent-queue"]
 
 [dependencies]

@@ -58,6 +58,8 @@ pub const SUBPROTOCOL: &str = "songbird.v1";
 pub const PATH: &str = "/v1/ws";
 /// The protocol version this crate speaks.
 pub const PROTOCOL_VERSION: u32 = 1;
+/// Device-locked offline delivery with signed X-Wing enrollment.
+pub const MAILBOX_VERSION: u32 = 2;
 /// Length of the server's authentication nonce.
 pub const NONCE_LEN: usize = 32;
 /// Length of an Ed25519 signature.

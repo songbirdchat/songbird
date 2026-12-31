@@ -45,6 +45,16 @@ async fn send<W: AsyncWrite + Unpin>(stream: &mut W, bytes: &[u8]) -> Option<()>
 /// Serve the router's synchronous handlers on the current Compio runtime.
 /// That runtime is owned by the node and drops all socket tasks at shutdown.
 pub async fn serve(listener: TcpListener, tls: LinkTls, admit: Vec<Admit>, stats: Arc<LinkStats>) {
+    serve_with_limit(listener, tls, admit, stats, 1).await;
+}
+
+async fn serve_with_limit(
+    listener: TcpListener,
+    tls: LinkTls,
+    admit: Vec<Admit>,
+    stats: Arc<LinkStats>,
+    limit: usize,
+) {
     let acceptor = TlsAcceptor::from(tls.server);
     let allowed: Arc<[Admit]> = admit
         .into_iter()
@@ -75,11 +85,23 @@ pub async fn serve(listener: TcpListener, tls: LinkTls, admit: Vec<Admit>, stats
             let (mut reader, mut writer) = stream.split();
             let (tx, rx) = flume::bounded::<Bytes>(WINDOW);
             let requests = async {
-                while let Some((KIND_REQUEST, id, body)) = read(&mut reader).await {
-                    let reply = handler(body).await;
-                    let Some(data) = frame(KIND_RESPONSE, id, &reply) else {
-                        break;
+                use futures_util::{StreamExt as _, stream};
+                // Keep one persistent read future. Cancelling a partial TLS
+                // frame when a handler completes would desynchronize the link.
+                let incoming = stream::unfold(&mut reader, |r| async move {
+                    let (KIND_REQUEST, id, body) = read(r).await? else {
+                        return None;
                     };
+                    Some(((id, body), r))
+                });
+                let answers = incoming
+                    .map(|(id, body)| {
+                        let reply = handler(body);
+                        async move { frame(KIND_RESPONSE, id, &reply.await) }
+                    })
+                    .buffer_unordered(limit);
+                futures_util::pin_mut!(answers);
+                while let Some(Some(data)) = answers.next().await {
                     counters.served.fetch_add(1, Ordering::Relaxed);
                     if tx.send_async(data).await.is_err() {
                         break;
@@ -117,6 +139,7 @@ struct Call {
 }
 /// Bounded, multiplexed connection to a single router peer.
 pub struct Client {
+    reactor: Option<flume::Sender<()>>,
     requests: flume::Sender<Option<Call>>,
     next: std::sync::atomic::AtomicU64,
 }
@@ -134,6 +157,7 @@ impl Client {
         spawn(run(addr, peer, tls, rx)).detach();
         Self {
             requests,
+            reactor: None,
             next: 1.into(),
         }
     }
@@ -244,4 +268,113 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
                 .ok()??;
         }
     }
+}
+
+/// Connect a group of peers on a dedicated Compio runtime. Dropping the
+/// last client closes the owner, even when a peer never replies.
+///
+/// # Errors
+/// Returns reactor startup errors.
+pub fn clients(nodes: Vec<(SocketAddr, String)>, tls: LinkTls) -> std::io::Result<Vec<Client>> {
+    let (ready, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("compio-peers".into())
+        .spawn(move || {
+            let rt = match compio::runtime::Runtime::new() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let (keep, stop) = flume::bounded(0);
+                let peers = nodes
+                    .into_iter()
+                    .map(|(addr, name)| {
+                        let mut c = Client::new(addr, name, tls.clone());
+                        c.reactor = Some(keep.clone());
+                        c
+                    })
+                    .collect();
+                drop(keep);
+                if ready.send(Ok(peers)).is_ok() {
+                    let _ = stop.recv_async().await;
+                }
+            });
+        })?;
+    rx.recv()
+        .map_err(|_| std::io::Error::other("peer reactor stopped"))?
+}
+
+/// Scoped Compio listener. Shutdown closes all associated sockets.
+#[derive(Debug)]
+pub struct Listener {
+    /// Actual bound address, including when port zero was requested.
+    pub addr: SocketAddr,
+    stop: flume::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.stop.try_send(());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+/// Serve a single mutually authenticated role on its own reactor.
+///
+/// # Errors
+/// Propagates bind and runtime failures before returning.
+pub fn listen(
+    addr: SocketAddr,
+    tls: LinkTls,
+    prefix: String,
+    handler: super::Handler,
+) -> std::io::Result<Listener> {
+    let (ready, rx) = std::sync::mpsc::sync_channel(1);
+    let (stop, done) = flume::bounded(1);
+    let thread = std::thread::Builder::new()
+        .name("compio-listener".into())
+        .spawn(move || {
+            let rt = match compio::runtime::Runtime::new() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let listener = match TcpListener::bind(addr).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                        return;
+                    }
+                };
+                if ready.send(listener.local_addr()).is_err() {
+                    return;
+                }
+                // Independent, idempotent API submissions may commit concurrently.
+                // Worker control messages and router frames stay in order.
+                let limit = if prefix == "api." { 32 } else { 1 };
+                let service = serve_with_limit(
+                    listener,
+                    tls,
+                    vec![Admit { prefix, handler }],
+                    Arc::default(),
+                    limit,
+                );
+                futures_util::select_biased! {_=done.recv_async().fuse()=>{},()=service.fuse()=>{}}
+            });
+        })?;
+    let addr = rx
+        .recv()
+        .map_err(|_| std::io::Error::other("listener stopped"))??;
+    Ok(Listener {
+        addr,
+        stop,
+        thread: Some(thread),
+    })
 }

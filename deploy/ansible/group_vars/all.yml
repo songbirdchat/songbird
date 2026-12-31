@@ -117,7 +117,10 @@ livekit_valkey_maxmemory: 512mb
 
 # How delivery nodes and api reach sessions on other nodes: valkey or direct. Changing it needs
 # all of them stopped at once (docs/RUNBOOKS/delivery.md, "Routing between nodes").
-songbird_router: valkey
+songbird_router: direct
+# Provision a separate triple-replicated cluster and a v2-compatible release first.
+songbird_fdb_ready: false
+songbird_fdb_dir: /etc/songbird/foundationdb
 
 # Per-container file allowlists. Push has its own credential task.
 songbird_secret_files:
@@ -149,6 +152,7 @@ songbird_secret_files:
     - kt_vrf_key
     - tokens_secret
   delivery:
+    - fdb_master
     - registry_db_password_delivery
     - jobs_secret
     - valkey_jobs_password

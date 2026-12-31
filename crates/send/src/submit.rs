@@ -3,7 +3,7 @@
 //! will route the returned sequences. Only the Send frame is admitted.
 use super::{MailboxError, Payload, StoreOutcome, StoreRequest, StoreSend, store_request};
 use bytes::{BufMut as _, Bytes, BytesMut};
-use songbird_link::{Handler, LinkClient};
+use songbird_link::{Handler, completion::Client as LinkClient};
 use songbird_proto::{
     ClientFrame, Limits,
     envelope::FRANKED_HEADER_LEN,
@@ -50,10 +50,10 @@ impl StoreSend for Submitter {
         let peer = self.peers.get(index).ok_or(MailboxError::Unavailable)?;
         let n = req.payload.len();
         let data = encode(req).ok_or(MailboxError::Unavailable)?;
-        let reply = tokio::time::timeout(self.timeout, peer.call(&data, self.timeout))
+        let reply = peer
+            .call(&data, self.timeout)
             .await
-            .map_err(|_| MailboxError::Unavailable)?
-            .map_err(|_| MailboxError::Unavailable)?;
+            .ok_or(MailboxError::Unavailable)?;
         decode_reply(&reply, n)
     }
 }

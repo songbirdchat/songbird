@@ -17,6 +17,11 @@
 //! | `E` keyed hash of the MLS group | epoch |
 //! | `T` hour, device | nothing (which devices were written to in that hour) |
 //! | `D` deadline ms, device, seq | nothing (entries with their own deadline) |
+//! | `L` device seq | deadline, for removal of D |
+//! | `H` device hour | reverse index for T |
+//! | `N` device seq | sealed handover timestamp and expiry of a visible message |
+//! | `X` | global erasure epoch |
+//! | `V` | sealed store identity pinned in the registry |
 //! | `W` writer | number of the last batch it committed |
 //! | `G` | store generation |
 
@@ -25,7 +30,7 @@ pub(crate) type Tag = [u8; 16];
 /// A shared body's random ID.
 pub(crate) type BodyId = [u8; 16];
 
-use crate::lock::KeyId;
+use super::lock::KeyId;
 
 /// No deadline of its own.
 pub(crate) const NEVER: u64 = u64::MAX;
@@ -58,6 +63,7 @@ impl Layout {
     }
 
     /// Every key of the mailbox.
+    #[cfg(feature = "fdb-trial")]
     pub(crate) fn everything(&self) -> (Vec<u8>, Vec<u8>) {
         (self.key(0, &[]), self.key(0xFF, &[]))
     }
@@ -96,7 +102,7 @@ impl Layout {
     }
 }
 
-/// A number stored as FoundationDB's atomic add reads it.
+/// A number stored as `FoundationDB`'s atomic add reads it.
 pub(crate) fn number(b: &[u8]) -> Option<u64> {
     b.try_into().ok().map(u64::from_le_bytes)
 }

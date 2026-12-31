@@ -52,8 +52,7 @@ pub async fn beat(
 /// # Errors
 /// Valkey refused or is unreachable.
 pub async fn list(conn: &ValkeyConn, key: &str) -> RedisResult<Vec<String>> {
-    conn.query(redis::cmd("EVAL").arg(LIST).arg(1).arg(key))
-        .await
+    conn.query(&list_command(key)).await
 }
 
 /// Takes `me` out of the set at `key` (a planned stop).
@@ -70,5 +69,13 @@ pub fn beat_command(key: &str, me: &str, ttl: Duration) -> redis::Cmd {
     let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
     let mut cmd = redis::cmd("EVAL");
     cmd.arg(BEAT).arg(1).arg(key).arg(me).arg(ttl);
+    cmd
+}
+
+/// Read active members without registering this sender.
+#[must_use]
+pub fn list_command(key: &str) -> redis::Cmd {
+    let mut cmd = redis::cmd("EVAL");
+    cmd.arg(LIST).arg(1).arg(key);
     cmd
 }

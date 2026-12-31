@@ -2,7 +2,7 @@
 #[path = "../../../services/delivery/tests/support/direct.rs"]
 mod direct;
 
-use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox, lock::Phone};
+use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox};
 use songbird_types::DeviceId;
 use std::{sync::Arc, time::Duration};
 
@@ -27,14 +27,7 @@ async fn durable_direct() {
         };
         let a = Arc::new(connect(cfg.clone()).unwrap());
         let b = Arc::new(connect(cfg).unwrap());
-        let mut phones = Vec::new();
-        // Pre-provision public keys outside the timed interval. The production
-        // client does not yet know how to enroll or open a stored trial envelope.
-        let register = async |device| {
-            let phone = Phone::new().unwrap();
-            a.set_key(&device, &phone.public().unwrap()).await.unwrap();
-            phones.push(phone);
-        };
+        let register = async |_| {};
         tokio::time::timeout(
             Duration::from_secs(120),
             direct::exercise(&url, native, true, count, [a.clone(), b.clone()], register),
@@ -48,4 +41,22 @@ async fn durable_direct() {
         );
         a.wipe().await.unwrap();
     }
+}
+
+#[test]
+fn gate_without_tokio() {
+    let client = redis::Client::open(std::env::var("SONGBIRD_TEST_VALKEY").unwrap()).unwrap();
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    compio::runtime::Runtime::new().unwrap().block_on(async {
+        let gate = songbird_valkey::ValkeyConn::connect_compio_gate(client)
+            .await
+            .unwrap();
+        let pong: String = gate.query(&redis::cmd("PING")).await.unwrap();
+        assert_eq!(pong, "PONG");
+        let sum: i64 = gate
+            .query(redis::cmd("EVAL").arg("return 3+7").arg(0))
+            .await
+            .unwrap();
+        assert_eq!(sum, 10);
+    });
 }

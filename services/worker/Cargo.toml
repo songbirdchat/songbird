@@ -23,7 +23,7 @@ songbird-akd.workspace = true
 songbird-jobs.workspace = true
 songbird-valkey.workspace = true
 songbird-s3.workspace = true
-songbird-link.workspace = true
+songbird-link = { workspace=true, features=["compio-links"] }
 bytes.workspace = true
 aws-lc-rs.workspace = true
 futures-util.workspace = true

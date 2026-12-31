@@ -8,9 +8,19 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+foundationdb = ["compio-rpc","dep:serde_json", "dep:foundationdb", "dep:flume", "dep:futures-channel", "dep:zeroize", "dep:songbird-keys", "dep:songbird-mailbox-lock", "dep:songbird-proto"]
+fdb-trial = ["foundationdb"]
 compio-rpc = ["dep:compio", "songbird-surreal/compio-rpc"]
 
 [dependencies]
+serde_json={workspace=true,optional=true}
+foundationdb = { version = "0.12.0", default-features = false, features = ["embedded-fdb-include", "fdb-7_3"], optional = true }
+flume = {version = "0.12", default-features = false, features = ["async"], optional = true}
+futures-channel = {version = "0.3", optional = true}
+zeroize = {workspace = true, optional = true}
+songbird-keys = {workspace = true, optional = true}
+songbird-proto = {workspace=true,optional=true}
+songbird-mailbox-lock = {path="../mailbox-lock", optional = true}
 compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling", "rustls"], optional = true }
 songbird-delivery-rules.workspace = true
 futures-util = { workspace = true, features = ["async-await-macro"] }

@@ -112,6 +112,10 @@ async fn a_device_seized_later_does_not_open_an_old_copy_of_the_disks() {
 /// its `seq`, and old chains go away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_key_is_replaced_while_messages_arrive_on_two_nodes() {
+    let trace = std::env::var_os("TRACE_ROTATION").is_some();
+    if trace {
+        songbird_trial_fdb_mailbox::timing::enable();
+    }
     let cfg = config("replaced");
     let m = WithPhones::connect(cfg.clone());
     let other = WithPhones::node(cfg, m.phones.clone());
@@ -148,6 +152,14 @@ async fn a_key_is_replaced_while_messages_arrive_on_two_nodes() {
     };
     let ((), (changed, waited)) = tokio::join!(sending, reading);
     println!("{changed} keys, {waited} refusals");
+    if trace {
+        let samples = songbird_trial_fdb_mailbox::timing::drain();
+        println!(
+            "conflicts={} longest_batch_us={}",
+            samples.iter().filter(|s| s.error == 1020).count(),
+            samples.iter().map(|s| s.total_us).max().unwrap_or_default()
+        );
+    }
     assert!(changed > 3 && waited > 0);
     emptied(&m, 1).await;
     m.rotate(&d(1)).await.unwrap();

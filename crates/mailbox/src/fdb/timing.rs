@@ -24,7 +24,11 @@ pub struct Sample {
 /// Remove all accumulated samples, including those from both application instances.
 pub fn drain() -> Vec<Sample> {
     TRACE.get().map_or_else(Vec::new, |samples| {
-        std::mem::take(&mut *samples.lock().unwrap())
+        std::mem::take(
+            &mut *samples
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     })
 }
 pub(crate) fn start() -> Option<Instant> {
@@ -46,7 +50,7 @@ pub(crate) fn finish(
     {
         let end = Instant::now();
         let sample = Sample {
-            end_ms: crate::now_ms(),
+            end_ms: super::now_ms(),
             queued_us: us(first.duration_since(enqueued)),
             prepare_us: us(commit.unwrap_or(end).duration_since(attempt)),
             commit_us: us(end.duration_since(commit.unwrap_or(end))),
@@ -54,7 +58,7 @@ pub(crate) fn finish(
             jobs,
             error,
         };
-        let mut samples = t.lock().unwrap();
+        let mut samples = t.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if samples.len() < 1_000_000 {
             samples.push(sample);
         }

@@ -1,10 +1,10 @@
 //! What the store must not learn: device and group IDs, idempotency keys, ciphertexts.
 
+use crate::MailboxError;
 use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::{hmac, rand};
-use songbird_mailbox::MailboxError;
 
-use crate::layout::Tag;
+use super::layout::Tag;
 
 /// Keys derived from the master secret, one per use.
 pub(crate) struct Secrets {
@@ -20,7 +20,9 @@ impl std::fmt::Debug for Secrets {
 
 fn first<const N: usize>(tag: &hmac::Tag) -> [u8; N] {
     let mut out = [0; N];
-    out.copy_from_slice(&tag.as_ref()[..N]);
+    for (dst, b) in out.iter_mut().zip(tag.as_ref()) {
+        *dst = *b;
+    }
     out
 }
 
@@ -72,7 +74,7 @@ impl Secrets {
             .seal_in_place_separate_tag(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(place),
-                &mut out[NONCE_LEN..],
+                out.get_mut(NONCE_LEN..).ok_or(MailboxError::Unavailable)?,
             )
             .map_err(|_| MailboxError::Unavailable)?;
         out.extend_from_slice(tag.as_ref());

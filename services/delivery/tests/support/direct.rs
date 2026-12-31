@@ -16,6 +16,26 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+struct TestKey([u8; 32]);
+impl songbird_client::MailboxKeys for TestKey {
+    fn load(
+        &self,
+    ) -> Result<
+        (
+            songbird_mailbox_lock::xwing::Secret,
+            Option<songbird_mailbox_lock::xwing::Secret>,
+        ),
+        songbird_client::KeyError,
+    > {
+        Ok((
+            songbird_mailbox_lock::xwing::Secret::from_seed(&self.0),
+            None,
+        ))
+    }
+    fn promote(&self, _: &[u8]) -> Result<(), songbird_client::KeyError> {
+        Err(songbird_client::KeyError)
+    }
+}
 const HOST: &str = "delivery.test";
 const PAIRS: usize = 8;
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -113,10 +133,16 @@ pub(super) async fn exercise<M: Mailbox>(
     let mut devices = vec![];
     for _ in 0..PAIRS * 2 {
         let device = DeviceId::random().unwrap();
-        let (key, _) = DeviceKey::generate(device).unwrap();
+        let (key, seed) = DeviceKey::generate(device).unwrap();
+        let (_, mail_seed) = DeviceKey::generate(device).unwrap();
+        let key = if mailboxes[0].device_locked() {
+            key.with_mailbox_keys(Arc::new(TestKey(mail_seed)))
+        } else {
+            key
+        };
         register(device).await;
         keys.push((device, key.public_key(), AccountId::random().unwrap()));
-        devices.push((device, key));
+        devices.push((device, key, seed, mail_seed));
     }
     let (stop, rx) = watch::channel(false);
     let mut threads = vec![];
@@ -177,12 +203,16 @@ pub(super) async fn exercise<M: Mailbox>(
         ready.recv().await.unwrap().unwrap();
     }
     let mut clients = vec![];
-    for (i, (device, key)) in devices.into_iter().enumerate() {
+    let mut restart = None;
+    for (i, (device, key, seed, mail_seed)) in devices.into_iter().enumerate() {
         let mut cfg = ClientConfig::new(servers[i % 2].0.to_string(), HOST);
         if secure {
             cfg.tls = Some(roots.clone());
         }
         cfg.ack_delay = Duration::from_millis(5);
+        if i == 0 && mailboxes[0].device_locked() {
+            restart = Some((cfg.clone(), device, seed, mail_seed));
+        }
         let (c, mut events) = Client::start(cfg, key, ResumeState::default());
         let first = tokio::time::timeout(DEADLINE, events.recv())
             .await
@@ -272,6 +302,117 @@ pub(super) async fn exercise<M: Mailbox>(
         samples[n / 2].as_micros(),
         samples[n * 99 / 100].as_micros()
     );
+    drop(held);
+    if let Some((cfg, d, seed, mail_seed)) = restart {
+        use songbird_mailbox::{NewEnvelope, Payload, StoreRequest};
+        // Store without a live notification, then reconnect from persisted keys only.
+        let body = bytes::Bytes::from_static(b"offline ciphertext");
+        for payload in [
+            Payload::PerDevice(vec![NewEnvelope {
+                device: d,
+                envelope: body.clone(),
+            }]),
+            Payload::Shared {
+                devices: vec![d],
+                body: body.clone(),
+            },
+        ] {
+            mailboxes[1]
+                .store(StoreRequest {
+                    payload,
+                    idempotency_key: None,
+                    mls: None,
+                    expires_after: None,
+                })
+                .await
+                .unwrap();
+        }
+        let key = DeviceKey::from_seed(d, &seed)
+            .unwrap()
+            .with_mailbox_keys(Arc::new(TestKey(mail_seed)));
+        let (client, mut events) = Client::start(cfg, key, ResumeState::default());
+        tokio::time::timeout(DEADLINE, async {
+            assert!(matches!(events.recv().await, Some(Event::Connected { .. })));
+            for expected in 1..=2 {
+                let Some(Event::Deliver { seq, envelope }) = events.recv().await else {
+                    panic!("missing offline delivery")
+                };
+                assert_eq!(seq, expected);
+                assert_eq!(envelope, body);
+            }
+            assert_eq!(mailboxes[0].count_pending(&d).await.unwrap(), 2);
+            client.ack(2).await.unwrap();
+            while mailboxes[1].count_pending(&d).await.unwrap() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    if compio && mailboxes[0].device_locked() {
+        use songbird_link::{
+            completion,
+            devices::{DeviceRequest, decode_response},
+        };
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let ca = params.self_signed(&key).unwrap().pem();
+        let issuer = Issuer::new(params, key);
+        let issue = |name: &str| {
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let mut p = CertificateParams::new(vec![name.to_owned()]).unwrap();
+            p.extended_key_usages = vec![
+                ExtendedKeyUsagePurpose::ServerAuth,
+                ExtendedKeyUsagePurpose::ClientAuth,
+            ];
+            let cert = p.signed_by(&key, &issuer).unwrap();
+            LinkTls::from_pem(
+                cert.pem().as_bytes(),
+                key.serialize_pem().as_bytes(),
+                ca.as_bytes(),
+                name,
+            )
+            .unwrap()
+        };
+        let name = "delivery.control.songbird.internal";
+        let listener = completion::listen(
+            "127.0.0.1:0".parse().unwrap(),
+            issue(name),
+            "worker.".into(),
+            songbird_delivery::internal::handler(servers[0].1.clone()),
+        )
+        .unwrap();
+        let peer = |role| {
+            completion::clients(vec![(listener.addr, name.into())], issue(role))
+                .unwrap()
+                .pop()
+                .unwrap()
+        };
+        let worker = peer("worker.test.songbird.internal");
+        let d = keys[0].0;
+        let known = DeviceRequest::Known(vec![d]).encode();
+        let forget = DeviceRequest::Forget(vec![d]).encode();
+        assert!(
+            peer("api.test.songbird.internal")
+                .call(&forget, DEADLINE)
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            decode_response(&worker.call(&known, DEADLINE).await.unwrap(), 1),
+            Some(Ok(vec![true]))
+        );
+        assert_eq!(
+            decode_response(&worker.call(&forget, DEADLINE).await.unwrap(), 0),
+            Some(Ok(vec![]))
+        );
+        assert_eq!(
+            decode_response(&worker.call(&known, DEADLINE).await.unwrap(), 1),
+            Some(Ok(vec![false]))
+        );
+        assert!(!mailboxes[1].knows(&d).await.unwrap());
+    }
     drop(stop_native);
     if !compio {
         stop.send(true).unwrap();
@@ -284,5 +425,4 @@ pub(super) async fn exercise<M: Mailbox>(
     for (_, server) in servers {
         server.router.leave().await;
     }
-    drop(held);
 }

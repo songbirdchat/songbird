@@ -104,6 +104,7 @@ Test vectors (from `services/proxy/src/link.rs`):
 | `0x04` | C→S | `Attention` | `to [16]`, `payload` (≥ 1 byte): a nudge, routed within budgets per pair of accounts and blocks (§10.5); the recipient gets `0x84` |
 | `0x10` | C→S | `Auth` | protobuf `Auth` (§2) |
 | `0x81` | S→C | `Deliver` | `seq u64`, `envelope` (≥ 1 byte) |
+| `0x85` | S→C | `LockedDeliver` | v2 only, `seq u64`, chain start and locked envelope |
 | `0x82` | S→C | `SendResult` | `req_id u32`, `status u8`; status 0 accepted; 1 rejected: `reason u16`, `retry_after_ms u32`; 2 device mismatch: protobuf `DeviceMismatch` |
 | `0x83` | S→C | `Ephemeral` | `payload` |
 | `0x84` | S→C | `Attention` | `payload`: an event that came through the attention class (§10.5); apps honour a nudge only from this frame |
@@ -214,7 +215,7 @@ so a sender can't present one link as another. Recipients never fetch the page.
 
 1. After the upgrade the server sends `Hello`:
    `nonce` (bytes, 32, fresh per connection), `server_time_ms` (uint64),
-   `protocol_versions` (repeated uint32, currently `[1]`), `store_generation` (uint64, §3.6),
+   `protocol_versions` (repeated uint32, `[2]` for FoundationDB and `[1]` for development stores), `store_generation` (uint64, §3.6),
    `server_name` (string, informational).
 2. Within 5 s the device sends `Auth`: `device_id` (bytes, 16), `signature` (bytes, 64),
    `last_acked_seq` (uint64), `client_version` (string, ≤ 64 printable ASCII bytes),
@@ -238,6 +239,39 @@ connection (RFC 9266 `tls-exporter`: 32 bytes, label `EXPORTER-Channel-Binding`,
 a signature obtained by relaying the nonce over another TLS session does not verify; TLS
 must end at the delivery server. Without TLS (development only) it is 32 zero bytes. The server
 name is the only variable-length field and is length-prefixed. Test vector: §13.
+
+#### Device-held mailbox keys in version 2
+
+The server advertises exactly one version. A client without a durable mailbox
+key provider cannot use v2. A v1 Auth carries neither mailbox field.
+
+In v2, Auth field 6 is the 1,216-byte X-Wing public key and field 7 is an
+optional 1,216-byte replacement. Append these bytes to the transcript above
+before signing or verifying, with both integers in big-endian order.
+
+```text
+store_generation u64 || last_acked_seq u64 || mailbox_key || next_mailbox_key
+```
+
+The client saves the independent seed in the encrypted device vault before
+first use. After a day it stages a second seed on reconnect. Delivery checks
+the signature, authoritative registry and deletion epoch before accepting
+the public key. An already enrolled key must match in full. A change waits
+for an empty queue. AuthOk field 3 is true if the proposed key is active.
+After a lost reply, reconnect with both keys. The server recognizes an
+already committed proposal. Only the matching confirmation lets the app
+replace its saved seed. A device that loses both seeds needs recovery or
+re-enrollment under a new device identity. A mismatched key fails closed.
+
+A live `Deliver` still carries the original opaque envelope. Each v2 drain
+frame carries a 1,120-byte X-Wing start and a message lock with kind,
+16-byte chain ID, 4-byte step and authenticated ciphertext. Kind 0 wraps
+one envelope. Kind 1 wraps a 32-byte key followed by a sealed shared body.
+The additional space is at most 1,205 bytes. The device checks the chain
+ID, bounded step, sequence and authentication tags before handing the
+envelope to the inbox. Opening failure ends the connection without advancing
+the cursor. ACK still requires durable app processing. See the
+[codec](../crates/mailbox-lock/src/lock.rs).
 
 ### 2.3 One connection per device
 

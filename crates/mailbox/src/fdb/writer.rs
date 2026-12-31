@@ -5,20 +5,20 @@ use std::collections::{HashMap, HashSet, hash_map};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use crate::{MailboxError, Payload, StoreOutcome, StoreRequest};
 use aws_lc_rs::rand;
 use foundationdb::{FdbError, Transaction};
 use futures_channel::oneshot;
 use futures_util::future::{try_join, try_join_all};
-use songbird_mailbox::{MailboxError, Payload, StoreOutcome, StoreRequest};
 
-use crate::layout::{Body, BodyId, Counter, Entry, Sent, Tag, number};
-use crate::lock::{BodyKey, Chain};
-use crate::xwing;
-use crate::{BUCKET_MS, Inner, now_ms, unavailable};
+use super::layout::{Body, BodyId, Counter, Entry, Sent, Tag, number};
+use super::lock::{BodyKey, Chain};
+use super::xwing;
+use super::{BUCKET_MS, Inner, now_ms, unavailable};
 
 type Outcome = Result<StoreOutcome, MailboxError>;
 
-/// Bytes gathered for one transaction (FoundationDB takes 10 MB, and is at its best below 1).
+/// Bytes gathered for one transaction (`FoundationDB` takes 10 MB, and is at its best below 1).
 const BATCH_BYTES: usize = 1 << 20;
 /// Devices a writer keeps a chain for (about 200 bytes each). Past it all begin again.
 const MAX_CHAINS: usize = 100_000;
@@ -44,14 +44,19 @@ pub(crate) struct Route<'a> {
 
 impl Fanout {
     pub(crate) fn route(&self, tags: &[Tag], writers: usize) -> Route<'_> {
-        let mut active = self.0.lock().unwrap();
+        let mut active = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Prefer a writer already working on a shared device. Otherwise reuse
         // chains for a stable recipient set, even if its order changes.
         let writer = tags
             .iter()
             .find_map(|d| active.get(d).map(|p| p.0))
             .unwrap_or_else(|| {
-                let tag = tags.iter().min().unwrap();
+                let Some(tag) = tags.iter().min() else {
+                    return 0;
+                };
                 usize::from(u16::from_be_bytes([tag[14], tag[15]])) % writers
             });
         for d in tags {
@@ -68,7 +73,11 @@ impl Fanout {
 // Cancellation merely loses a hint. FoundationDB still arbitrates every race.
 impl Drop for Route<'_> {
     fn drop(&mut self) {
-        let mut active = self.fanout.0.lock().unwrap();
+        let mut active = self
+            .fanout
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for d in &self.tags {
             if let hash_map::Entry::Occupied(mut e) = active.entry(*d) {
                 e.get_mut().1 -= 1;
@@ -185,18 +194,25 @@ impl Writer {
     async fn store(&mut self, jobs: &[Job]) -> Result<Vec<Outcome>, MailboxError> {
         let inner = Arc::clone(&self.inner);
         let mut trx = inner.begin().map_err(unavailable)?;
+        // A rotating device and multiple writers can otherwise spend most of
+        // the transaction timeout sleeping after counter conflicts. Retain the
+        // binding’s randomized retry and the original total deadline.
+        trx.set_option(foundationdb::options::TransactionOption::MaxRetryDelay(20))
+            .map_err(unavailable)?;
         // What an earlier attempt answered, while its commit's outcome is unknown.
-        let first = crate::timing::start();
+        let first = super::timing::start();
         let mut unsure: Option<Vec<Outcome>> = None;
         loop {
-            let attempt = crate::timing::start();
+            let attempt = super::timing::start();
             let finish = |commit, error| {
-                crate::timing::finish(jobs[0].enqueued, first, attempt, commit, jobs.len(), error)
+                if let Some(job) = jobs.first() {
+                    super::timing::finish(job.enqueued, first, attempt, commit, jobs.len(), error);
+                }
             };
             let error = match self.attempt(&trx, jobs, unsure.is_some()).await {
                 Ok(None) => return unsure.ok_or(MailboxError::Unavailable),
                 Ok(Some(outcomes)) => {
-                    let commit = crate::timing::start();
+                    let commit = super::timing::start();
                     match trx.commit().await {
                         Ok(_) => {
                             finish(commit, 0);
@@ -248,7 +264,8 @@ impl Writer {
         let missing = steps.iter().filter(|(d, n)| {
             let key = view.last.get(*d).map(|c| c.key);
             let chain = self.chains.get(*d);
-            chain.is_none_or(|c| Some(c.to) != key || c.left() < **n)
+            view.last.get(*d).is_none_or(|c| c.last == 0)
+                || chain.is_none_or(|c| Some(c.to) != key || c.left() < **n)
         });
         let layout = &self.inner.layout;
         let keys = try_join_all(missing.map(|(d, _)| {
@@ -278,13 +295,9 @@ impl Writer {
                             })
                             .collect::<Vec<_>>()
                     };
-                    if compio::runtime::Runtime::try_with_current(|_| ()).is_ok() {
-                        compio::runtime::spawn_blocking(work)
-                            .await
-                            .unwrap_or_default()
-                    } else {
-                        tokio::task::spawn_blocking(work).await.unwrap_or_default()
-                    }
+                    compio::runtime::spawn_blocking(work)
+                        .await
+                        .unwrap_or_default()
                 }
             })
             .collect();
@@ -417,14 +430,18 @@ impl Writer {
     }
 
     /// One send of the batch: refused without a trace, or written.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "stage all row changes before applying any of them to the shared transaction"
+    )]
     fn take(&mut self, trx: &Transaction, view: &mut View, job: &Job, now: u64) -> Outcome {
         let inner = Arc::clone(&self.inner);
         let layout = &inner.layout;
         // The retry may list the same devices in a different order. Store the fingerprint
         // and seqs in tag order, preserving the order of repeated entries for one device.
-        let mut order: Vec<_> = (0..job.tags.len()).collect();
-        order.sort_by_key(|&i| job.tags[i]);
-        let tags: Vec<_> = order.iter().map(|&i| job.tags[i]).collect();
+        let mut sorted: Vec<_> = job.tags.iter().copied().enumerate().collect();
+        sorted.sort_by_key(|&(_, tag)| tag);
+        let (order, tags): (Vec<_>, Vec<_>) = sorted.into_iter().unzip();
         let recipients = inner.secrets.recipients(&tags);
         let id = job
             .req
@@ -442,7 +459,7 @@ impl Writer {
             }
             let mut seqs = vec![0; order.len()];
             for (&i, &seq) in order.iter().zip(&earlier.seqs) {
-                seqs[i] = seq;
+                *seqs.get_mut(i).ok_or(MailboxError::Unavailable)? = seq;
             }
             return Ok(StoreOutcome {
                 seqs,
@@ -510,29 +527,30 @@ impl Writer {
             let chain = self
                 .chains
                 .get_mut(d)
-                .filter(|c| c.to == counter.key)
+                .filter(|c| {
+                    c.to == counter.key
+                        && counter.key != [0; 8]
+                        && (counter.last > 0 || c.unstored.is_some())
+                })
                 .ok_or(MailboxError::Unavailable)?;
             if let Some(start) = &chain.unstored {
                 writes.push((layout.key(b'K', &[d, &chain.to, &chain.id]), start.clone()));
             }
             let sealed;
-            let body = match &shared {
-                Some((id, key)) => {
-                    writes.push((layout.key(b'S', &[d, &seq.to_be_bytes()]), id.to_vec()));
-                    let lock = chain.lock_key(*seq, key).map_err(unavailable)?;
-                    sealed = inner.secrets.seal(&place, &lock)?;
-                    Body::Shared(*id, &sealed)
-                }
-                None => {
-                    let e = job
-                        .req
-                        .payload
-                        .envelope(i)
-                        .ok_or(MailboxError::Unavailable)?;
-                    let lock = chain.lock_envelope(*seq, e).map_err(unavailable)?;
-                    sealed = inner.secrets.seal(&place, &lock)?;
-                    Body::Sealed(&sealed)
-                }
+            let body = if let Some((id, key)) = &shared {
+                writes.push((layout.key(b'S', &[d, &seq.to_be_bytes()]), id.to_vec()));
+                let lock = chain.lock_key(*seq, key).map_err(unavailable)?;
+                sealed = inner.secrets.seal(&place, &lock)?;
+                Body::Shared(*id, &sealed)
+            } else {
+                let e = job
+                    .req
+                    .payload
+                    .envelope(i)
+                    .ok_or(MailboxError::Unavailable)?;
+                let lock = chain.lock_envelope(*seq, e).map_err(unavailable)?;
+                sealed = inner.secrets.seal(&place, &lock)?;
+                Body::Sealed(&sealed)
             };
             let entry = Entry {
                 stored_ms: now,
@@ -540,8 +558,20 @@ impl Writer {
                 body,
             };
             writes.push((place, entry.encode()));
+            if let Some(value) = job.req.payload.envelope(i)
+                && let Ok((stamp, _)) = songbird_proto::envelope::Stamp::split(value)
+            {
+                let at = layout.key(b'N', &[d, &seq.to_be_bytes()]);
+                let hint = [stamp.stamped_at_ms.to_be_bytes(), deadline_ms.to_be_bytes()].concat();
+                let sealed = inner.secrets.seal(&at, &hint)?;
+                writes.push((at, sealed));
+            }
             if job.req.expires_after.is_some() {
                 let due = [&deadline_ms.to_be_bytes(), d.as_slice(), &seq.to_be_bytes()].concat();
+                writes.push((
+                    layout.key(b'L', &[d, &seq.to_be_bytes()]),
+                    deadline_ms.to_be_bytes().to_vec(),
+                ));
                 writes.push((layout.key(b'D', &[&due]), Vec::new()));
             }
         }
@@ -554,6 +584,7 @@ impl Writer {
             view.last.insert(d, n);
             *view.pending.entry(d).or_default() += added.get(&d).copied().unwrap_or(0);
             if self.noted.0 != hour || !self.noted.1.contains(&d) {
+                trx.set(&layout.key(b'H', &[&d, &hour.to_be_bytes()]), &[]);
                 trx.set(&layout.key(b'T', &[&hour.to_be_bytes(), &d]), &[]);
             }
         }
@@ -562,10 +593,17 @@ impl Writer {
             view.epochs.insert(g, epoch + 1);
         }
         if let Some(id) = id {
+            if let Some(Some(old)) = view.sent.get(&id) {
+                trx.clear(&layout.key(b'J', &[&old.expires_ms.to_be_bytes(), &id]));
+            }
             let sent = Sent {
                 expires_ms: Inner::sent_until(now),
                 recipients,
-                seqs: order.iter().map(|&i| seqs[i]).collect(),
+                seqs: order
+                    .iter()
+                    .map(|&i| seqs.get(i).copied())
+                    .collect::<Option<_>>()
+                    .ok_or(MailboxError::Unavailable)?,
             };
             trx.set(&layout.key(b'I', &[&id]), &sent.encode());
             trx.set(
@@ -599,7 +637,13 @@ mod tests {
         assert_eq!(routes.route(&[a[1], [5; 16]], 4).writer, overlap.writer);
         drop(overlap);
         drop(other);
-        assert!(routes.0.lock().unwrap().is_empty());
+        assert!(
+            routes
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
         assert_eq!(routes.route(&[b[1], b[0]], 4).writer, 1);
         assert_eq!(routes.route(&b, 1).writer, 0);
     }

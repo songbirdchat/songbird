@@ -331,6 +331,8 @@ async fn an_older_connections_late_auth_does_not_replace_a_newer_one() {
         signature: k.sign(&t).to_vec(),
         last_acked_seq: 0,
         client_version: "raw-test".into(),
+        mailbox_key: vec![],
+        next_mailbox_key: vec![],
         protocol_version: 1,
     });
     poll_fn(|cx| Pin::new(&mut old).poll_ready(cx))

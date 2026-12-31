@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "songbird-delivery"
 path = "src/main.rs"
+required-features = ["compio-ws"]
 
 # WebSocket echo server with the delivery service's exact WebSocket configuration, for the
 # Autobahn conformance suite (`cargo xtask autobahn`). Not deployed.
@@ -33,7 +34,7 @@ songbird-mailbox.workspace = true
 songbird-surreal.workspace = true
 songbird-router.workspace = true
 songbird-runtime.workspace = true
-songbird-link.workspace = true
+songbird-link = { workspace=true, features=["compio-links"] }
 songbird-types.workspace = true
 songbird-accounts.workspace = true
 songbird-send.workspace = true
@@ -66,13 +67,15 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+songbird-mailbox-lock = {path="../../crates/mailbox-lock"}
 rcgen.workspace = true
 songbird-client.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-compio-ws = ["songbird-mailbox/compio-rpc", "dep:compio", "dep:httparse", "dep:flume", "songbird-router/compio-links", "dep:futures-rustls", "sockudo-ws/compio-runtime"]
+foundationdb = ["songbird-mailbox/foundationdb", "compio-ws"]
+compio-ws = ["songbird-accounts/compio-rpc", "songbird-valkey/compio-gate", "songbird-mailbox/compio-rpc", "dep:compio", "dep:httparse", "dep:flume", "songbird-router/compio-links", "dep:futures-rustls", "sockudo-ws/compio-runtime"]
 default = ["private-groups", "compio-ws"]
 private-groups = ["songbird-accounts/private-groups"]
 # Benchmark only: the system allocator in place of mimalloc.

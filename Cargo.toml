@@ -6,6 +6,7 @@ members = [
     "crates/service",
     "crates/proto",
     "crates/mailbox",
+    "crates/mailbox-lock",
     "crates/router",
     "crates/runtime",
     "crates/alloc-count",

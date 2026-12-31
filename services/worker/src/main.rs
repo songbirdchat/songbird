@@ -329,11 +329,10 @@ impl Service for WorkerService {
         let ca = std::fs::read(&d.ca)?;
         let tls =
             songbird_link::LinkTls::from_pem(&chain, key.expose().as_bytes(), &ca, &d.node_name)?;
-        let nodes = d
-            .nodes
-            .iter()
-            .map(|n| songbird_link::LinkClient::new(n.addr, &n.name, tls.clone()))
-            .collect();
+        let nodes = songbird_link::completion::clients(
+            d.nodes.iter().map(|n| (n.addr, n.name.clone())).collect(),
+            tls,
+        )?;
         // The akd writer (the only one), on its own connection.
         let kt = match &s.kt_vrf_key {
             Some(k) => {

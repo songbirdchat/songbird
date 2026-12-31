@@ -93,10 +93,10 @@ async fn build_messages(
     let link_tls =
         songbird_link::LinkTls::from_pem(&chain, key.expose().as_bytes(), &ca, &s.node_name)?;
     let mailbox = songbird_send::submit::Submitter::new(
-        s.nodes
-            .iter()
-            .map(|n| songbird_link::LinkClient::new(n.addr, &n.name, link_tls.clone()))
-            .collect(),
+        songbird_link::completion::clients(
+            s.nodes.iter().map(|n| (n.addr, n.name.clone())).collect(),
+            link_tls.clone(),
+        )?,
         Duration::from_millis(s.timeout_ms),
     );
     let cluster_secret = *s.cluster_secret.resolve_key32()?;
@@ -106,7 +106,9 @@ async fn build_messages(
         )),
         SendRouter::Direct => {
             let members = songbird_router::direct::members_key(&s.namespace, &s.database);
-            AnyRouter::Direct(DirectRouter::sender(link_tls, &members, s.valkey.client()?).await?)
+            AnyRouter::Direct(
+                DirectRouter::compio_sender(link_tls, &members, s.valkey.client()?).await?,
+            )
         }
     };
     // The directory, followed like the delivery nodes follow it.

@@ -1,8 +1,7 @@
-> **Development branch. Production delivery is disabled.** Only memory and SurrealDB
-> are available for development. The [FoundationDB trial](trials/fdb-mailbox/README.md)
-> needs client enrollment, offline reads, deletion and recovery validation before cutover.
-> Keep existing deployments on their current release. No migration runs on startup.
-> Earlier reports and recorded benchmarks describe the software at the time of each run.
+> **FoundationDB delivery is opt-in.** The [deployment guide](docs/RUNBOOKS/delivery.md#foundationdb-delivery)
+> covers Compio routing, protocol v2, device enrollment and rollout checks.
+> Keep existing fleets on their current release until clients and storage are prepared.
+> No migration runs on startup. Earlier reports describe their original builds.
 
 <p align="center">
 

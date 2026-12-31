@@ -571,3 +571,95 @@ async fn capacity_counts_the_whole_fanout_after_ack_and_expiry() {
     wait_pending(&m, &d(1), 1).await;
     assert_eq!(m.store(send).await.unwrap().seqs, [5, 6, 2]);
 }
+
+#[tokio::test]
+async fn signed_enrollment_rotation_and_verified_erasure() {
+    use songbird_trial_fdb_mailbox::{lock::Phone, xwing::Secret};
+    let cfg = config("enroll");
+    let a = FdbMailbox::connect_compio(cfg.clone()).unwrap();
+    let b = FdbMailbox::connect_compio(cfg.clone()).unwrap();
+    assert_eq!(a.identity().await.unwrap(), b.identity().await.unwrap());
+    let mut wrong = cfg;
+    wrong.master_key = [8; 32];
+    assert!(
+        FdbMailbox::connect_compio(wrong)
+            .unwrap()
+            .identity()
+            .await
+            .is_err()
+    );
+    let epoch = a.enrollment_epoch().await.unwrap();
+    let mut phone = Phone::new().unwrap();
+    let old = phone.public().unwrap();
+    let next = Secret::generate().unwrap().public().unwrap();
+    let other = Phone::new().unwrap();
+    let (x, y) = (d(1), d(2));
+    assert!(a.store(per(&[(x, "no key")])).await.is_err());
+    assert!(a.enroll(&x, &[0; 1216], &[], epoch).await.is_err());
+    assert!(!a.enroll(&x, &old, &[], epoch).await.unwrap());
+    assert!(b.enroll(&x, &next, &[], epoch).await.is_err());
+    b.enroll(&y, &other.public().unwrap(), &[], epoch)
+        .await
+        .unwrap();
+    a.store(StoreRequest {
+        payload: Payload::Shared {
+            devices: vec![x, y],
+            body: Bytes::from_static(b"shared"),
+        },
+        mls: None,
+        idempotency_key: None,
+        expires_after: Some(Duration::from_secs(90)),
+    })
+    .await
+    .unwrap();
+    assert!(!b.enroll(&x, &old, &next, epoch).await.unwrap());
+    let page = b.delivery_page(&x, 0, 10).await.unwrap();
+    let packet = &page[0].envelope;
+    let mut bad = packet.to_vec();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(phone.open_delivery(1, &bad).is_err());
+    assert!(phone.open_delivery(2, packet).is_err());
+    assert_eq!(phone.open_delivery(1, packet).unwrap(), b"shared");
+    a.ack_up_to(&x, 1).await.unwrap();
+    wait_pending(&b, &x, 0).await;
+    assert_eq!(count(&a, "enroll", b'D').await, 1);
+    assert!(a.enroll(&x, &old, &next, epoch).await.unwrap());
+    assert!(b.enroll(&x, &old, &next, epoch).await.unwrap());
+    assert!(b.enroll(&x, &old, &[], epoch).await.is_err());
+    let stamp = songbird_proto::envelope::Stamp {
+        key_id: [1; 8],
+        commitment: [2; 32],
+        stamped_at_ms: 12345,
+        tag: [3; 32],
+    };
+    a.store(StoreRequest {
+        payload: Payload::PerDevice(vec![NewEnvelope {
+            device: x,
+            envelope: stamp.prepend(b"new"),
+        }]),
+        mls: None,
+        idempotency_key: None,
+        expires_after: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(b.wake_seq(&x, 1, 12344).await.unwrap(), Some(2));
+    assert!(
+        phone
+            .open_delivery(2, &b.delivery_page(&x, 1, 1).await.unwrap()[0].envelope)
+            .is_err()
+    );
+    a.forget(&[x]).await.unwrap();
+    assert!(b.enroll(&x, &next, &[], epoch).await.is_err());
+    b.ack_up_to(&x, 100).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!b.knows(&x).await.unwrap());
+    assert_eq!(count(&a, "enroll", b'B').await, 1);
+    b.forget(&[y]).await.unwrap();
+    b.forget(&[x, y]).await.unwrap();
+    assert!(!a.knows(&y).await.unwrap());
+    for kind in *b"CFPKMSHLTDBRN" {
+        assert_eq!(count(&a, "enroll", kind).await, 0, "{}", char::from(kind));
+    }
+    assert!(a.store(per(&[(x, "stale writer")])).await.is_err());
+}

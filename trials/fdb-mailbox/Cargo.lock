@@ -2462,6 +2462,7 @@ dependencies = [
  "rustls-pki-types",
  "sockudo-ws",
  "songbird-delivery-rules",
+ "songbird-mailbox-lock",
  "songbird-proto",
  "songbird-types",
  "thiserror",
@@ -2588,14 +2589,33 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "compio",
+ "flume",
+ "foundationdb",
+ "futures-channel",
  "futures-util",
  "getrandom 0.4.4",
+ "serde_json",
  "songbird-delivery-rules",
+ "songbird-keys",
+ "songbird-mailbox-lock",
+ "songbird-proto",
  "songbird-surreal",
  "songbird-types",
  "thiserror",
  "tokio",
  "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "songbird-mailbox-lock"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "songbird-aws-lc-ext",
+ "songbird-keys",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -2738,11 +2758,13 @@ dependencies = [
  "songbird-keys",
  "songbird-link",
  "songbird-mailbox",
+ "songbird-mailbox-lock",
  "songbird-proto",
  "songbird-router",
  "songbird-runtime",
  "songbird-surreal",
  "songbird-types",
+ "songbird-valkey",
  "thiserror",
  "tikv-jemallocator",
  "tokio",
@@ -2767,6 +2789,8 @@ dependencies = [
 name = "songbird-valkey"
 version = "0.1.0"
 dependencies = [
+ "compio",
+ "flume",
  "redis",
  "serde",
  "songbird-types",

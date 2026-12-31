@@ -41,6 +41,8 @@ pub struct Shared<M, R> {
     pub limits: Limits,
     /// Device authentication keys (reloaded from the registry).
     pub directory: std::sync::Arc<LiveDirectory>,
+    /// Authoritative revocation check for device-key enrollment.
+    pub enrollment_registry: Option<std::sync::Arc<songbird_accounts::Registry>>,
     /// The mailbox store.
     pub mailbox: M,
     /// The router.
@@ -72,6 +74,7 @@ impl<M, R> Shared<M, R> {
             limits: config.limits.limits(),
             config,
             directory: std::sync::Arc::new(directory.into()),
+            enrollment_registry: None,
             mailbox,
             router,
             send_metrics: metrics.send(),

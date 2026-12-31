@@ -1,6 +1,6 @@
 //! X-Wing (draft-connolly-cfrg-xwing-kem-06): ML-KEM-768 and X25519 together, so a message stays
 //! locked unless both are broken. The same construction as `crates/app-core/src/mls/crypto.rs`;
-//! both would move to `songbird-keys` if this were adopted. Checked against the `x-wing` crate.
+//! checked against the independent `x-wing` crate.
 
 use aws_lc_rs::agreement::{PrivateKey, UnparsedPublicKey, X25519, agree};
 use aws_lc_rs::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768};
@@ -34,6 +34,10 @@ fn public(sk: &PrivateKey) -> Result<[u8; 32], Failed> {
     p.as_ref().try_into().map_err(failed)
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "signature required by AWS-LC agreement callbacks"
+)]
 fn combine(
     ml_kem: &[u8],
     x25519: &[u8],
@@ -95,6 +99,12 @@ struct Expanded {
 }
 
 impl Secret {
+    #[must_use]
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        Self {
+            seed: Zeroizing::new(*seed),
+        }
+    }
     /// A new one.
     ///
     /// # Errors

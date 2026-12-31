@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::xwing::{self, Failed, Secret};
 
 /// Messages per chain: the most steps a device takes to reach one.
-pub(crate) const STEPS: u32 = 1_024;
+pub const STEPS: u32 = 1_024;
 const TAG: usize = 16;
 const ID: usize = 16;
 /// Chain ID, step, the tag of the content.
@@ -37,7 +37,7 @@ const WHOLE: u8 = 0;
 const BY_KEY: u8 = 1;
 
 /// Names a device's public key.
-pub(crate) type KeyId = [u8; 8];
+pub type KeyId = [u8; 8];
 /// Names a chain.
 pub type ChainId = [u8; ID];
 
@@ -45,11 +45,17 @@ type Key = Zeroizing<[u8; 32]>;
 
 fn hash<const N: usize>(b: &[u8]) -> [u8; N] {
     let mut out = [0; N];
-    out.copy_from_slice(&digest::digest(&digest::SHA256, b).as_ref()[..N]);
+    for (target, byte) in out
+        .iter_mut()
+        .zip(digest::digest(&digest::SHA256, b).as_ref())
+    {
+        *target = *byte;
+    }
     out
 }
 
-pub(crate) fn key_id(public: &[u8]) -> KeyId {
+#[must_use]
+pub fn key_id(public: &[u8]) -> KeyId {
     hash(public)
 }
 
@@ -79,7 +85,7 @@ fn seal(key: &[u8; 32], bound: &[u8], plain: &[u8], out: &mut Vec<u8>) -> Result
     out.extend_from_slice(plain);
     let nonce = Nonce::assume_unique_for_key([0; NONCE_LEN]);
     let tag = key
-        .seal_in_place_separate_tag(nonce, Aad::from(bound), &mut out[at..])
+        .seal_in_place_separate_tag(nonce, Aad::from(bound), out.get_mut(at..).ok_or(Failed)?)
         .map_err(|_| Failed)?;
     out.extend_from_slice(tag.as_ref());
     Ok(())
@@ -98,18 +104,18 @@ fn open(key: &[u8; 32], bound: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Failed> 
 }
 
 /// The server's end of a chain.
-pub(crate) struct Chain {
-    pub(crate) id: ChainId,
+pub struct Chain {
+    pub id: ChainId,
     /// The device key it was made for.
-    pub(crate) to: KeyId,
+    pub to: KeyId,
     /// What the device needs to begin, until it is known to be stored.
-    pub(crate) unstored: Option<Vec<u8>>,
+    pub unstored: Option<Vec<u8>>,
     key: Key,
     next: u32,
 }
 
 impl Chain {
-    pub(crate) fn begin(public: &[u8]) -> Result<Self, Failed> {
+    pub fn begin(public: &[u8]) -> Result<Self, Failed> {
         let (start, secret) = xwing::encapsulate(public)?;
         let id = hash(&start);
         Ok(Self {
@@ -121,7 +127,8 @@ impl Chain {
         })
     }
 
-    pub(crate) fn left(&self) -> u32 {
+    #[must_use]
+    pub fn left(&self) -> u32 {
         STEPS - self.next
     }
 
@@ -140,11 +147,11 @@ impl Chain {
         Ok(out)
     }
 
-    pub(crate) fn lock_envelope(&mut self, seq: u64, envelope: &[u8]) -> Result<Vec<u8>, Failed> {
+    pub fn lock_envelope(&mut self, seq: u64, envelope: &[u8]) -> Result<Vec<u8>, Failed> {
         self.lock(seq, WHOLE, envelope)
     }
 
-    pub(crate) fn lock_key(&mut self, seq: u64, key: &BodyKey) -> Result<Vec<u8>, Failed> {
+    pub fn lock_key(&mut self, seq: u64, key: &BodyKey) -> Result<Vec<u8>, Failed> {
         self.lock(seq, BY_KEY, key.0.as_ref())
     }
 }
@@ -156,16 +163,16 @@ fn bound(seq: u64, kind: u8) -> [u8; 9] {
 }
 
 /// The key of a body that several devices share. Locked for each, then gone.
-pub(crate) struct BodyKey(Key);
+pub struct BodyKey(Key);
 
 impl BodyKey {
-    pub(crate) fn generate() -> Result<Self, Failed> {
+    pub fn generate() -> Result<Self, Failed> {
         let mut k = Zeroizing::new([0; 32]);
         rand::fill(k.as_mut()).map_err(|_| Failed)?;
         Ok(Self(k))
     }
 
-    pub(crate) fn seal(&self, body: &[u8]) -> Result<Vec<u8>, Failed> {
+    pub fn seal(&self, body: &[u8]) -> Result<Vec<u8>, Failed> {
         let mut out = Vec::with_capacity(body.len() + TAG);
         seal(&self.0, b"body", body, &mut out)?;
         Ok(out)
@@ -173,17 +180,18 @@ impl BodyKey {
 }
 
 /// What a device is sent instead of the envelope.
-pub(crate) fn whole(lock: &[u8]) -> Vec<u8> {
+#[must_use]
+pub fn whole(lock: &[u8]) -> Vec<u8> {
     [&[WHOLE], lock].concat()
 }
 
 /// As [`whole`], for a shared body.
-pub(crate) fn by_key(lock: &[u8], body: &[u8]) -> Vec<u8> {
+#[must_use]
+pub fn by_key(lock: &[u8], body: &[u8]) -> Vec<u8> {
     [&[BY_KEY], lock, body].concat()
 }
 
 /// The device's end: what the app would do.
-#[derive(Debug)]
 pub struct Phone {
     current: Secret,
     /// The key before, and the last `seq` that may need it.
@@ -192,6 +200,23 @@ pub struct Phone {
 }
 
 impl Phone {
+    #[must_use]
+    pub fn from_secret(current: Secret) -> Self {
+        Self {
+            current,
+            before: None,
+            chains: HashMap::new(),
+        }
+    }
+    pub fn open_delivery(&mut self, seq: u64, packet: &[u8]) -> Result<Vec<u8>, Failed> {
+        let (start, message) = packet.split_at_checked(xwing::CIPHERTEXT).ok_or(Failed)?;
+        let id = message
+            .get(1..1 + ID)
+            .ok_or(Failed)?
+            .try_into()
+            .map_err(|_| Failed)?;
+        self.open(seq, message, &HashMap::from([(id, start.to_vec())]))
+    }
     /// A device with its first key.
     ///
     /// # Errors
@@ -252,6 +277,9 @@ impl Phone {
             return Err(Failed);
         }
         let start = starts.get(id).ok_or(Failed)?;
+        if start.len() != xwing::CIPHERTEXT || hash::<ID>(start) != *id {
+            return Err(Failed);
+        }
         let secrets = std::iter::once(&self.current).chain(self.before.iter().map(|(s, _)| s));
         for secret in secrets {
             // A message sent again is behind the chain: begin at its start.
@@ -271,6 +299,9 @@ impl Phone {
             let Ok(plain) = open(&message_key, &bound(seq, *kind), sealed) else {
                 continue;
             };
+            if self.chains.len() >= 64 {
+                self.chains.clear();
+            }
             self.chains.insert(*id, (chain, next));
             let Some(body) = body else {
                 return Ok(plain);
@@ -335,6 +366,21 @@ pub fn costs(rounds: u32) -> Result<Vec<(&'static str, std::time::Duration)>, Fa
     ])
 }
 
+impl std::fmt::Debug for Phone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Phone").finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for Chain {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Chain").finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for BodyKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("BodyKey").finish_non_exhaustive()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -124,6 +124,8 @@ fn auth_frame(
         signature: key.sign(&t).to_vec(),
         last_acked_seq,
         client_version: "raw-test".into(),
+        mailbox_key: vec![],
+        next_mailbox_key: vec![],
         protocol_version: 1,
     })
     .to_bytes()

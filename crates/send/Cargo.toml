@@ -12,7 +12,7 @@ songbird-types.workspace = true
 songbird-proto.workspace = true
 papaya.workspace = true
 songbird-mailbox.workspace = true
-songbird-link.workspace = true
+songbird-link = { workspace=true, features=["compio-links"] }
 songbird-router.workspace = true
 songbird-jobs.workspace = true
 songbird-accounts.workspace = true

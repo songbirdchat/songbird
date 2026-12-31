@@ -66,9 +66,20 @@ impl Validate for DeliveryConfig {
                 "delivery.requests",
                 "is required in staging and production, with TLS to Valkey (message requests)",
             );
+            v.check(
+                d.mailbox
+                    .foundationdb
+                    .as_ref()
+                    .is_some_and(|f| f.tls.is_some()),
+                "delivery.mailbox.foundationdb.tls",
+                "a dedicated cluster CA and client identity are required",
+            );
             // Do not silently downgrade deployed data to a development backend.
-            v.check(false, "delivery.mailbox.backend",
-                "no production mailbox is enabled pending device enrollment and recovery verification");
+            v.check(
+                d.mailbox.backend == MailboxBackend::Foundationdb,
+                "delivery.mailbox.backend",
+                "production requires the foundationdb mailbox",
+            );
             v.check(
                 d.cluster.is_some(),
                 "delivery.cluster",
@@ -478,7 +489,7 @@ pub struct RuntimeSettings {
     pub pin: bool,
     /// Listen backlog of each core's listener.
     pub backlog: i32,
-    /// Threads for storage tasks on the legacy runtime. Zero selects one.
+    /// Accepted for older configs. Delivery no longer starts storage runtime threads.
     pub storage_threads: usize,
 }
 
@@ -502,14 +513,6 @@ impl RuntimeSettings {
         } else {
             self.workers
         }
-    }
-}
-
-impl RuntimeSettings {
-    /// Legacy storage runtime size.
-    #[must_use]
-    pub fn storage_thread_count(&self) -> usize {
-        self.storage_threads.max(1)
     }
 }
 
@@ -555,12 +558,34 @@ impl Validate for DeliverySettings {
         if let Some(i) = &self.internal {
             v.section("internal", i);
         }
+        if self.mailbox.backend == MailboxBackend::Foundationdb {
+            v.check(
+                self.router.backend == RouterBackend::Direct,
+                "router.backend",
+                "FoundationDB requires direct Compio routing",
+            );
+            v.check(
+                self.limits.max_control_bytes >= 3072,
+                "limits.max_control_bytes",
+                "reserve 3072 bytes for signed enrollment and rotation",
+            );
+            v.check(
+                self.limits.max_recipients <= 1024 && self.limits.max_send_bytes <= 1024 * 1024,
+                "limits",
+                "limit each FoundationDB send to 1024 recipients and 1 MiB",
+            );
+            v.check(
+                self.limits.max_envelope_bytes <= 89_000,
+                "limits",
+                "envelopes exceed the FoundationDB value budget",
+            );
+        }
         if let Some(c) = &self.cluster {
             v.section("cluster", c);
             v.check(
-                self.mailbox.backend == MailboxBackend::Surrealdb,
+                self.mailbox.backend != MailboxBackend::Memory,
                 "cluster",
-                "needs a shared development mailbox",
+                "needs a shared mailbox",
             );
             v.check(
                 self.router.valkey.is_some(),
@@ -609,6 +634,38 @@ pub enum MailboxBackend {
     Memory,
     /// SurrealDB with group commit (development).
     Surrealdb,
+    /// Device-locked storage on the Compio runtime.
+    Foundationdb,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoundationSettings {
+    /// Local path consumed by `libfdb_c`.
+    pub cluster_file: String,
+    /// Dedicated, versioned keyspace, ending in slash.
+    pub prefix: String,
+    /// Hex-encoded 32-byte storage secret.
+    pub master_key: SecretRef,
+    /// Cluster transport credentials. Enabling this also enforces healthy triple replication.
+    pub tls: Option<FoundationTls>,
+    /// Independent transactions in flight per server.
+    #[serde(default = "default_writers")]
+    pub writers: usize,
+}
+/// Dedicated client identity for the mailbox cluster.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoundationTls {
+    /// PEM cluster CA.
+    pub ca: String,
+    /// PEM client certificate.
+    pub cert: String,
+    /// PEM private key file.
+    pub key: String,
+}
+const fn default_writers() -> usize {
+    32
 }
 
 /// `[delivery.mailbox]`.
@@ -623,6 +680,8 @@ pub struct MailboxConfig {
     pub store_generation: u64,
     /// SurrealDB settings (required for that backend).
     pub surrealdb: Option<SurrealSettings>,
+    /// Required for the `FoundationDB` backend.
+    pub foundationdb: Option<FoundationSettings>,
 }
 
 impl Default for MailboxConfig {
@@ -632,6 +691,7 @@ impl Default for MailboxConfig {
             max_per_device: 10_000,
             store_generation: 1,
             surrealdb: None,
+            foundationdb: None,
         }
     }
 }
@@ -653,6 +713,59 @@ impl Validate for MailboxConfig {
             "surrealdb",
             "is required when backend = \"surrealdb\"",
         );
+        if self.backend == MailboxBackend::Foundationdb {
+            v.check(
+                cfg!(feature = "foundationdb"),
+                "backend",
+                "build delivery with the foundationdb feature",
+            );
+            v.check(
+                self.foundationdb.is_some() && self.surrealdb.is_none(),
+                "foundationdb",
+                "requires only the FoundationDB settings",
+            );
+            v.check(
+                self.max_per_device <= 10000,
+                "max_per_device",
+                "at most 10000 entries for transactional deletion",
+            );
+        } else {
+            v.check(
+                self.foundationdb.is_none(),
+                "foundationdb",
+                "unexpected settings for this backend",
+            );
+        }
+        if let Some(f) = &self.foundationdb {
+            if let Some(tls) = &f.tls {
+                v.check(
+                    [&tls.ca, &tls.cert, &tls.key]
+                        .iter()
+                        .all(|p| std::path::Path::new(p).is_absolute()),
+                    "foundationdb.tls",
+                    "use absolute credential paths",
+                );
+            }
+            v.check(
+                std::path::Path::new(&f.cluster_file).is_absolute(),
+                "foundationdb.cluster_file",
+                "use an absolute path",
+            );
+            v.check(
+                (2..=128).contains(&f.prefix.len())
+                    && f.prefix.ends_with('/')
+                    && f.prefix
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/_-".contains(&c)),
+                "foundationdb.prefix",
+                "use a dedicated ASCII prefix ending in slash",
+            );
+            v.check(
+                (1..=128).contains(&f.writers),
+                "foundationdb.writers",
+                "must be in 1..=128",
+            );
+        }
         if let Some(s) = &self.surrealdb {
             v.section("surrealdb", s);
         }
@@ -1075,8 +1188,31 @@ mod tests {
         assert!(load(&config.replace(r#""surrealdb""#, r#""memory""#)).is_err());
         for deployed in ["production", "staging"] {
             let err = load(&config.replace(r#""dev""#, &format!(r#""{deployed}""#))).unwrap_err();
-            assert!(err.contains("no production mailbox"), "{err}");
+            assert!(
+                err.contains("production requires the foundationdb mailbox"),
+                "{err}"
+            );
         }
+    }
+
+    #[test]
+    fn foundationdb_refuses_an_undersized_auth_frame_or_oversized_send() {
+        let text = DEV.to_owned()
+            + r#"
+        [delivery.mailbox]
+        backend="foundationdb"
+        [delivery.mailbox.foundationdb]
+        cluster_file="/db/fdb.cluster"
+        prefix="test/"
+        master_key={env="MASTER"}
+        [delivery.limits]
+        max_control_bytes=256
+        max_recipients=4096
+        "#;
+        let err = load(&text).unwrap_err();
+        assert!(err.contains("signed enrollment"), "{err}");
+        assert!(err.contains("1024 recipients"), "{err}");
+        assert!(err.contains("direct Compio"), "{err}");
     }
 
     #[test]

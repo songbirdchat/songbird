@@ -96,6 +96,18 @@ async fn unconfirmed<M: Mailbox, R: Router>(
     shared: &Shared<M, R>,
     left: &Left,
 ) -> Result<Option<Live>, MailboxError> {
+    if shared.mailbox.device_locked() {
+        // Never route the stored lock as live plaintext. An empty internal
+        // notification asks a reattached session to drain from its own cursor.
+        return Ok(shared
+            .mailbox
+            .wake_seq(&left.device, left.acked, left.attached_at_ms)
+            .await?
+            .map(|seq| Live {
+                seq,
+                envelope: bytes::Bytes::new(),
+            }));
+    }
     let page = shared.config.session.drain_page.max(1);
     let mut after = left.acked;
     for _ in 0..PAGES {

@@ -182,8 +182,12 @@ def render(root, count, environment, invalid=None, router="valkey"):
                     capture_output=True, text=True,
                 )
                 if service == "delivery":
-                    # The explicit disabled backend must fail closed on this branch.
-                    assert result.returncode != 0 and "disabled" in result.stderr, result.stderr
+                    if router != "direct":
+                        assert result.returncode != 0 and "direct Compio routing" in result.stderr, result.stderr
+                    elif result.returncode:
+                        # Developer binaries may omit libfdb_c. A release must accept this file.
+                        assert "build delivery with the foundationdb feature" in result.stderr, result.stderr
+                        assert not os.environ.get("SONGBIRD_REQUIRE_FDB"), result.stderr
                 else:
                     result.check_returncode()
                 configs[service].append(cfg[service])
@@ -215,7 +219,7 @@ def render(root, count, environment, invalid=None, router="valkey"):
         )
         assert api["calls"]["secret"] == configs["calls"][0]["livekit"]["secret"]
         for d in configs["delivery"]:
-            assert d["mailbox"]["backend"] == "disabled"
+            assert d["mailbox"]["backend"] == "foundationdb"
             assert any(n["addr"] == d["cluster"]["link_advertise"]
                        and n["name"] == d["cluster"]["node_name"] for n in api["send"]["nodes"])
             assert d["router"]["backend"] == api["send"]["router"] == router

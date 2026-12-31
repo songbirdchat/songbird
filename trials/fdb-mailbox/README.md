@@ -1,21 +1,17 @@
 # The mailbox on FoundationDB
 
-Standalone implementation of the [mailbox contract](../../crates/mailbox/src/lib.rs).
-The delivery service does not depend on this trial.
+This standalone harness re-exports the [delivery adapter](../../crates/mailbox/src/fdb/mod.rs).
+The `fdb-trial` feature exposes destructive and inspection helpers for disposable
+prefixes. Delivery uses the narrower `foundationdb` feature. Both writer entry
+points now start Compio workers.
 
-- [`layout.rs`](src/layout.rs): every key and value.
-- [`writer.rs`](src/writer.rs): stores sends, one transaction per batch.
-- [`lib.rs`](src/lib.rs): reads, ACKs, expiry and forgetting.
-- [`secrets.rs`](src/secrets.rs): keyed hashes and the server's own seal.
-- [`lock.rs`](src/lock.rs) and [`xwing.rs`](src/xwing.rs): lock each message for its device, and the
-  device's side. [Why, and what it needs](../../docs/proposals/device-held-mailbox-keys.md).
+- [Key layout](../../crates/mailbox/src/fdb/layout.rs)
+- [Group commit](../../crates/mailbox/src/fdb/writer.rs)
+- [Device locks and offline opening](../../crates/mailbox-lock/src/lock.rs)
+- [Deployment checks](../../docs/RUNBOOKS/delivery.md#foundationdb-delivery)
 
-## What it does not do
-
-- **Metadata stays a while.** FoundationDB keeps deleted rows in its files until it reuses the page.
-  Nobody but the device opens the message, but with the master key and a device's ID one can still
-  count its envelopes.
-- **No TLS** to FoundationDB, no metrics, no `serve` integration, no backup or restore.
+The tests use disposable local clusters. Test results establish logical erasure
+in the current keyspace. They do not establish physical erasure of old pages.
 
 ## Run it
 

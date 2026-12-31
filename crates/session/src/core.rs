@@ -1180,7 +1180,7 @@ pub(crate) async fn open_session(
             });
         })
         .await?;
-    delivery.prepare(account.device, &device_seed, inbox)?;
+    delivery.prepare_with_vault(account.device, &device_seed, inbox, Some(vault.clone()))?;
     if first {
         shared.ask(); // someone is making this account now
     }

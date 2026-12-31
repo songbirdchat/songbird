@@ -187,6 +187,46 @@ where
     }
 }
 
+/// A stale local directory must never recreate an erased mailbox. Read
+/// the fence before consulting the registry and check it in the key write.
+async fn enroll<M: Mailbox, R: Router>(
+    shared: &Shared<M, R>,
+    device: &DeviceId,
+    auth: &control::Auth,
+    transcript: &[u8],
+) -> Res<bool> {
+    if !shared.mailbox.device_locked() {
+        return Ok(false);
+    }
+    let unavailable = |_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS));
+    let epoch = shared
+        .mailbox
+        .enrollment_epoch()
+        .await
+        .map_err(unavailable)?;
+    if let Some(registry) = &shared.enrollment_registry {
+        use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+        let row = registry
+            .device(device)
+            .await
+            .map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?;
+        let valid = row.is_some_and(|r| {
+            !r.disabled
+                && UnparsedPublicKey::new(&ED25519, r.key)
+                    .verify(transcript, &auth.signature)
+                    .is_ok()
+        });
+        if !valid {
+            return Err(Exit::Close(CloseCode::AuthFailed, None));
+        }
+    }
+    shared
+        .mailbox
+        .enroll(device, &auth.mailbox_key, &auth.next_mailbox_key, epoch)
+        .await
+        .map_err(unavailable)
+}
+
 /// `Hello`, then a valid `Auth` within the timeout. Returns the device and its last ACK.
 async fn authenticate<S, M, R>(
     ws: &mut S,
@@ -210,10 +250,15 @@ where
             .map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?,
         g => g,
     };
+    let version = if shared.mailbox.device_locked() {
+        songbird_proto::MAILBOX_VERSION
+    } else {
+        PROTOCOL_VERSION
+    };
     let hello = ServerFrame::Hello(control::Hello {
         nonce: nonce.to_vec(),
         server_time_ms: now_ms(),
-        protocol_versions: vec![PROTOCOL_VERSION],
+        protocol_versions: vec![version],
         store_generation,
         server_name: cfg.server_name.clone(),
     });
@@ -252,14 +297,18 @@ where
         }
         Err(_) => return Err(Exit::Close(CloseCode::ProtocolError, None)),
     };
-    let transcript = songbird_proto::auth::transcript(
+    if auth.protocol_version != version {
+        return Err(Exit::Close(CloseCode::UnsupportedVersion, None));
+    }
+    let mut transcript = songbird_proto::auth::transcript(
         &cfg.server_name,
         &nonce,
         &device,
-        PROTOCOL_VERSION,
+        version,
         channel_binding,
     )
     .map_err(|_| Exit::Close(CloseCode::Unavailable, Some(RETRY_MS)))?;
+    songbird_proto::auth::bind_mailbox(&mut transcript, &auth, store_generation);
     if !shared
         .directory
         .load()
@@ -267,6 +316,7 @@ where
     {
         return Err(Exit::Close(CloseCode::AuthFailed, None));
     }
+    let mailbox_rotated = enroll(shared, &device, &auth, &transcript).await?;
     // The device holds everything up to `last_acked_seq`: treat it as an ACK, so a reconnect
     // after a lost ACK frame still deletes (invariant 3).
     if auth.last_acked_seq > 0 {
@@ -282,6 +332,7 @@ where
     let ok = ServerFrame::AuthOk(control::AuthOk {
         store_generation,
         resume_after_seq: auth.last_acked_seq,
+        mailbox_rotated,
     });
     write_frame(ws, &ok, cfg.session.write_timeout()).await?;
     Ok((device, auth.last_acked_seq))
@@ -485,6 +536,10 @@ impl<M: Mailbox, R: Router> Session<M, R> {
                 self.shared.metrics.window_full.inc();
                 break;
             }
+            if l.envelope.is_empty() && self.shared.mailbox.device_locked() {
+                Self::flush(ws, write_timeout).await?;
+                return self.drain(ws).await;
+            }
             match self.cursor.on_live(l.seq) {
                 LiveAction::Send => {
                     self.queue_deliver(ws, l.seq, &l.envelope).await?;
@@ -563,7 +618,12 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             let limit = usize::try_from(page.min(room)).unwrap_or(usize::MAX);
             let device = self.device;
             let after = self.cursor.last_sent();
-            let Ok(batch) = self.shared.mailbox.fetch_after(&device, after, limit).await else {
+            let Ok(batch) = self
+                .shared
+                .mailbox
+                .delivery_page(&device, after, limit)
+                .await
+            else {
                 // Keep the socket open; retry on a short timer ("SurrealDB unavailable" row of
                 // the failure matrix).
                 self.shared.metrics.mailbox_errors.inc();
@@ -573,7 +633,20 @@ impl<M: Mailbox, R: Router> Session<M, R> {
             let n = batch.len();
             for s in batch {
                 if self.cursor.on_drained(s.seq) {
-                    self.queue_deliver(ws, s.seq, &s.envelope).await?;
+                    if self.shared.mailbox.device_locked() {
+                        let frame = ServerFrame::LockedDeliver {
+                            seq: s.seq,
+                            packet: s.envelope.clone(),
+                        };
+                        frame.encode(&mut self.buf);
+                        let msg = Message::Binary(self.buf.split().freeze());
+                        S::timeout(self.shared.config.session.write_timeout(), ws.feed(msg))
+                            .await
+                            .map_err(|()| Exit::Close(CloseCode::SlowConsumer, Some(RETRY_MS)))?
+                            .map_err(|_| Exit::Gone)?;
+                    } else {
+                        self.queue_deliver(ws, s.seq, &s.envelope).await?;
+                    }
                     self.shared.metrics.delivered_drained.inc();
                 }
             }

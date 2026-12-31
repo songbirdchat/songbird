@@ -1,7 +1,10 @@
 # Stored messages that only the device can open
 
-Status: **proposed**, built and tested in the [FoundationDB trial](../../trials/fdb-mailbox/README.md)
-only. Shipping clients still need enrollment and offline opening.
+The [v2 protocol](../PROTOCOL.md#device-held-mailbox-keys-in-version-2)
+implements enrollment, opening and empty-queue rotation. This design note
+records the original trial, including its more permissive two-key rotation
+experiment. See the [runbook](../RUNBOOKS/delivery.md#foundationdb-delivery)
+for deployment limits.
 
 ## Requirement
 

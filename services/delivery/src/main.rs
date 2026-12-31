@@ -117,6 +117,7 @@ fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
                         .ok_or("mailbox.surrealdb is required")?;
                     direct::members_key(&db.namespace, &db.database)
                 }
+                MailboxBackend::Foundationdb => direct::members_key("songbird", "mailbox"),
                 MailboxBackend::Memory => {
                     return Err("direct routing requires a shared mailbox".into());
                 }
@@ -151,6 +152,8 @@ fn link_tls(c: &ClusterSettings) -> Result<LinkTls, BoxError> {
 
 /// The mailbox store chosen by configuration, resolved before anything listens.
 enum Store {
+    #[cfg(feature = "foundationdb")]
+    Fdb(Box<songbird_mailbox::fdb::FdbConfig>),
     Memory,
     Surreal(Box<SurrealConfig>),
 }
@@ -226,6 +229,31 @@ impl Service for Delivery {
         let tls = d.tls.as_ref().map(server::tls_config).transpose()?;
         let store = match d.mailbox.backend {
             MailboxBackend::Memory => Store::Memory,
+            #[cfg(not(feature = "foundationdb"))]
+            MailboxBackend::Foundationdb => {
+                return Err("delivery lacks foundationdb support".into());
+            }
+            #[cfg(feature = "foundationdb")]
+            MailboxBackend::Foundationdb => {
+                let f = d
+                    .mailbox
+                    .foundationdb
+                    .as_ref()
+                    .ok_or("missing FoundationDB settings")?;
+                let mut cfg = songbird_mailbox::fdb::FdbConfig::new(
+                    f.cluster_file.clone(),
+                    f.prefix.as_bytes().to_vec(),
+                    *f.master_key.resolve_key32()?,
+                );
+                cfg.tls = f.tls.as_ref().map(|t| songbird_mailbox::fdb::FdbTls {
+                    ca: t.ca.clone(),
+                    cert: t.cert.clone(),
+                    key: t.key.clone(),
+                });
+                cfg.writers = f.writers;
+                cfg.max_per_device = u64::try_from(d.mailbox.max_per_device)?;
+                Store::Fdb(Box::new(cfg))
+            }
             MailboxBackend::Surrealdb => {
                 let s = d
                     .mailbox
@@ -284,49 +312,14 @@ impl Service for Delivery {
     )]
     async fn run(self, mut ctx: Ctx) -> Result<(), BoxError> {
         let runtime = self.settings.runtime;
-        // The request gate and the brokered router require the legacy executor.
-        let native = cfg!(feature = "compio-ws")
-            && self.settings.router.backend == RouterBackend::Direct
-            && matches!(self.store, Store::Surreal(_))
-            && self.settings.requests.is_none();
-        let storage_threads = runtime.storage_thread_count();
-        let storage = StorageRuntime(if native {
-            None
-        } else {
-            Some(
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(storage_threads)
-                    .thread_name("storage")
-                    .enable_all()
-                    .build()?,
-            )
-        });
-        let (max_per_device, generation) = (
+        let mailbox = open_mailbox(
+            self.store,
             self.settings.mailbox.max_per_device,
             self.settings.mailbox.store_generation,
-        );
-        let store = self.store;
-        let mailbox = if native {
-            open_mailbox(store, max_per_device, generation, true).await?
-        } else {
-            storage
-                .handle()
-                .spawn(open_mailbox(store, max_per_device, generation, false))
-                .await??
-        };
-        tracing::info!(
-            tokio_storage_threads = if native { 0 } else { storage_threads },
-            native,
-            "mailbox started"
-        );
-        let router = if native {
-            open_router(self.route, true).await?
-        } else {
-            storage
-                .handle()
-                .spawn(open_router(self.route, false))
-                .await??
-        };
+        )
+        .await?;
+        tracing::info!(executor = "compio", "mailbox started");
+        let router = open_router(self.route).await?;
         let cores = runtime.worker_count();
         // One listener per core on the same address: the kernel spreads connections.
         let listeners =
@@ -363,12 +356,10 @@ impl Service for Delivery {
                         "the requests secret differs from the other nodes' (registry pin)",
                     ));
                 }
-                let mut g = songbird_send::RegistryGate::new(
-                    Arc::clone(registry),
-                    songbird_valkey::ValkeyConn::connect(r.valkey.client()?).await?,
-                    keys,
-                    r.limits,
-                );
+                let hot =
+                    songbird_valkey::ValkeyConn::connect_compio_gate(r.valkey.client()?).await?;
+                let mut g =
+                    songbird_send::RegistryGate::new(Arc::clone(registry), hot, keys, r.limits);
                 if let Some(s) = &standings {
                     g = g.with_standings(Arc::clone(s));
                 }
@@ -378,21 +369,27 @@ impl Service for Delivery {
             }
             _ => None,
         };
+        #[cfg(feature = "foundationdb")]
+        if let AnyMailbox::Fdb(m) = &mailbox {
+            let id = m.identity().await?;
+            if let Some((registry, ..)) = &follow
+                && !registry.pin_fingerprint("mailbox_fdb_v1", &id).await?
+            {
+                return Err("FoundationDB identity differs from the registry pin".into());
+            }
+        }
         let mailbox = Arc::new(mailbox);
         let submission = if let Some(c) = &self.settings.cluster
             && c.senders.iter().any(|s| s == "api.")
         {
             let handler =
                 songbird_send::submit::handler(mailbox.clone(), self.settings.limits.limits());
-            let listener = tokio::net::TcpListener::bind(c.link_listen).await?;
-            Some(tokio::spawn(songbird_link::serve(
-                listener,
+            Some(songbird_link::completion::listen(
+                c.link_listen,
                 link_tls(c)?,
                 "api.".into(),
                 handler,
-                Arc::default(),
-                stop_rx.clone(),
-            )))
+            )?)
         } else {
             None
         };
@@ -412,6 +409,7 @@ impl Service for Delivery {
             gate: gate.map(|(g, _)| g),
             standings: standings.clone(),
         });
+        shared.enrollment_registry = follow.as_ref().map(|(registry, ..)| Arc::clone(registry));
         let standings_task = match (&follow, standings) {
             (Some((registry, ..)), Some(live)) => {
                 Some(tokio::spawn(songbird_entitlements::follow(
@@ -455,11 +453,10 @@ impl Service for Delivery {
             _ => None,
         };
         let internal = match self.internal {
-            Some(i) => Some(start_internal(i, Arc::clone(&shared), stop_rx.clone()).await?),
+            Some(i) => Some(start_internal(i, Arc::clone(&shared))?),
             None => None,
         };
         let tls = self.tls;
-        #[cfg(feature = "compio-ws")]
         let (compio_stop, native_rx) = flume::bounded::<()>(0);
         let worker_shared = shared.clone();
         let worker_config = songbird_runtime::Config {
@@ -473,82 +470,42 @@ impl Service for Delivery {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get_mut(core.index)
                 .and_then(Option::take)?;
-            Some((
-                listener,
-                tls.clone(),
-                worker_shared.clone(),
-                stop_rx.clone(),
-            ))
+            Some((listener, tls.clone(), worker_shared.clone()))
         };
         // A worker can fail to register its listener. Do not mark the node
         // ready until every per-core reactor is accepting connections.
-        let (started, mut ready) = tokio::sync::mpsc::channel(cores);
+        let (started, ready) = flume::bounded(cores);
         let workers = songbird_runtime::start_threads(worker_config, move |core| {
-            let Some((listener, tls, shared, stop)) = prepare(core) else {
+            let Some((listener, tls, shared)) = prepare(core) else {
                 let _ = started.try_send(Err(std::io::Error::other("missing listener")));
                 return;
             };
-            #[cfg(feature = "compio-ws")]
-            if native {
-                server::direct_worker(listener, tls, shared, native_rx.clone(), core, |r| {
-                    started.try_send(r).is_ok()
-                });
-                return;
-            }
-            let tls = tls.map(tokio_rustls::TlsAcceptor::from);
-            let runtime = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    let _ = started.try_send(Err(e));
-                    return;
-                }
-            };
-            runtime.block_on(async {
-                match tokio::net::TcpListener::from_std(listener) {
-                    Ok(listener) => {
-                        if started.try_send(Ok(())).is_ok() {
-                            server::serve_core(listener, tls, shared, stop, core).await;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = started.try_send(Err(e));
-                    }
-                }
+            server::direct_worker(listener, tls, shared, native_rx.clone(), core, |r| {
+                started.try_send(r).is_ok()
             });
         })?;
         for _ in 0..cores {
             ready
-                .recv()
+                .recv_async()
                 .await
-                .ok_or("delivery worker stopped at startup")??;
+                .map_err(|_| "delivery worker stopped at startup")??;
         }
         let serve = tokio::task::spawn_blocking(move || workers.join());
         ctx.health.set_ready(true);
         ctx.shutdown().await;
-        #[cfg(feature = "compio-ws")]
         drop(compio_stop);
         let _ = stop_tx.send(true);
+        drop((submission, internal));
         let panicked = serve.await?;
         let _ = served_tx.send(true);
-        for t in [
-            pusher_task,
-            follower,
-            listener,
-            internal,
-            submission,
-            standings_task,
-        ]
-        .into_iter()
-        .flatten()
+        for t in [pusher_task, follower, listener, standings_task]
+            .into_iter()
+            .flatten()
         {
             let _ = t.await;
         }
         shared.router.leave().await;
         drop(shared);
-        drop(storage);
         if panicked > 0 {
             return Err(format!("{panicked} delivery cores panicked").into());
         }
@@ -566,7 +523,7 @@ async fn load_directory(
     let Some((cfg, every)) = registry else {
         return Ok((fallback, None));
     };
-    let db = songbird_accounts::Db::connect(cfg).await?;
+    let db = songbird_accounts::Db::connect_compio(cfg).await?;
     let registry = Arc::new(songbird_accounts::Registry::connect(db).await?);
     #[cfg(feature = "private-groups")]
     if !registry.legacy_groups_empty().await? {
@@ -607,93 +564,56 @@ async fn start_pusher(
 }
 
 /// The worker's device link.
-async fn start_internal(
+fn start_internal(
     (tls, listen): (LinkTls, std::net::SocketAddr),
     shared: Arc<Shared<Arc<AnyMailbox>, AnyRouter>>,
-    stop: watch::Receiver<bool>,
-) -> Result<tokio::task::JoinHandle<()>, BoxError> {
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("worker device link listening");
-    Ok(tokio::spawn(songbird_link::serve(
-        listener,
+) -> Result<songbird_link::completion::Listener, BoxError> {
+    Ok(songbird_link::completion::listen(
+        listen,
         tls,
         "worker.".into(),
         songbird_delivery::internal::handler(shared),
-        Arc::new(songbird_link::LinkStats::default()),
-        stop,
-    )))
+    )?)
 }
 
-/// Connects the configured mailbox (on the storage runtime: its tasks stay there).
+/// Connects the configured mailbox.
 async fn open_mailbox(
     store: Store,
     max_per_device: usize,
     generation: u64,
-    native: bool,
 ) -> Result<AnyMailbox, BoxError> {
-    #[cfg(not(feature = "compio-ws"))]
-    debug_assert!(!native);
     Ok(match store {
-        Store::Surreal(cfg) => {
-            #[cfg(feature = "compio-ws")]
-            if native {
-                return Ok(AnyMailbox::Surreal(
-                    SurrealMailbox::connect_compio(*cfg).await?,
-                ));
+        #[cfg(feature = "foundationdb")]
+        Store::Fdb(cfg) => {
+            let replicated = cfg.tls.is_some();
+            let mailbox = songbird_mailbox::fdb::FdbMailbox::connect_compio(*cfg)?;
+            if replicated {
+                mailbox
+                    .require_triple()
+                    .await
+                    .map_err(|_| "FoundationDB must report healthy triple replication")?;
             }
-            let m = SurrealMailbox::connect(*cfg).await?;
-            tracing::info!("surrealdb mailbox connected");
-            AnyMailbox::Surreal(m)
+            AnyMailbox::Fdb(Box::new(mailbox))
         }
+        Store::Surreal(cfg) => AnyMailbox::Surreal(SurrealMailbox::connect_compio(*cfg).await?),
         Store::Memory => AnyMailbox::Memory(MemoryMailbox::new(max_per_device, generation)),
     })
 }
 
-/// Connects the configured router (on the storage runtime, where its tasks run).
-async fn open_router(route: Route, native: bool) -> Result<AnyRouter, BoxError> {
-    #[cfg(not(feature = "compio-ws"))]
-    debug_assert!(!native);
+/// Connects the configured router.
+async fn open_router(route: Route) -> Result<AnyRouter, BoxError> {
     Ok(match route {
         Route::Local => AnyRouter::Local(LocalRouter::new()),
         Route::Valkey(cfg) => {
-            let r = ValkeyRouter::connect(*cfg).await?;
+            let r = ValkeyRouter::connect_compio(*cfg).await?;
             tracing::info!("valkey router connected");
             AnyRouter::Valkey(Box::new(r))
         }
         Route::Direct(direct) => {
             let (cfg, valkey) = *direct;
-            #[cfg(feature = "compio-ws")]
-            if native {
-                return Ok(AnyRouter::Direct(
-                    DirectRouter::compio_node(cfg, valkey).await?,
-                ));
-            }
-            let r = DirectRouter::node(cfg, valkey).await?;
-            tracing::info!(peers = r.peers_up(), "direct router joined");
-            AnyRouter::Direct(r)
+            AnyRouter::Direct(DirectRouter::compio_node(cfg, valkey).await?)
         }
     })
-}
-
-/// The mailbox's runtime, shut down in the background when dropped, on every path out of `run`
-/// (dropping a runtime in place inside another runtime's context panics).
-struct StorageRuntime(Option<tokio::runtime::Runtime>);
-
-impl StorageRuntime {
-    fn handle(&self) -> tokio::runtime::Handle {
-        match &self.0 {
-            Some(rt) => rt.handle().clone(),
-            None => tokio::runtime::Handle::current(),
-        }
-    }
-}
-
-impl Drop for StorageRuntime {
-    fn drop(&mut self) {
-        if let Some(rt) = self.0.take() {
-            rt.shutdown_background();
-        }
-    }
 }
 
 fn main() -> std::process::ExitCode {

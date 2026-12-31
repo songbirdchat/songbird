@@ -18,6 +18,26 @@ impl DirectRouter {
         cfg: NodeConfig,
         client: redis::Client,
     ) -> Result<Self, DirectRouterError> {
+        Self::start_compio(cfg.tls.clone(), cfg.members_key.clone(), Some(cfg), client).await
+    }
+
+    /// Sender-only membership and TLS links. This process never advertises a listener.
+    ///
+    /// # Errors
+    /// Returns reactor and membership errors.
+    pub async fn compio_sender(
+        tls: LinkTls,
+        key: &str,
+        client: redis::Client,
+    ) -> Result<Self, DirectRouterError> {
+        Self::start_compio(tls, key.to_owned(), None, client).await
+    }
+    async fn start_compio(
+        tls: LinkTls,
+        key: String,
+        cfg: Option<NodeConfig>,
+        client: redis::Client,
+    ) -> Result<Self, DirectRouterError> {
         let (ready, result) = oneshot::channel();
         let (finish, finished) = flume::bounded::<()>(0);
         let (stop, mut stopping) = watch::channel(false);
@@ -26,14 +46,14 @@ impl DirectRouter {
             local: LocalRouter::new(),
             peers: ArcSwap::from_pointee(Vec::new()),
             hints: papaya::HashMap::new(),
-            tls: cfg.tls.clone(),
-            me: Some(cfg.advertise.encode()),
+            tls,
+            me: cfg.as_ref().map(|c| c.advertise.encode()),
             stats: Arc::default(),
         });
         let router = Self {
             inner: inner.clone(),
             valkey: None,
-            members_key: Arc::from(cfg.members_key.as_str()),
+            members_key: Arc::from(key.as_str()),
             stop: stop.clone(),
             finished: Some(finished),
         };
@@ -52,30 +72,32 @@ impl DirectRouter {
                     let mut membership = Membership {
                         client,
                         conn: None,
-                        key: cfg.members_key.clone(),
-                        me: cfg.advertise.encode(),
+                        key,
+                        me: inner.me.clone(),
                     };
                     let start = async {
-                        let listener = TcpListener::bind(cfg.listen).await?;
-                        let admit = std::iter::once(("delivery.".to_owned(), Rights::Node))
-                            .chain(
-                                cfg.senders
-                                    .into_iter()
-                                    .filter(|p| p != "delivery.")
-                                    .map(|p| (p, Rights::Sender)),
-                            )
-                            .map(|(prefix, rights)| Admit {
-                                prefix,
-                                handler: handler(&inner, rights),
-                            })
-                            .collect();
-                        spawn(songbird_link::completion::serve(
-                            listener,
-                            cfg.tls,
-                            admit,
-                            Arc::default(),
-                        ))
-                        .detach();
+                        if let Some(cfg) = cfg {
+                            let listener = TcpListener::bind(cfg.listen).await?;
+                            let admit = std::iter::once(("delivery.".to_owned(), Rights::Node))
+                                .chain(
+                                    cfg.senders
+                                        .into_iter()
+                                        .filter(|p| p != "delivery.")
+                                        .map(|p| (p, Rights::Sender)),
+                                )
+                                .map(|(prefix, rights)| Admit {
+                                    prefix,
+                                    handler: handler(&inner, rights),
+                                })
+                                .collect();
+                            spawn(songbird_link::completion::serve(
+                                listener,
+                                cfg.tls,
+                                admit,
+                                Arc::default(),
+                            ))
+                            .detach();
+                        }
                         let listed = membership.update(false).await?;
                         inner.meet(&listed, &stop);
                         let peers = inner.peers.load_full();
@@ -118,7 +140,7 @@ struct Membership {
     client: redis::Client,
     conn: Option<redis::Connection>,
     key: String,
-    me: String,
+    me: Option<String>,
 }
 impl Membership {
     async fn update(&mut self, leave: bool) -> Result<Vec<String>, DirectRouterError> {
@@ -137,16 +159,22 @@ impl Membership {
                 c.set_write_timeout(Some(MEMBER_TTL))?;
                 c
             };
-            let list = if leave {
-                redis::cmd("ZREM")
-                    .arg(key)
-                    .arg(me)
-                    .query::<()>(&mut connection)?;
+            let list = if let Some(me) = me {
+                if leave {
+                    redis::cmd("ZREM")
+                        .arg(key)
+                        .arg(me)
+                        .query::<()>(&mut connection)?;
+                    Vec::new()
+                } else {
+                    members::beat_command(&key, &me, MEMBER_TTL)
+                        .query::<(i64, Vec<String>)>(&mut connection)?
+                        .1
+                }
+            } else if leave {
                 Vec::new()
             } else {
-                members::beat_command(&key, &me, MEMBER_TTL)
-                    .query::<(i64, Vec<String>)>(&mut connection)?
-                    .1
+                members::list_command(&key).query(&mut connection)?
             };
             Ok::<_, redis::RedisError>((connection, list))
         })

@@ -8,7 +8,7 @@ code](../PROTOCOL.md#24-close-codes-and-reconnecting).
 | --- | --- |
 | 4101 | Open connections and accept rate against configured limits |
 | 4100 | Consumer lag and write timeouts |
-| 4104 or send refusal 6 | Mailbox availability and writer ownership |
+| 4104 or send refusal 6 | Mailbox availability and enrollment |
 | 4000 or 4102 | Device authentication and handshake timing |
 | 4200 | Active deployment or drain |
 
@@ -16,14 +16,13 @@ code](../PROTOCOL.md#24-close-codes-and-reconnecting).
 
 - `delivery` runs one worker thread per core (`[delivery.runtime] workers`, 0 = every CPU the
   process may use), each pinned to its own CPU with its own listener on the same port
-  (`SO_REUSEPORT`: the kernel spreads connections), plus the mailbox's threads
-  (`storage_threads`, default one for the legacy storage executor) and the main control thread.
+  (`SO_REUSEPORT`: the kernel spreads connections), plus Compio mailbox and link reactors
+  and a service control thread. The old `storage_threads` option is ignored.
 - On a single server, confine it so the data services keep their own cores: run it with a
   cgroup cpuset (the container's `cpuset`, systemd `AllowedCPUs=`) or `taskset`; pinning follows the
   allowed CPUs, in order.
   Give `workers` fewer CPUs than allowed so the mailbox threads have room.
-- Logs at start: `websocket listeners bound cores=N pinned=true` and `mailbox runtime started
-  storage_threads=M`. `cannot pin worker` means the CPU set changed under it: it runs unpinned
+- Logs at start: `websocket listeners bound cores=N pinned=true` and `mailbox started executor="compio"`. `cannot pin worker` means the CPU set changed under it: it runs unpinned
   (slower, still correct).
 - Memory: about 26 KiB per idle connection: size the host for the connection cap.
 - Kernel settings (open files, `somaxconn`, `tcp_max_syn_backlog`, ephemeral ports) are in
@@ -37,8 +36,52 @@ use the delivery nodes configured in `api.send.nodes`. Each node must have a pri
 link listener, a matching certificate name and `senders = ["api."]`. The API uses the
 same namespace and database name for discovery. The API has no mailbox credentials.
 
-Production delivery is disabled. Preserve the running release and its data.
-Never point this branch at a live mailbox. It has no import or downgrade path.
+## FoundationDB delivery
+
+Use a fresh isolated cluster for validation. This release has no mailbox
+import or downgrade path. Keep the prior fleet and its data intact. The
+Ansible preflight defaults to blocked. It assumes an externally managed
+FoundationDB deployment and compatible clients.
+
+1. Build the opt-in Linux amd64 image with
+   `docker build -f deploy/docker/fdb.Dockerfile -t songbird-delivery:fdb .`.
+   For a native build, install the matching 7.3 client library and Clang,
+   then run `cargo build --locked --release -p songbird-delivery --features foundationdb,jemalloc --bin songbird-delivery`.
+   Use a versioned release containing that binary and library. The default
+   developer image lacks the adapter. Never enable the `fdb-trial` feature on a fleet.
+2. Provision healthy triple replication across independent failure domains.
+   On each edge host place `fdb.cluster`, `ca.pem`, `client.pem` and
+   `client.key` under `/etc/songbird/foundationdb`. All coordinator addresses
+   must end in `:tls`. Use a dedicated FDB CA and separate client identities.
+   Restrict the key to UID 65532, mode 0400. Mount the directory read-only.
+   Distribute updated cluster files before changing coordinators.
+3. Generate one independent 32-byte hex `fdb_master` in SOPS for all delivery
+   nodes and preserve it across upgrades. The first start writes a sealed
+   store identifier in the prefix and pins it in the account registry.
+   A mismatch means stop and check the cluster, prefix and secret.
+   Do not reset the pin to bypass a failed check.
+4. Configure direct routing on delivery and API. Discovery uses
+   `songbird` and `mailbox` as the namespace and database. Delivery nodes
+   accept API submissions on 9211, worker requests on 9212, and peer
+   notifications on 9213. All three are Compio mTLS binary links.
+5. Check every rendered configuration with `--check-config`. Start an
+   isolated canary and verify `/readyz`, the reported driver, enrollment,
+   offline catch-up, delayed ACK, key rotation, device deletion and a
+   host-loss drill. Startup checks cluster health, replication and the
+   registry pin. Continue monitoring cluster health after startup.
+6. Only after a coordinated v2 upgrade and a verified migration or clean
+   initial deployment, set `songbird_fdb_ready: true` in inventory. Clients
+   must complete their first authenticated v2 connection before receiving
+   stored messages. Missing keys make the whole fan-out retryable. Neither
+   the server nor a newly generated device key can recover the old seed.
+
+A successful deletion check describes the live keyspace. ACK releases
+entries and shared-body references. Forget removes device indexes, keys
+and chains. Shared bodies stay until the final reference disappears.
+Global idempotency records, erasure epoch and commit markers have separate
+lifetimes. Physical pages, snapshots and backups may retain old data.
+Never restore a stale mailbox over an active deployment. Rehearse recovery
+with the registry generation, client seeds and resend logs in isolation.
 
 ## Routing between nodes
 

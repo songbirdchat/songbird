@@ -9911,6 +9911,7 @@ dependencies = [
  "rustls-pki-types",
  "sockudo-ws",
  "songbird-delivery-rules",
+ "songbird-mailbox-lock",
  "songbird-proto",
  "songbird-types",
  "thiserror 2.0.21",
@@ -10038,6 +10039,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "songbird-mailbox-lock"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "songbird-aws-lc-ext",
+ "songbird-keys",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "songbird-pow"
 version = "0.1.0"
 dependencies = [
@@ -10110,6 +10122,7 @@ dependencies = [
  "songbird-emoji",
  "songbird-groups",
  "songbird-keys",
+ "songbird-mailbox-lock",
  "songbird-pow",
  "songbird-proto",
  "songbird-sync",

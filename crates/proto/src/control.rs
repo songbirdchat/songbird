@@ -86,6 +86,12 @@ pub struct Auth {
     /// The protocol version the client chose from [`Hello::protocol_versions`].
     #[prost(uint32, tag = "5")]
     pub protocol_version: u32,
+    /// Device mailbox X-Wing public key (v2).
+    #[prost(bytes = "vec", tag = "6")]
+    pub mailbox_key: Vec<u8>,
+    /// Optional rotation once all prior deliveries are gone.
+    #[prost(bytes = "vec", tag = "7")]
+    pub next_mailbox_key: Vec<u8>,
 }
 
 impl Auth {
@@ -107,7 +113,14 @@ impl Auth {
         {
             return Err(FrameError::Control("auth.client_version"));
         }
-        if self.protocol_version != PROTOCOL_VERSION {
+        if !matches!(
+            (
+                self.protocol_version,
+                self.mailbox_key.len(),
+                self.next_mailbox_key.len()
+            ),
+            (PROTOCOL_VERSION, 0, 0) | (crate::MAILBOX_VERSION, 1216, 0 | 1216)
+        ) {
             return Err(FrameError::Control("auth.protocol_version unsupported"));
         }
         Ok(device)
@@ -122,6 +135,8 @@ impl fmt::Debug for Auth {
             .field("last_acked_seq", &self.last_acked_seq)
             .field("client_version", &self.client_version)
             .field("protocol_version", &self.protocol_version)
+            .field("mailbox_key", &"<redacted>")
+            .field("next_mailbox_key", &"<redacted>")
             .finish()
     }
 }
@@ -135,6 +150,9 @@ pub struct AuthOk {
     /// Delivery resumes with the first `seq` after this one.
     #[prost(uint64, tag = "2")]
     pub resume_after_seq: u64,
+    /// The proposed key is active, including on an idempotent retry.
+    #[prost(bool, tag = "3")]
+    pub mailbox_rotated: bool,
 }
 
 /// A connection-level error sent just before the server closes the socket, when the close

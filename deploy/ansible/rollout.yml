@@ -11,9 +11,8 @@
   max_fail_percentage: 0
   any_errors_fatal: true
   pre_tasks:
-    - name: Stop before changing any hosts during mailbox migration
-      ansible.builtin.fail:
-        msg: "No production mailbox is enabled on this branch. Keep the previous deployment and its data."
+    - name: Require an explicitly provisioned mailbox before changing hosts
+      ansible.builtin.import_tasks: roles/songbird/tasks/fdb-preflight.yml
       tags: [always]
   roles:
     - secrets
