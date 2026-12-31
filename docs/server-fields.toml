@@ -377,14 +377,14 @@ fields = ["n"]
 [[table]]
 name = "body"
 schema = "crates/mailbox/src/surreal.rs"
-rows = ["Shared group/channel bodies (ciphertext)"]
+rows = ["Shared ciphertext"]
 fields = ["env", "refs", "at"]
 exact = ["at"]
 
 [[table]]
 name = "idem"
 schema = "crates/mailbox/src/surreal.rs"
-rows = ["Keyed hash (HMAC-SHA256, server secret) of a send's idempotency key"]
+rows = ["Keyed hash of the idempotency key and stored device/sequence pairs"]
 fields = ["stored", "at"]
 exact = ["at"]
 
@@ -392,7 +392,7 @@ exact = ["at"]
 name = "mailbox"
 schema = "crates/mailbox/src/surreal.rs"
 rows = [
-    "Recipient device ID, `seq`, envelope size and store time per stored envelope",
+    "Recipient device ID, sequence, envelope size and timestamp",
     "Envelope ciphertext",
     "Per stored envelope of a send with the disappearing hint",
 ]
