@@ -8,8 +8,8 @@ and lockfile. Run commands from the repository root unless a guide says otherwis
 | Device lookup and cross-core routing | [directory](directory/src/main.rs) | Lookup latency, throughput and dropped messages |
 | HTTP request encoding | [http-codecs](http-codecs/README.md) | Request size and codec costs |
 | WebSocket echo | [runtime-echo](runtime-echo/src/main.rs) | Transport overhead without message storage |
-| Mailbox implementations | [stores](stores/src/main.rs) | SurrealDB, Valkey and Iggy under the same workload |
-| Mailbox on FoundationDB | [fdb-mailbox](../trials/fdb-mailbox/README.md) | The same workload on a trial store and on the production Iggy mailbox |
+| Mailbox implementations | [stores](stores/src/main.rs) | SurrealDB and Valkey under the same workload |
+| Mailbox on FoundationDB | [fdb-mailbox](../trials/fdb-mailbox/README.md) | FoundationDB and SurrealDB with delayed ACKs and reconnects |
 | Directory changes | [directory_bench](../crates/send/examples/directory_bench.rs) | Time from a committed device change until senders see it |
 | Router latency | [router_bench](../crates/router/examples/router_bench.rs) | Inbox latency through Valkey and directly between nodes |
 | Delivery throughput | [delivery](delivery/suite.sh) | Sustained load, reconnects and delivery correctness |

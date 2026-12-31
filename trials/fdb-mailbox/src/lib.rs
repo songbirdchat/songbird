@@ -1,7 +1,4 @@
-//! The mailbox on FoundationDB, behind the server's own [`Mailbox`] trait: a trial, to compare
-//! with the Iggy one. `README.md` has the results and what it does not provide.
-//!
-//! FoundationDB does what the Iggy mailbox builds for itself: an ordered index, replication,
+//! FoundationDB mailbox trial. The database supplies indexing, replication,
 //! failover, compaction and recovery. What is left is one transaction per batch of sends
 //! ([`writer`]), one per batch of ACKs, and range reads.
 //!

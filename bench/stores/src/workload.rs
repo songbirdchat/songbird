@@ -71,7 +71,6 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
         .unwrap()
         .as_nanos() as u64;
     let run_id = setting("SEED", run_id);
-    // Consecutive synthetic IDs cycle through all four Iggy partitions.
     // Permute the active devices once to model less regular placement.
     let mut fixed: Vec<_> = (0..groups * recipients as u64)
         .map(|i| device(i, run_id))
@@ -279,63 +278,7 @@ async fn wait_empty<M: Mailbox>(m: &Arc<M>, mut pending: Vec<DeviceId>) {
     .expect("pending mail after 30s");
 }
 
-/// The production mailbox (crates/mailbox/src/iggy) on a stream of its own.
-pub async fn run_iggy() {
-    with_iggy(run).await;
-}
-
-/// Run a workload on the same production adapter, then remove its stream.
-pub async fn with_iggy(test: impl AsyncFnOnce(Arc<songbird_mailbox::iggy::IggyMailbox>)) {
-    let connection = songbird_mailbox::iggy::IggyConnection {
-        addr: env("IGGY_ADDR"),
-        tls_domain: None,
-        tls_ca_file: None,
-        user: "iggy".into(),
-        pass: env("IGGY_PASS"),
-    };
-    let mut cfg = songbird_mailbox::iggy::IggyConfig::new(
-        connection,
-        random_secret(),
-        private_key_dir(),
-        random_secret(),
-    );
-    cfg.stream = format!("bench{}", std::process::id());
-    cfg.partitions = setting("PARTITIONS", 4) as u32;
-    cfg.max_batch = setting("MAX_BATCH", 256) as usize;
-    cfg.max_per_device = 1_000_000;
-    cfg.ack_interval = Duration::from_millis(setting("ACK_MS", 50));
-    cfg.cache_bytes = setting("IGGY_CACHE_MIB", 256) as usize * (1 << 20);
-    let stream = cfg.stream.clone();
-    let admin = cfg.connection.client().await.unwrap();
-    let m = songbird_mailbox::iggy::IggyMailbox::connect(cfg)
-        .await
-        .unwrap();
-    test(Arc::new(m)).await;
-    // Free the space (tmpfs runs fill gigabytes).
-    use iggy::prelude::StreamClient as _;
-    let _ = admin
-        .delete_stream(&iggy::prelude::Identifier::named(&stream).unwrap())
-        .await;
-}
-
-/// A new private directory for this run's mailbox key stores: an unpredictable name, created
-/// exclusively with mode 0700 under `target/` (never a predictable path in a shared temp dir).
-pub fn private_key_dir() -> std::path::PathBuf {
-    let parent = std::path::Path::new("target").join("bench-keys");
-    std::fs::create_dir_all(&parent).expect("create target/bench-keys");
-    let name: String = random_secret()[..16]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let dir = parent.join(name);
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&dir).expect("create a private key directory");
-    dir
-}
-
-/// A fresh random idempotency secret for each benchmark run (never a fixed key).
+/// A new benchmark secret.
 pub fn random_secret() -> [u8; 32] {
     let mut k = [0u8; 32];
     aws_lc_rs::rand::fill(&mut k).expect("system randomness");

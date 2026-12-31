@@ -43,7 +43,7 @@ allow = [
     "Unicode-3.0",
 ]
 confidence-threshold = 0.93
-# Per-crate exceptions, each recorded in the pull request (Iggy SDK dependencies;
+# Per-crate exceptions, each recorded in the pull request (transitive dependencies,
 # the Valkey client).
 exceptions = [
     # Signal Protocol and its sparse post-quantum ratchet.

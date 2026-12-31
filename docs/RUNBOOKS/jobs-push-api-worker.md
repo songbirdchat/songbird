@@ -44,9 +44,8 @@ Use the [delivery runbook](delivery.md) for missing envelopes and the
 
 ## `PUT /v1/messages` refusing sends (`api_sends_rejected` rising, reason 6)
 
-The HTTP send path answers `SendResult` reason 6 (unavailable, retry in 1 s)
-in three degraded modes. Messages are never lost: nothing is stored, and the client retries with
-the same idempotency key (or sends over its WebSocket once it reconnects).
+Reason 6 means unavailable. A commit can succeed even if its reply is lost.
+Retry after one second with the same idempotency key, including on WebSocket reconnect.
 
 - Detection: `api_sends_rejected` rises with `api_sends_accepted` flat; `api_errors` rises when
   the rate limiter is the cause; `api_send_mailbox_errors` when the store is.
@@ -54,14 +53,9 @@ the same idempotency key (or sends over its WebSocket once it reconnects).
   1. **`valkey-hot` unreachable** (rate limiter and nonces): the limiter fails closed, so no send
      passes unmetered (and authentication already fails without nonces: 503). Restore
      `valkey-hot`; nothing to replay.
-  2. **Partition owners unknown or unreachable** (`api` reads the leases from the router's Valkey
-     every third of a lease): check the router Valkey, the delivery nodes' health, and that the
-     delivery nodes list `api.` in `[delivery.cluster] senders` (otherwise every store is refused
-     at the link handshake). During a failover expect a few seconds of reason 6.
-  3. **A delivery node refusing `api`'s requests** (`IggyMailbox::sender_requests_refused`
-     rising on the node): something in `api` asked for more than a store, which a sound `api`
-     never does. Treat it as a possible compromise of the `api` host: rotate its link certificate
-     (runbook `mtls-rotation.md`) and investigate.
+  2. Check reachability and peer certificate names in `api.send.nodes`. Delivery
+     must admit `api.` and use the same mailbox scope. Check the database and
+     router independently. Only submissions are accepted on this link.
 - Verification: `api_sends_accepted` rises again; `api_sends_rejected` back to its usual rate
   (device mismatches and rate limits only).
 

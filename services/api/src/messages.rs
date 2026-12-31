@@ -33,7 +33,7 @@ use songbird_send::{LiveDirectory, Pusher, SendMetrics, SendPath};
 use songbird_types::DeviceId;
 
 /// The send path, behind an object-safe call: `api` holds whichever store and router the
-/// deployment has (a send-only Iggy client and a publish-only Valkey router; in-process stores in
+/// deployment has (a store-only delivery link and a publish-only Valkey router; in-process stores in
 /// tests) without making the whole application generic. Not a hot path.
 pub trait Submit: Send + Sync + 'static {
     /// A shared report receipt carries neither sender nor recipient.

@@ -16,8 +16,7 @@
 //!   deletes it: its `seq` is skipped (PROTOCOL §3.3 allows it).
 //!
 //! Implementations: [`memory::MemoryMailbox`] (tests and development),
-//! [`surreal::SurrealMailbox`] (SurrealDB with group commit) and
-//! [`iggy::IggyMailbox`] (Apache Iggy log, deployments).
+//! [`surreal::SurrealMailbox`] (SurrealDB with group commit).
 #![forbid(unsafe_code)]
 
 use std::future::Future;
@@ -27,7 +26,6 @@ use aws_lc_rs::hmac;
 use bytes::Bytes;
 use songbird_types::DeviceId;
 
-pub mod iggy;
 pub mod memory;
 pub mod surreal;
 
@@ -258,7 +256,7 @@ pub trait Mailbox: Send + Sync + 'static {
 }
 
 /// The one mailbox operation a send needs (`crates/send`). Every [`Mailbox`] has it; a
-/// process that only sends (`api`, through [`iggy::IggySender`]) has nothing else, so it cannot
+/// process that only sends (`api`) has nothing else, so it cannot
 /// read, acknowledge or forget anyone's messages even by mistake.
 pub trait StoreSend: Send + Sync + 'static {
     /// Same contract as [`Mailbox::store`].
@@ -351,8 +349,6 @@ pub enum AnyMailbox {
     Memory(memory::MemoryMailbox),
     /// SurrealDB (development).
     Surreal(surreal::SurrealMailbox),
-    /// Apache Iggy (deployments).
-    Iggy(iggy::IggyMailbox),
 }
 
 impl Mailbox for AnyMailbox {
@@ -360,7 +356,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.store(req).await,
             Self::Surreal(m) => m.store(req).await,
-            Self::Iggy(m) => m.store(req).await,
         }
     }
 
@@ -373,7 +368,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.fetch_after(device, after_seq, limit).await,
             Self::Surreal(m) => m.fetch_after(device, after_seq, limit).await,
-            Self::Iggy(m) => m.fetch_after(device, after_seq, limit).await,
         }
     }
 
@@ -381,7 +375,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.ack_up_to(device, up_to_seq).await,
             Self::Surreal(m) => m.ack_up_to(device, up_to_seq).await,
-            Self::Iggy(m) => m.ack_up_to(device, up_to_seq).await,
         }
     }
 
@@ -389,7 +382,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.expire_older_than(age).await,
             Self::Surreal(m) => m.expire_older_than(age).await,
-            Self::Iggy(m) => m.expire_older_than(age).await,
         }
     }
 
@@ -397,7 +389,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.store_generation().await,
             Self::Surreal(m) => m.store_generation().await,
-            Self::Iggy(m) => m.store_generation().await,
         }
     }
 
@@ -405,7 +396,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.count_pending(device).await,
             Self::Surreal(m) => m.count_pending(device).await,
-            Self::Iggy(m) => m.count_pending(device).await,
         }
     }
 
@@ -413,7 +403,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.forget(devices).await,
             Self::Surreal(m) => m.forget(devices).await,
-            Self::Iggy(m) => m.forget(devices).await,
         }
     }
 
@@ -421,7 +410,6 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.knows(device).await,
             Self::Surreal(m) => m.knows(device).await,
-            Self::Iggy(m) => m.knows(device).await,
         }
     }
 }

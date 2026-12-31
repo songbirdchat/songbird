@@ -1,11 +1,11 @@
-//! Mailbox store comparison: SurrealDB, Valkey, Apache Iggy, behind the same `Mailbox`
+//! Mailbox store comparison: SurrealDB and Valkey, behind the same `Mailbox`
 //! trait and the same closed-loop workload as `crates/mailbox/examples/commit_bench.rs`.
 //!
 //! Settings come from the environment (semgrep refuses argv in this repository):
 //!
 //! ```text
-//! STORE=valkey|iggy|surreal SENDERS=128 SECS=10 RECIPIENTS=1 SHARED=0 CYCLE=1 DEVICES=10000 \
-//!   VALKEY_URL=redis://:pass@127.0.0.1:47379 IGGY_URL=iggy://iggy:pass@127.0.0.1:47890 \
+//! STORE=valkey|surreal SENDERS=128 SECS=10 RECIPIENTS=1 SHARED=0 CYCLE=1 DEVICES=10000 \
+//!   VALKEY_URL=redis://:pass@127.0.0.1:47379 \
 //!   SURREAL_ADDR=127.0.0.1:47801 SURREAL_PASS=… cargo run --release
 //! ```
 //!
@@ -13,7 +13,6 @@
 //! which is what a delivered message costs end to end. After the run every device's `seq`s are
 //! checked: exactly 1..=n, no gap, no duplicate.
 
-mod iggy_mb;
 mod sharded;
 mod valkey;
 mod workload;
@@ -56,22 +55,6 @@ fn main() {
                 } else {
                     run(Arc::new(sharded::Sharded { shards })).await;
                 }
-            }
-            "iggy" => {
-                let m = iggy_mb::IggyMailbox::connect(iggy_mb::IggyConfig {
-                    url: env("IGGY_URL"),
-                    partitions: setting("PARTITIONS", 4) as u32,
-                    max_batch,
-                    max_per_device: 1_000_000,
-                    ack_interval,
-                    idempotency_secret: random_secret(),
-                })
-                .await
-                .unwrap();
-                run(Arc::new(m)).await;
-            }
-            "iggyprod" => {
-                workload::run_iggy().await;
             }
             "surreal" => {
                 let addr = env("SURREAL_ADDR");

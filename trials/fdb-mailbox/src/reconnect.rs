@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
-use songbird_mailbox::{Mailbox, NewEnvelope, Payload, StoreRequest, iggy::IggyMailbox};
+use songbird_mailbox::{Mailbox, NewEnvelope, Payload, StoreRequest};
 use songbird_trial_fdb_mailbox::FdbMailbox;
 use songbird_trial_fdb_mailbox::lock::{ChainId, Phone};
 use songbird_types::DeviceId;
@@ -24,7 +24,6 @@ pub(super) trait Backend: Mailbox {
     }
 }
 
-impl Backend for IggyMailbox {}
 impl Backend for songbird_mailbox::surreal::SurrealMailbox {}
 
 impl Backend for FdbMailbox {

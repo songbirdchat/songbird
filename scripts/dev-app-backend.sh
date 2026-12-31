@@ -132,9 +132,9 @@ YAML
 fi
 
 # 1:1 and group calls and PUT /v1/messages go through the API's send path: without it
-# they answer 503. So delivery runs as a one-node cluster on compose's Iggy, the deployed shape,
+# they answer 503. Delivery runs a single development node,
 # and the API links to it with a node certificate from a development link CA (made once; the
-# leaves are issued on every start). A stream per database, so two backends never share one.
+# leaves are issued on every start). A mailbox database per registry, so two backends never share one.
 link=$dir/link
 link_port=${SONGBIRD_DEV_LINK_PORT:-$((delivery_port + 10))}
 stream=dev_${SONGBIRD_DEV_DATABASE:-songbird}
@@ -150,8 +150,6 @@ fi
 for node in "$delivery_node" "$api_node"; do
   admin ca issue --ca "$link/ca" --name "$node" --san "$node" --out "$link"
 done
-mkdir -p "$dir/mailbox-keys"
-chmod 700 "$dir/mailbox-keys"
 
 # The backup vault keeps its own bucket, which the API doesn't make: without the
 # vault and the plan tokens, "Back up to Songbird servers" answers 503.
@@ -215,10 +213,9 @@ secret = { file = "$(secret media)" }
 secret = { file = "$(secret requests)" }
 [api.send]
 franking_key = { file = "$(secret franking)" }
-stream = "$stream"
-topic = "mailbox"
-partitions = 2
-idempotency_secret = { file = "$(secret idempotency)" }
+nodes = [{ name = "$delivery_node", addr = "127.0.0.1:$link_port" }]
+namespace = "songbird"
+database = "$stream"
 cluster_secret = { file = "$(secret cluster)" }
 node_name = "$api_node"
 cert_chain = "$PWD/$link/$api_node.crt"
@@ -272,17 +269,14 @@ listen = "$host:$delivery_port"
 server_name = "$delivery_name"
 franking_key = { file = "$(secret franking)" }
 [delivery.mailbox]
-backend = "iggy"
-[delivery.mailbox.iggy]
-addr = "127.0.0.1:${SB_PORT_IGGY:-47890}"
-user = "$IGGY_ROOT_USERNAME"
-pass = { env = "IGGY_ROOT_PASSWORD" }
-stream = "$stream"
-topic = "mailbox"
-partitions = 2
+backend = "surrealdb"
+[delivery.mailbox.surrealdb]
+addr = "127.0.0.1:47800"
+host = "localhost"
+user = "root"
+pass = { env = "SURREAL_PASS" }
+database = "$stream"
 idempotency_secret = { file = "$(secret idempotency)" }
-key_dir = "$PWD/$dir/mailbox-keys"
-master_key = { file = "$(secret mailbox-master)" }
 [delivery.router]
 backend = "valkey"
 [delivery.router.valkey]

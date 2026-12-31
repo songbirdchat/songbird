@@ -303,14 +303,9 @@ recipient devices (after a timeout, a disconnect or a retryable rejection) withi
 stored at most once: the server answers it from a record of the send (a keyed fingerprint of the
 recipient set and where the send is stored), kept under a keyed hash of the key (never the key
 itself) and not linked to the sender; envelopes already acknowledged are not stored or routed
-again. The server detects a changed recipient set when the sends share a mailbox partition and returns reason 7. Disjoint partitions may accept the second send as new. A retry after 6 hours may be stored again;
-recipients drop it by the message ID inside the envelope.
-
-A node keeps the last 5 minutes of sends whole in memory. Of older ones it keeps 12 bytes each: 8
-bytes of the keyed hash and where the idempotency topic holds the rest. A send counts as a retry
-only when the whole record in that topic matches. If the topic can't be read at that moment, the
-send is refused as retryable, never stored twice. See
-[the table of sends](../crates/mailbox/src/iggy/retries.rs).
+again. A retry with different recipients is a conflict (reason 7).
+A retry after 6 hours may be stored again. Recipients drop it by the message ID
+inside the envelope. See the [mailbox contract](../crates/mailbox/src/lib.rs).
 
 ### 3.3 Delivery and ordering
 
@@ -1591,10 +1586,8 @@ tag = HMAC-SHA256(franking key, "songbird.v1/franking-stamp\0" || key_id || comm
 **Disappearing envelopes.** An `EXPIRES` send gives each of its envelopes a deadline,
 `expire_after_s` after the store:
 
-- every mailbox (in memory, SurrealDB, Iggy) **never delivers it after the deadline**, and its
-  `seq` is skipped, as §3.3 allows for expired envelopes;
-- the mailbox **deletes it at the next sweep** even if no device ever connected. In Iggy its key is
-  punctured, so it cannot be read again, nor come back on a restart;
+- every mailbox skips the expired envelope and its sequence as permitted in §3.3,
+- the next sweep deletes the entry even if the device never reconnects,
 - apps set it to the chat's disappearing timer for messages in a chat with one, and for view-once
   media. Nothing about such an envelope is kept beyond delivery: the server keeps no copy of any
   delivered envelope, and backups never hold the mailbox. View-once attachments are

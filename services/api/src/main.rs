@@ -11,7 +11,7 @@ use songbird_api::config::{ApiConfig, ApiSettings, SendRouter, SendSettings, Tls
 use songbird_api::messages::{Messages, SendStack};
 use songbird_api::{ApiMetrics, App};
 use songbird_router::AnyRouter;
-use songbird_router::direct::{DirectRouter, members_key};
+use songbird_router::direct::DirectRouter;
 use songbird_router::valkey::ValkeyRouter;
 use songbird_service::telemetry::Metrics;
 use songbird_service::{BoxError, Ctx, Service};
@@ -50,8 +50,8 @@ fn tls_acceptor(t: &TlsSettings) -> Result<tokio_rustls::TlsAcceptor, BoxError> 
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
 }
 
-/// `PUT /v1/messages`: the send path over a send-only mailbox client (stores on the partition
-/// owners over node links), a publish-only router, the registry's directory and push
+/// `PUT /v1/messages`: the send path over a send-only mailbox client (stores over
+/// authenticated delivery links), a publish-only router, the registry's directory and push
 /// jobs. Returns the endpoint and its background tasks (directory follower, push batcher).
 /// The send policy enforces franking, requests, broadcasts and account standing.
 fn send_policy(
@@ -92,23 +92,12 @@ async fn build_messages(
     let ca = std::fs::read(&s.ca)?;
     let link_tls =
         songbird_link::LinkTls::from_pem(&chain, key.expose().as_bytes(), &ca, &s.node_name)?;
-    let mailbox =
-        songbird_mailbox::iggy::IggySender::connect(songbird_mailbox::iggy::IggySenderConfig {
-            stream: s.stream.clone(),
-            topic: s.topic.clone(),
-            partitions: s.partitions,
-            idempotency_secret: *s.idempotency_secret.resolve_key32()?,
-            timeout: Duration::from_millis(s.timeout_ms),
-            link_tls: link_tls.clone(),
-            valkey: s.valkey.client()?,
-            refresh: Duration::from_millis(s.lease_ttl_ms / 3),
-        })
-        .await
-        .map_err(|_| "mailbox partition owners unreachable (Valkey)")?;
-    tracing::info!(
-        known = mailbox.known(),
-        partitions = s.partitions,
-        "send path: partition owners read"
+    let mailbox = songbird_send::submit::Submitter::new(
+        s.nodes
+            .iter()
+            .map(|n| songbird_link::LinkClient::new(n.addr, &n.name, link_tls.clone()))
+            .collect(),
+        Duration::from_millis(s.timeout_ms),
     );
     let cluster_secret = *s.cluster_secret.resolve_key32()?;
     let router = match s.router {
@@ -116,7 +105,7 @@ async fn build_messages(
             ValkeyRouter::publisher(s.valkey.client()?, &cluster_secret).await?,
         )),
         SendRouter::Direct => {
-            let members = members_key(&s.stream, &s.topic);
+            let members = songbird_router::direct::members_key(&s.namespace, &s.database);
             AnyRouter::Direct(DirectRouter::sender(link_tls, &members, s.valkey.client()?).await?)
         }
     };

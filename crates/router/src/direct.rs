@@ -81,10 +81,14 @@ impl From<redis::RedisError> for DirectRouterError {
     }
 }
 
-/// The members set of the cluster whose mailbox is `topic` in `stream`.
+/// Isolate discovery by mailbox, including when components contain delimiters.
 #[must_use]
-pub fn members_key(stream: &str, topic: &str) -> String {
-    format!("songbird:{stream}:{topic}:routes")
+pub fn members_key(ns: &str, db: &str) -> String {
+    format!(
+        "songbird-surreal:{}:{}:routes",
+        hex::encode(ns),
+        hex::encode(db)
+    )
 }
 
 /// A node's certificate name and where its route listener is.

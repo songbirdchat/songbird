@@ -39,12 +39,6 @@ node_name = "{{ item }}.{{ fqdn }}"
 ca = "/etc/songbird/tls/ca.crt"
 {{ tls() }}
 {% endmacro %}
-{% macro mailbox() %}
-stream = "songbird"
-topic = "mailbox"
-partitions = {{ songbird_mailbox_partitions }}
-idempotency_secret = { file = "/run/songbird/secrets/idempotency_secret" }
-{% endmacro %}
 {% if item == 'calls' %}
 {{ lookup('ansible.builtin.template', songbird_calls_template) }}
 {% elif item == 'api' %}
@@ -75,7 +69,13 @@ secret = { file = "/run/songbird/secrets/{{ feature }}_secret" }
 moderation_key = {{ secrets.moderation_public_key | to_json }}
 [api.send]
 router = {{ songbird_router | to_json }}
-{{ mailbox() }}
+namespace = "songbird"
+database = "mailbox"
+nodes = [
+{% for host in groups['edge'] | sort %}
+  { addr = "{{ hostvars[host].private_ip }}:9211", name = "delivery.{{ hostvars[host].fqdn }}" },
+{% endfor %}
+]
 cluster_secret = { file = "/run/songbird/secrets/cluster_secret" }
 franking_key = { file = "/run/songbird/secrets/franking_key" }
 {{ link() }}
@@ -110,16 +110,8 @@ franking_key = { file = "/run/songbird/secrets/franking_key" }
 [delivery.tls]
 {{ tls() }}
 [delivery.mailbox]
-backend = "iggy"
-[delivery.mailbox.iggy]
-addr = "{{ data.private_ip }}:8090"
-tls_domain = "iggy.{{ data.fqdn }}"
-tls_ca = "/etc/songbird/tls/ca.crt"
-user = {{ secrets.iggy_user | to_json }}
-pass = { file = "/run/songbird/secrets/iggy_password" }
-{{ mailbox() }}
-key_dir = "/var/lib/songbird/mailbox-keys"
-master_key = { file = "/run/songbird/secrets/mailbox_master_key" }
+# No production backend is available. Site and rollout stop before provisioning.
+backend = "disabled"
 [delivery.router]
 backend = {{ songbird_router | to_json }}
 [delivery.router.valkey]

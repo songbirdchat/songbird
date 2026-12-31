@@ -12,6 +12,7 @@ songbird-types.workspace = true
 songbird-proto.workspace = true
 papaya.workspace = true
 songbird-mailbox.workspace = true
+songbird-link.workspace = true
 songbird-router.workspace = true
 songbird-jobs.workspace = true
 songbird-accounts.workspace = true
@@ -33,6 +34,7 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 songbird-surreal.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread"] }

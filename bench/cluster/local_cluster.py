@@ -28,7 +28,6 @@ NODES = "abc"
 DEVICES = 24
 HOST = "127.0.0.1"
 STREAM = "localm4"
-PARTITIONS = 24
 
 
 def check(report, output, scenario):
@@ -73,15 +72,12 @@ def stop(process):
             raise
 
 
-def pod(stack, image, port, env, *args, iggy=False):
+def pod(stack, image, port, env, *args):
     compose = (ROOT / "deploy/compose/compose.yaml").read_text()
     ref = re.search(rf"image: ({image}:[^@\s]+@sha256:[a-f0-9]{{64}})", compose)[1]
     name = "songbird-cluster-" + secrets.token_hex(8)
     cmd = ["podman", "run", "--pull=never", "--rm", "-d", "--name", name,
            "--security-opt=no-new-privileges", "-p", f"{HOST}:{port}:{port}"]
-    if iggy:
-        # Same local-only io_uring requirements as compose.podman.yaml.
-        cmd += ["--security-opt=seccomp=unconfined", "--security-opt=label=disable"]
     stack.callback(sp.run, ["podman", "rm", "-f", "--ignore", name],
                    check=True, stdout=sp.DEVNULL, timeout=30)
     sp.run([*cmd, *["-e" + key for key in env], "docker.io/" + ref, *args],
@@ -90,22 +86,18 @@ def pod(stack, image, port, env, *args, iggy=False):
 
 
 def run(w, stack, router):
-    iggy, vk, *links = ports()
+    db, vk, *links = ports()
     node = {n: links[4*i:4*i+4] for i, n in enumerate(NODES)}
 
     def addr(port):
         return f"{HOST}:{port}"
 
     w = w.resolve()
-    for key in ["master", "idempotency", "cluster", "iggy", "valkey"]:
+    for key in ["idempotency", "cluster", "db", "valkey"]:
         (w / key).write_text(secrets.token_hex(32))
-    pod(stack, "apache/iggy", iggy, {
-        "IGGY_PATH": "/data", "IGGY_TCP_ADDRESS": f"0.0.0.0:{iggy}",
-        "IGGY_NODE_ADVERTISED_ADDRESS": HOST, "IGGY_HTTP_ENABLED": "false",
-        "IGGY_QUIC_ENABLED": "false", "IGGY_WEBSOCKET_ENABLED": "false",
-        "IGGY_SHARDING_CPU_ALLOCATION": "2", "IGGY_MEMORY_POOL_SIZE": "512 MiB",
-        "IGGY_ROOT_USERNAME": "iggy", "IGGY_ROOT_PASSWORD": (w / "iggy").read_text(),
-    }, iggy=True)
+    pod(stack, "surrealdb/surrealdb", db, {
+        "SURREAL_USER": "root", "SURREAL_PASS": (w / "db").read_text(),
+    }, "start", "--bind", f"0.0.0.0:{db}", "surrealkv:///tmp/mailbox.db?sync=every")
     valkey = pod(stack, "valkey/valkey", vk, {
         "REDISCLI_AUTH": (w / "valkey").read_text()
     }, "sh", "-c", f'exec valkey-server --port {vk} --save "" --appendonly no --requirepass "$REDISCLI_AUTH"')
@@ -121,7 +113,6 @@ def run(w, stack, router):
     for n, (listen, health, link, routes) in node.items():
         name = f"delivery.{n}.songbird.internal"
         admin("issue", "--ca", w / "ca", "--name", name, "--san", name, "--out", w / n)
-        (w / n / "mailbox").mkdir()
         direct = f"""[delivery.router.direct]
 listen = "{addr(routes)}"
 advertise = "{addr(routes)}"
@@ -143,17 +134,14 @@ file = "{w}/keys/devices.toml"
 workers = 1
 storage_threads = 2
 [delivery.mailbox]
-backend = "iggy"
-[delivery.mailbox.iggy]
-addr = "{addr(iggy)}"
-user = "iggy"
-pass = {{ file = "{w}/iggy" }}
-stream = "{STREAM}"
-topic = "mailbox"
-partitions = {PARTITIONS}
+backend = "surrealdb"
+[delivery.mailbox.surrealdb]
+addr = "{addr(db)}"
+host = "localhost"
+user = "root"
+pass = {{ file = "{w}/db" }}
+database = "{STREAM}"
 idempotency_secret = {{ file = "{w}/idempotency" }}
-key_dir = "{w}/{n}/mailbox"
-master_key = {{ file = "{w}/master" }}
 [delivery.router]
 backend = "{router}"
 [delivery.router.valkey]
@@ -167,9 +155,8 @@ link_advertise = "{addr(link)}"
 cert_chain = "{w}/{n}/{name}.crt"
 key = {{ file = "{w}/{n}/{name}.key" }}
 ca = "{w}/{n}/ca.crt"
-lease_ttl_ms = 3000
 """)
-    for port in [iggy, vk]:
+    for port in [db, vk]:
         for _ in range(100):
             try:
                 with socket.create_connection((HOST, port), timeout=1):
@@ -177,7 +164,7 @@ lease_ttl_ms = 3000
             except OSError:
                 time.sleep(.1)
         else:
-            raise RuntimeError(("Iggy" if port == iggy else "Valkey") + " failed to start")
+            raise RuntimeError(("SurrealDB" if port == db else "Valkey") + " failed to start")
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def start(n):
@@ -197,21 +184,6 @@ lease_ttl_ms = 3000
                 pass
             time.sleep(.1)
         raise RuntimeError(f"node {n} never ready")
-
-    def leases():
-        keys = [f"songbird:{STREAM}:mailbox:lease:{p}" for p in range(PARTITIONS)]
-        # A late join waits two lease TTLs, then the owner hands over at
-        # most one partition per tick. Allow a full pass plus startup time.
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            rows = sp.check_output(["podman", "exec", valkey, "valkey-cli", "--raw",
-                                    "-p", str(vk), "MGET", *keys], timeout=10)
-            counts = [rows.count(f"delivery.{n}.songbird.internal".encode()) for n in NODES]
-            if sum(counts) == PARTITIONS and min(counts) > 0:
-                print("leases a/b/c", *counts, flush=True)
-                return
-            time.sleep(.5)
-        raise RuntimeError(f"expected all partitions leased across three nodes, got {counts}")
 
     def restart(n):
         stop(procs[n])
@@ -256,12 +228,9 @@ lease_ttl_ms = 3000
 
     for n in NODES:
         start(n)
-    leases()
     load("steady", 3)
     load("steady", 24, disturb=restart, previous="steady")
-    leases()
     load("steady", 40, disturb=kill, previous="restart")
-    leases()
     load("storm", 6, previous="kill")
 
 

@@ -751,8 +751,6 @@ fn dev_env(force: bool) -> Result {
          RUSTFS_SECRET_KEY={}\n\
          LIVEKIT_API_KEY=dev{}\n\
          LIVEKIT_API_SECRET={}\n\
-         IGGY_ROOT_USERNAME=iggy\n\
-         IGGY_ROOT_PASSWORD={}\n\
          WEBDAV_PASSWORD={}\n",
         random_hex(16)?,
         random_hex(32)?,
@@ -760,7 +758,6 @@ fn dev_env(force: bool) -> Result {
         random_hex(8)?,
         random_hex(32)?,
         random_hex(4)?,
-        random_hex(32)?,
         random_hex(32)?,
         random_hex(16)?,
     );
@@ -778,9 +775,6 @@ fn dev_env(force: bool) -> Result {
     eprintln!("wrote .env{}", if cfg!(unix) { " (mode 0600)" } else { "" });
     Ok(())
 }
-
-/// Development override for Podman (`deploy/compose/compose.podman.yaml`).
-const COMPOSE_PODMAN: &str = "deploy/compose/compose.podman.yaml";
 
 /// Whether `program --version` runs and succeeds.
 fn has_command(program: &str) -> bool {
@@ -802,29 +796,10 @@ fn compose_program() -> &'static str {
     }
 }
 
-/// Whether the engine is Podman: there is no `docker` command, or `docker version` names the
-/// Podman Engine. `SONGBIRD_COMPOSE_PODMAN=1` or `=0` forces the answer.
-fn engine_is_podman() -> bool {
-    match std::env::var("SONGBIRD_COMPOSE_PODMAN").as_deref() {
-        Ok("1") => return true,
-        Ok("0") => return false,
-        _ => {}
-    }
-    compose_program() == "podman"
-        || Command::new("docker")
-            .arg("version")
-            .stderr(Stdio::null())
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Podman Engine"))
-}
-
 /// `docker compose` (or `podman compose`) with the compose file(s) and `.env`.
 fn compose_cmd() -> Command {
     let mut c = Command::new(compose_program());
     c.args(["compose", "-f", "deploy/compose/compose.yaml"]);
-    if engine_is_podman() {
-        c.args(["-f", COMPOSE_PODMAN]);
-    }
     c.args(["--env-file", ".env"]);
     c
 }
@@ -844,12 +819,6 @@ fn compose_inner(args: &[String]) -> Result {
     match args.first().map(String::as_str) {
         Some("up") => {
             dev_env(false)?;
-            if engine_is_podman() {
-                eprintln!(
-                    "podman detected: Iggy runs without SELinux labelling and unconfined seccomp \
-                     (development only, {COMPOSE_PODMAN})"
-                );
-            }
             run(compose_cmd().args(["up", "-d", "--wait", "--wait-timeout", "180"]))
         }
         Some("down") => run(compose_cmd().args(["down", "-v"])),

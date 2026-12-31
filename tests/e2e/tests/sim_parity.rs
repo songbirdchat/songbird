@@ -2,7 +2,7 @@
 //! service, the real client and the app's real `SQLCipher` store, compared by what happened, not
 //! by timing.
 //!
-//! The mailbox here is `MemoryMailbox` unless `SONGBIRD_TEST_IGGY` or `SONGBIRD_TEST_SURREALDB`
+//! The mailbox here is `MemoryMailbox` unless `SONGBIRD_TEST_SURREALDB`
 //! is set, as in `invariants.rs`: in memory, these tests say nothing about durability.
 #![allow(
     clippy::unwrap_used,

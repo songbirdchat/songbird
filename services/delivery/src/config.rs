@@ -66,23 +66,13 @@ impl Validate for DeliveryConfig {
                 "delivery.requests",
                 "is required in staging and production, with TLS to Valkey (message requests)",
             );
-            v.check(
-                d.mailbox.backend == MailboxBackend::Iggy,
-                "delivery.mailbox.backend",
-                "must be iggy in staging and production",
-            );
-            v.check(
-                d.mailbox
-                    .iggy
-                    .as_ref()
-                    .is_some_and(|s| s.tls_ca.is_some() && s.tls_domain.is_some()),
-                "delivery.mailbox.iggy.tls_ca",
-                "and tls_domain are required in staging and production",
-            );
+            // Do not silently downgrade deployed data to a development backend.
+            v.check(false, "delivery.mailbox.backend",
+                "no production mailbox is enabled pending device enrollment and recovery verification");
             v.check(
                 d.cluster.is_some(),
                 "delivery.cluster",
-                "shared partition leases are required in staging and production",
+                "a cluster identity is required in staging and production",
             );
             if let Some(cluster) = &d.cluster {
                 v.check(
@@ -145,7 +135,7 @@ pub struct DeliverySettings {
     /// Routing between nodes.
     #[serde(default)]
     pub router: RouterConfig,
-    /// Several nodes sharing the mailbox; absent: this node runs every partition.
+    /// Several nodes sharing the mailbox; absent for local development.
     #[serde(default)]
     pub cluster: Option<ClusterSettings>,
     /// The account registry the directory is loaded from; absent: the static file.
@@ -268,8 +258,7 @@ impl Validate for InternalSettings {
     }
 }
 
-/// `[delivery.cluster]`: this node in a cluster of delivery nodes sharing the Iggy topic. Leases
-/// and membership live in the router's Valkey; nodes talk over node links with mutual TLS.
+/// Cluster identity for submission and direct routing over mutual TLS.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterSettings {
@@ -285,15 +274,6 @@ pub struct ClusterSettings {
     pub key: SecretRef,
     /// PEM root of the internal CA.
     pub ca: PathBuf,
-    /// Partition lease length in milliseconds (renewed every third of it; a dead owner's
-    /// partitions move after about this long).
-    #[serde(default = "default_lease_ttl_ms")]
-    pub lease_ttl_ms: u64,
-    /// This node's failure domain (zone or rack, `[a-z0-9-]`, at most 32 bytes): each
-    /// partition's second standby is placed in a zone neither its owner nor its first standby
-    /// is in. Empty: no zones.
-    #[serde(default)]
-    pub zone: String,
     /// Services that only send, admitted to the node link for the store of a send and nothing
     /// else: `["api."]` when `api` serves `PUT /v1/messages`. Default: none.
     #[serde(default)]
@@ -303,10 +283,6 @@ pub struct ClusterSettings {
 /// Prefixes that may be listed in `[delivery.cluster] senders`: services that link the
 /// send path. Never `delivery.` (those are full members) or `push.`, `admin.` (they never send).
 pub const SENDER_PREFIXES: [&str; 3] = ["api.", "calls.", "worker."];
-
-const fn default_lease_ttl_ms() -> u64 {
-    3_000
-}
 
 impl Validate for ClusterSettings {
     fn validate(&self, v: &mut Validator) {
@@ -321,20 +297,6 @@ impl Validate for ClusterSettings {
                 && songbird_types::config::is_internal_ip(self.link_advertise.ip()),
             "link_advertise",
             "must use a private or loopback address and a nonzero port",
-        );
-        v.check(
-            (1_000..=60_000).contains(&self.lease_ttl_ms),
-            "lease_ttl_ms",
-            "must be in 1000..=60000",
-        );
-        v.check(
-            self.zone.len() <= 32
-                && self
-                    .zone
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
-            "zone",
-            "must be [a-z0-9-], at most 32 bytes",
         );
         v.check(
             self.senders
@@ -516,8 +478,7 @@ pub struct RuntimeSettings {
     pub pin: bool,
     /// Listen backlog of each core's listener.
     pub backlog: i32,
-    /// Threads of the mailbox's own runtime; 0 means one per Iggy partition (one for the other
-    /// backends). Leave CPUs for them: give `workers` fewer CPUs than the process may use.
+    /// Threads for storage tasks on the legacy runtime. Zero selects one.
     pub storage_threads: usize,
 }
 
@@ -545,16 +506,10 @@ impl RuntimeSettings {
 }
 
 impl RuntimeSettings {
-    /// The mailbox runtime's thread count: `storage_threads`, or one per Iggy partition.
+    /// Legacy storage runtime size.
     #[must_use]
-    pub fn storage_thread_count(&self, mailbox: &MailboxConfig) -> usize {
-        if self.storage_threads > 0 {
-            return self.storage_threads;
-        }
-        match (mailbox.backend, &mailbox.iggy) {
-            (MailboxBackend::Iggy, Some(i)) => usize::try_from(i.partitions).unwrap_or(1).max(1),
-            _ => 1,
-        }
+    pub fn storage_thread_count(&self) -> usize {
+        self.storage_threads.max(1)
     }
 }
 
@@ -603,18 +558,14 @@ impl Validate for DeliverySettings {
         if let Some(c) = &self.cluster {
             v.section("cluster", c);
             v.check(
-                self.mailbox.backend == MailboxBackend::Iggy
-                    || (cfg!(feature = "compio-ws")
-                        && self.mailbox.backend == MailboxBackend::Surrealdb
-                        && self.router.backend == RouterBackend::Direct
-                        && self.requests.is_none()),
+                self.mailbox.backend == MailboxBackend::Surrealdb,
                 "cluster",
-                "needs iggy or the development direct SurrealDB trial without requests",
+                "needs a shared development mailbox",
             );
             v.check(
                 self.router.valkey.is_some(),
                 "cluster",
-                "needs router.valkey (leases live there)",
+                "needs router.valkey",
             );
             v.check(
                 self.router.backend != RouterBackend::Local,
@@ -658,8 +609,6 @@ pub enum MailboxBackend {
     Memory,
     /// SurrealDB with group commit (development).
     Surrealdb,
-    /// Apache Iggy log (deployments).
-    Iggy,
 }
 
 /// `[delivery.mailbox]`.
@@ -674,8 +623,6 @@ pub struct MailboxConfig {
     pub store_generation: u64,
     /// SurrealDB settings (required for that backend).
     pub surrealdb: Option<SurrealSettings>,
-    /// Iggy settings (required for that backend).
-    pub iggy: Option<IggySettings>,
 }
 
 impl Default for MailboxConfig {
@@ -685,7 +632,6 @@ impl Default for MailboxConfig {
             max_per_device: 10_000,
             store_generation: 1,
             surrealdb: None,
-            iggy: None,
         }
     }
 }
@@ -707,16 +653,8 @@ impl Validate for MailboxConfig {
             "surrealdb",
             "is required when backend = \"surrealdb\"",
         );
-        v.check(
-            self.backend != MailboxBackend::Iggy || self.iggy.is_some(),
-            "iggy",
-            "is required when backend = \"iggy\"",
-        );
         if let Some(s) = &self.surrealdb {
             v.section("surrealdb", s);
-        }
-        if let Some(s) = &self.iggy {
-            v.section("iggy", s);
         }
     }
 }
@@ -804,164 +742,6 @@ impl Validate for SurrealSettings {
             (100..=60_000).contains(&self.timeout_ms),
             "timeout_ms",
             "must be in 100..=60000",
-        );
-    }
-}
-
-/// `[delivery.mailbox.iggy]`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IggySettings {
-    /// `host:port` of the TCP endpoint.
-    pub addr: String,
-    /// TLS server name (required outside development).
-    #[serde(default)]
-    pub tls_domain: Option<String>,
-    /// PEM CA certificate for the server's TLS (required outside development).
-    #[serde(default)]
-    pub tls_ca: Option<PathBuf>,
-    /// User.
-    pub user: String,
-    /// Password.
-    pub pass: SecretRef,
-    /// Stream name.
-    #[serde(default = "default_ns")]
-    pub stream: String,
-    /// Topic name.
-    #[serde(default = "default_topic")]
-    pub topic: String,
-    /// Partitions, one writer each (fixed when the topic is created).
-    #[serde(default = "default_partitions")]
-    pub partitions: u32,
-    /// 64 hex characters keying idempotency records; the same on every node.
-    pub idempotency_secret: SecretRef,
-    /// Directory of the mailbox key stores (a directory per partition) on this host's persistent disk;
-    /// losing it loses the pending messages.
-    pub key_dir: PathBuf,
-    /// 64 hex characters: the master key sealing the key stores.
-    pub master_key: SecretRef,
-    /// A new key window is opened this often, in seconds.
-    #[serde(default = "default_key_window_secs")]
-    pub key_window_secs: u64,
-    /// The key store is written this often when it changed, in milliseconds: an acknowledged
-    /// message's key leaves the disk within about this long.
-    #[serde(default = "default_key_interval_ms")]
-    pub key_interval_ms: u64,
-    /// Most sends per append.
-    #[serde(default = "default_max_batch")]
-    pub max_batch: usize,
-    /// ACK checkpoints are written this often.
-    #[serde(default = "default_ack_interval_ms")]
-    pub ack_interval_ms: u64,
-    /// How long a send waits for its writers.
-    #[serde(default = "default_timeout_ms")]
-    pub timeout_ms: u64,
-    /// Pending entries older than this are copied forward so old segments can be deleted.
-    #[serde(default = "default_relocate_after_secs")]
-    pub relocate_after_secs: u64,
-    /// Sealed segments below the low-water offset are deleted after this (topic
-    /// `message_expiry`, applied when the topic is created).
-    #[serde(default = "default_segment_expiry_secs")]
-    pub segment_expiry_secs: u64,
-    /// Segment size in MiB (applied when the topic is created): smaller segments are deleted
-    /// sooner after delivery on a quiet node.
-    #[serde(default = "default_segment_mib")]
-    pub segment_mib: u64,
-    /// Most memory for undelivered log records kept for reads, over all partitions, in MiB.
-    #[serde(default = "default_cache_mib")]
-    pub cache_mib: usize,
-}
-
-fn default_topic() -> String {
-    "mailbox".into()
-}
-const fn default_partitions() -> u32 {
-    4
-}
-const fn default_relocate_after_secs() -> u64 {
-    900
-}
-const fn default_segment_expiry_secs() -> u64 {
-    600
-}
-const fn default_segment_mib() -> u64 {
-    16
-}
-const fn default_cache_mib() -> usize {
-    64
-}
-const fn default_key_window_secs() -> u64 {
-    600
-}
-const fn default_key_interval_ms() -> u64 {
-    1_000
-}
-
-impl Validate for IggySettings {
-    fn validate(&self, v: &mut Validator) {
-        v.check(!self.addr.is_empty(), "addr", "must be host:port");
-        if let Some(d) = &self.tls_domain {
-            v.check(
-                songbird_types::dns::is_valid_host(d.as_bytes()),
-                "tls_domain",
-                "must be a DNS host name",
-            );
-        }
-        v.check(
-            (1..=1024).contains(&self.partitions),
-            "partitions",
-            "must be in 1..=1024",
-        );
-        v.check(
-            (1..=4096).contains(&self.max_batch),
-            "max_batch",
-            "must be in 1..=4096",
-        );
-        v.check(
-            (1..=1_000).contains(&self.ack_interval_ms),
-            "ack_interval_ms",
-            "must be in 1..=1000",
-        );
-        v.check(
-            (100..=60_000).contains(&self.timeout_ms),
-            "timeout_ms",
-            "must be in 100..=60000",
-        );
-        v.check(
-            (60..=7 * 24 * 3600).contains(&self.relocate_after_secs),
-            "relocate_after_secs",
-            "must be in 60..=604800",
-        );
-        // The low-water offset protects what is still needed; the expiry only delays deletion.
-        v.check(
-            (60..=24 * 3600).contains(&self.segment_expiry_secs),
-            "segment_expiry_secs",
-            "must be in 60..=86400",
-        );
-        v.check(
-            (1..=1024).contains(&self.segment_mib),
-            "segment_mib",
-            "must be in 1..=1024",
-        );
-        v.check(
-            (1..=65_536).contains(&self.cache_mib),
-            "cache_mib",
-            "must be in 1..=65536",
-        );
-        v.check(
-            self.key_dir.is_absolute(),
-            "key_dir",
-            "must be an absolute path",
-        );
-        v.check(
-            (50..=10_000).contains(&self.key_interval_ms),
-            "key_interval_ms",
-            "must be in 50..=10000",
-        );
-        v.check(
-            (60..=3_600).contains(&self.key_window_secs),
-            "key_window_secs",
-            "must be in 60..=3600",
         );
     }
 }
@@ -1199,8 +979,7 @@ mod tests {
             cert_chain: "chain.pem".into(),
             key: SecretRef::Env("KEY".into()),
             ca: "ca.pem".into(),
-            lease_ttl_ms: 3_000,
-            zone: String::new(),
+
             senders: senders.iter().map(|s| (*s).to_owned()).collect(),
         };
         let violations = |c: &ClusterSettings| {
@@ -1264,7 +1043,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_surreal_direct_is_a_native_development_trial_only() {
+    fn shared_surreal_direct_is_development_only() {
         let config = DEV.to_owned()
             + r#"
         [delivery.router]
@@ -1292,14 +1071,11 @@ mod tests {
         pass = {env="DB_PASS"}
         idempotency_secret = {env="IDEM"}
         "#;
-        #[cfg(feature = "compio-ws")]
         load(&config).unwrap();
-        #[cfg(not(feature = "compio-ws"))]
-        assert!(load(&config).is_err());
         assert!(load(&config.replace(r#""surrealdb""#, r#""memory""#)).is_err());
         for deployed in ["production", "staging"] {
             let err = load(&config.replace(r#""dev""#, &format!(r#""{deployed}""#))).unwrap_err();
-            assert!(err.contains("must be iggy"), "{err}");
+            assert!(err.contains("no production mailbox"), "{err}");
         }
     }
 

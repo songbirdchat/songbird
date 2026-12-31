@@ -1,4 +1,11 @@
+> **Development branch. Production delivery is disabled.** Only memory and SurrealDB
+> are available for development. The [FoundationDB trial](trials/fdb-mailbox/README.md)
+> needs client enrollment, offline reads, deletion and recovery validation before cutover.
+> Keep existing deployments on their current release. No migration runs on startup.
+> Earlier reports and recorded benchmarks describe the software at the time of each run.
+
 <p align="center">
+
   <img src="design/icon/songbird-512.png" width="92" height="92" alt="">
 </p>
 
@@ -49,7 +56,7 @@ cargo xtask server-fields
 ```
 
 For integration tests, install Docker with Compose or Podman with a Compose provider.
-The local stack includes SurrealDB, Iggy, Valkey, RustFS, and LiveKit.
+The local stack includes SurrealDB, Valkey, RustFS, and LiveKit.
 
 ```sh
 cargo xtask compose up

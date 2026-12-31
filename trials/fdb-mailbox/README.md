@@ -1,8 +1,7 @@
 # The mailbox on FoundationDB
 
-A trial: the server's [`Mailbox`](../../crates/mailbox/src/lib.rs) trait on FoundationDB, to compare
-with the Iggy mailbox the server uses. Nothing in the server depends on it. The results are in the
-[report](../../docs/reports/2026-12-30-server-latency.md#the-mailbox-on-foundationdb).
+Standalone implementation of the [mailbox contract](../../crates/mailbox/src/lib.rs).
+The delivery service does not depend on this trial.
 
 - [`layout.rs`](src/layout.rs): every key and value.
 - [`writer.rs`](src/writer.rs): stores sends, one transaction per batch.
@@ -30,7 +29,6 @@ FDB_DATA_DIR=/var/fdb/data cargo test --release --test files -- --nocapture
 FDBSERVER=/usr/sbin/fdbserver FDBCLI=/usr/bin/fdbcli cargo test --test kill -- --nocapture
 STORE=fdb SENDERS=64 SECS=6 WRITERS=16 cargo run --release
 STORE=none cargo run --release   # what the locks alone cost
-STORE=iggy IGGY_ADDR=127.0.0.1:8090 IGGY_PASS=... SENDERS=64 SECS=6 cargo run --release
 ```
 
 `kill` starts three FoundationDB processes of its own on ports 4710 to 4712 and kills each in turn.
@@ -42,8 +40,6 @@ separately. A positive `BACKLOG` selects this test instead of the timed send loo
 
 ```sh
 export DEVICES=128 READERS=32 BACKLOG=160 SIZE=4096 PAGE=256 ACK_MS=50
-STORE=iggy IGGY_CACHE_MIB=64 cargo run --release
-STORE=iggy IGGY_CACHE_MIB=256 cargo run --release
 STORE=fdb cargo run --release
 ```
 
@@ -59,9 +55,6 @@ Allow memory for a copy of the entire backlog in the benchmark client.
 - `all_drained_us` includes scheduling and one final empty read per device.
   `all_empty_us` measures from the same start until every pending count reads zero. This includes
   polling overhead and says nothing about when old disk bytes disappear.
-- `IGGY_CACHE_MIB` limits the adapter's sealed records. The benchmark defaults to 256 MiB,
-  delivery to 64 MiB. The broker and OS may still cache reads.
-
 See the [comparison and limitations](../../docs/reports/2026-12-31-mailbox.md).
 
 ## Compare fan-out
@@ -74,17 +67,16 @@ benchmark changes can run independently of the writer change.
 ```sh
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 cargo build --release --locked
-export DEVICES=10000 SECS=3 ACK_MS=50 CYCLE=1 CHECK_ALL=1 WRITERS=32 IGGY_CACHE_MIB=64
+export DEVICES=10000 SECS=3 ACK_MS=50 CYCLE=1 CHECK_ALL=1 WRITERS=32
 export SEED=865201 SENDERS=16 RECIPIENTS=1000 SHARED=1 SIZE=4096 GROUPS_FIXED=10
 STORE=fdb target/release/songbird-trial-fdb-mailbox
-STORE=iggy target/release/songbird-trial-fdb-mailbox
 ```
 
 - `GROUPS_FIXED=0` draws a new set of distinct devices per send. A positive value partitions
   the first `GROUPS_FIXED * RECIPIENTS` devices into disjoint sets. Each sender always targets
   the set given by its index modulo `GROUPS_FIXED`. Use 1 for a single busy set.
 - `SHUFFLE_GROUPS=1` shuffles the active devices once before forming fixed sets. This avoids
-  forcing every five consecutive device IDs to touch all four Iggy partitions.
+  always testing contiguous recipients.
 - `SEED` repeats the choices per sender. The duration is fixed, so the number of completed sends
   and their interleaving vary. The mailbox prefix, device keys and server secrets remain fresh.
 - `CHECK_ALL=1` with `CYCLE=1` checks the returned sequences and waits up to 30 seconds for
@@ -96,18 +88,14 @@ STORE=iggy target/release/songbird-trial-fdb-mailbox
 
 ## Replicated mailbox traffic
 
-Use only disposable stores. Start a triple FoundationDB cluster and three Iggy 0.10
-brokers in one VSR cluster with the default replication factor set to all. Give the
-two Iggy delivery instances an isolated Valkey for leases. The test generates a private
-CA, two delivery identities, an isolated stream, temporary key directories and a new
-FoundationDB prefix. It shuts down both instances before deleting the stream on success.
-Run the binary from this directory after building as above. Supply `FDB_CLUSTER_FILE`,
-`IGGY_ADDR`, `IGGY_PASS` and `VALKEY_URL` in the environment.
+Use a disposable cluster. Supply `FDB_CLUSTER_FILE` and check redundancy and
+replication health before and after each run. Each run writes a fresh prefix.
+`TRACE_PHASES=1` buffers up to one million transaction attempts in memory and
+emits CSV rows after the run. See the [tail study](../../docs/reports/2026-12-31-tail.md).
 
 ```sh
-export MIX=1 DEVICES=4096 SECS=120 RATE=120 SEED=865201 IGGY_CACHE_MIB=64
+export MIX=1 DEVICES=4096 SECS=120 RATE=120 SEED=865201
 STORE=fdb target/release/songbird-trial-fdb-mailbox
-STORE=iggy target/release/songbird-trial-fdb-mailbox
 ```
 
 - Two mailbox instances alternate sends. The device reads from one instance and the
@@ -130,7 +118,7 @@ STORE=iggy target/release/songbird-trial-fdb-mailbox
   the first and last verified envelope scheduled during that outage. Online means
   online at the scheduled send time, even if a disconnect intervenes.
 - A PASS requires contiguous sequences, matching bytes, successful replays and empty
-  mailboxes after ACKs. Verify the Iggy replica lines and the final exit code too.
+  mailboxes after ACKs.
   Record FoundationDB replication health with fdbcli before and after each run.
   This is a synthetic mailbox workload. It exercises fetches for online recipients
   too. The live WebSocket fast path is measured separately.
@@ -161,7 +149,7 @@ STORE=fdb target/release/songbird-trial-fdb-mailbox
   The mixed workload generator runs on Tokio in both cases. Its direct fetch
   calls execute on the generator. The separate socket test exercises the
   actual delivery session executor. These options apply to SurrealDB and
-  FoundationDB. Use the existing Iggy harness for that SDK.
+  FoundationDB.
 - The full socket fixture uses the same eight client pairs and checks acceptance,
   exact bytes, sequence numbers, routing counters and an empty mailbox after ACKs.
   Export `SONGBIRD_TEST_VALKEY` with the isolated Valkey URL. Set
@@ -180,8 +168,7 @@ SONGBIRD_TEST_COMPIO=1 cargo test --release --locked -p songbird-mailbox --featu
 ```
 
 The default delivery binary can run Compio for direct routing with the shared
-development SurrealDB store and no request gate. The production requirements
-for Iggy and policy checks are unchanged. The FoundationDB fixture registers
+development SurrealDB store and no request gate. Production startup is disabled. The FoundationDB fixture registers
 device keys before timing. A shipping client still needs enrollment and
 offline envelope opening. Neither a test client nor the mixed workload is a
 production migration path.

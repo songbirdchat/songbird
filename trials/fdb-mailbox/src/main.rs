@@ -1,15 +1,12 @@
-//! Runs the workload of `bench/stores` on the FoundationDB mailbox or, for comparison, on the
-//! server's Iggy one: the same code, client machine and envelopes.
+//! FoundationDB mailbox workload and SurrealDB comparison.
 //!
 //! ```text
 //! STORE=fdb  FDB_CLUSTER_FILE=/etc/foundationdb/fdb.cluster SENDERS=64 SECS=8 fdb-bench
-//! STORE=iggy IGGY_ADDR=127.0.0.1:8090 IGGY_PASS=... SENDERS=64 SECS=8 fdb-bench
 //! STORE=none fdb-bench   # what the locks alone cost
 //! ```
 
 mod mixed;
 mod reconnect;
-mod replicated;
 
 #[allow(dead_code)]
 #[path = "../../../bench/stores/src/workload.rs"]
@@ -33,20 +30,6 @@ async fn main() {
             }
         }
         "surreal" if mixed => surreal().await,
-        "iggy" if mixed => replicated::iggy().await,
-        "iggy" if reconnect => {
-            workload::with_iggy(async |m| {
-                let stats = m.stats();
-                reconnect::run(m).await;
-                println!(
-                    "  cache_mib={} log_reads={}",
-                    setting("IGGY_CACHE_MIB", 256),
-                    stats.reads.load(std::sync::atomic::Ordering::Relaxed)
-                );
-            })
-            .await;
-        }
-        "iggy" => workload::run_iggy().await,
         "fdb" => {
             use songbird_trial_fdb_mailbox::timing;
             let trace = setting("TRACE_PHASES", 0) == 1;

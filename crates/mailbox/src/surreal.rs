@@ -529,7 +529,7 @@ impl Mailbox for SurrealMailbox {
     }
 
     /// Development backend: the writer's cached counters are not dropped, so a later send to a
-    /// forgotten device would continue its `seq`; deployments use Iggy.
+    /// forgotten device would continue its `seq`.
     fn forget(
         &self,
         devices: &[DeviceId],

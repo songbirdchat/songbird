@@ -1,15 +1,13 @@
 # Stored messages that only the device can open
 
 Status: **proposed**, built and tested in the [FoundationDB trial](../../trials/fdb-mailbox/README.md)
-only. The server, the protocol and the apps are unchanged: today's key store stays until this is
-decided.
+only. Shipping clients still need enrollment and offline opening.
 
-## The promise today
+## Requirement
 
-Someone who takes the server's disks and keys cannot open a message that was delivered
-([threat model](../THREAT_MODEL.md)). The Iggy mailbox seals each message with its own key and
-destroys that key about a second after the ACK. This needs the key store, an owner for each part of
-it, and copies on two more nodes. Until the ACK, the server can take its own seal off.
+An attacker with server disks and keys must be unable to recover delivered
+messages. The development stores do not meet that requirement. The former
+backend destroyed per-message keys after ACK, requiring replicated key stores.
 
 On FoundationDB, deleting a message is not enough: 50 of 50 deleted rows were still in its files
 49 seconds after the ACK, when the test stopped looking (an idle server, one run).
@@ -54,7 +52,6 @@ server cannot read in any row.
 - **X25519 alone.** 32 bytes instead of 1,120 for each chain. An old copy of the disks would then open
   to a future quantum computer, which today's symmetric keys do not allow.
 
-This does not depend on FoundationDB: it would replace the key store on Iggy too.
 
 ## What it costs
 

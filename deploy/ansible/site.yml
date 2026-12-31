@@ -4,6 +4,10 @@
   hosts: all
   become: true
   pre_tasks:
+    - name: Stop before changing any hosts during mailbox migration
+      ansible.builtin.fail:
+        msg: "No production mailbox is enabled on this branch. Keep the previous deployment and its data."
+      tags: [always]
     - name: Load credentials before provisioning
       ansible.builtin.import_role:
         name: secrets

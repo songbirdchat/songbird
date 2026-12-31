@@ -1,6 +1,6 @@
 [package]
 name = "songbird-mailbox"
-description = "Per-device mailboxes: store with per-device seq, fetch_after, ack_up_to, 30-day expiry. In memory, SurrealDB, Apache Iggy."
+description = "Per-device mailboxes: store with per-device seq, fetch_after, ack_up_to, 30-day expiry. In memory, SurrealDB."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,15 +13,8 @@ compio-rpc = ["dep:compio", "songbird-surreal/compio-rpc"]
 [dependencies]
 compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling", "rustls"], optional = true }
 songbird-delivery-rules.workspace = true
-redis.workspace = true
-songbird-link.workspace = true
-songbird-router.workspace = true
 futures-util = { workspace = true, features = ["async-await-macro"] }
 songbird-surreal.workspace = true
-songbird-valkey.workspace = true
-iggy.workspace = true
-rustls.workspace = true
-secrecy.workspace = true
 songbird-types.workspace = true
 aws-lc-rs.workspace = true
 getrandom.workspace = true
@@ -31,8 +24,6 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
-tracing-subscriber.workspace = true
-rcgen.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 

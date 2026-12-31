@@ -10,6 +10,11 @@
   serial: 1
   max_fail_percentage: 0
   any_errors_fatal: true
+  pre_tasks:
+    - name: Stop before changing any hosts during mailbox migration
+      ansible.builtin.fail:
+        msg: "No production mailbox is enabled on this branch. Keep the previous deployment and its data."
+      tags: [always]
   roles:
     - secrets
   tasks:

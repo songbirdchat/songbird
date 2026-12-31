@@ -50,7 +50,6 @@ def render(root, count, environment, invalid=None, router="valkey"):
             "moderation_public_key": "09" + "00" * 31,
             "support_public_key": "09" + "00" * 31,
             "livekit_api_key": "example",
-            "iggy_user": "iggy",
             "push_apns_team_id": "ABCDE12345",
             "push_apns_key_id": "ABCDE12345",
             "backup_s3_bucket": "example-journal",
@@ -94,7 +93,6 @@ def render(root, count, environment, invalid=None, router="valkey"):
             "ansible.builtin.assert": {
                 "that": [
                     "mounts | select('search', ':/run/songbird/secrets:ro$') | list == ['/etc/songbird/secrets/' ~ item ~ ':/run/songbird/secrets:ro']",
-                    "('/var/lib/songbird/mailbox-keys:/var/lib/songbird/mailbox-keys:rw' in mounts) == (item == 'delivery')",
                 ]
             },
             "vars": {"mounts": volumes},
@@ -179,10 +177,15 @@ def render(root, count, environment, invalid=None, router="valkey"):
                     assert paths == allowed, (service, paths ^ allowed)
                 assert "fixture" not in path.read_text()
                 assert service in cfg, f"{host} lacks [{service}]"
-                subprocess.run(
+                result = subprocess.run(
                     [BIN / f"songbird-{service}", "--config", path, "--check-config"],
-                    check=True,
+                    capture_output=True, text=True,
                 )
+                if service == "delivery":
+                    # The explicit disabled backend must fail closed on this branch.
+                    assert result.returncode != 0 and "disabled" in result.stderr, result.stderr
+                else:
+                    result.check_returncode()
                 configs[service].append(cfg[service])
     expected = {
         (h["private_ip"] + ":9212", "delivery." + h["fqdn"])
@@ -212,8 +215,9 @@ def render(root, count, environment, invalid=None, router="valkey"):
         )
         assert api["calls"]["secret"] == configs["calls"][0]["livekit"]["secret"]
         for d in configs["delivery"]:
-            for k in ("stream", "topic", "partitions", "idempotency_secret"):
-                assert api["send"][k] == d["mailbox"]["iggy"][k]
+            assert d["mailbox"]["backend"] == "disabled"
+            assert any(n["addr"] == d["cluster"]["link_advertise"]
+                       and n["name"] == d["cluster"]["node_name"] for n in api["send"]["nodes"])
             assert d["router"]["backend"] == api["send"]["router"] == router
             assert ("direct" in d["router"]) == (router == "direct")
             assert d["router"]["valkey"]["addr"] == api["send"]["valkey"]["addr"]

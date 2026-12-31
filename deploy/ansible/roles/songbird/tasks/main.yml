@@ -15,15 +15,6 @@
     songbird_reload: []
     songbird_services: "{{ group_names | map('extract', songbird_services_by_role) | select('defined') | flatten | unique }}"
 
-- name: Persistent local partition key stores for the delivery replica
-  ansible.builtin.file:
-    path: /var/lib/songbird/mailbox-keys
-    state: directory
-    owner: "{{ tls_owner_uid.delivery }}"
-    group: "{{ tls_owner_uid.delivery }}"
-    mode: "0700"
-  when: "'delivery' in songbird_services"
-
 - name: Install per-service secrets
   ansible.builtin.include_tasks: credentials.yml
   loop: "{{ songbird_services | intersect(songbird_secret_files.keys() | list) }}"
@@ -78,8 +69,7 @@
       {{ ['/etc/songbird/' ~ item ~ '.toml:/etc/songbird/config.toml:ro',
           songbird_pki_dir ~ '/' ~ item ~ ':/etc/songbird/tls:ro']
          + (['/etc/songbird/secrets/push:/run/songbird/secrets:ro'] if item == 'push' else [])
-         + (['/etc/songbird/secrets/' ~ item ~ ':/run/songbird/secrets:ro'] if item != 'push' else [])
-         + (['/var/lib/songbird/mailbox-keys:/var/lib/songbird/mailbox-keys:rw'] if item == 'delivery' else []) }}
+         + (['/etc/songbird/secrets/' ~ item ~ ':/run/songbird/secrets:ro'] if item != 'push' else []) }}
     labels:
       songbird.version: "{{ songbird_version }}"
   loop: "{{ songbird_services }}"

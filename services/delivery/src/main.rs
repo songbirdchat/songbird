@@ -8,15 +8,13 @@ use std::time::Duration;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject as _;
 use songbird_delivery::config::{
-    ClusterSettings, IggySettings, MailboxBackend, RouterBackend, SurrealSettings,
-    ValkeyRouterSettings,
+    ClusterSettings, MailboxBackend, RouterBackend, SurrealSettings, ValkeyRouterSettings,
 };
 use songbird_delivery::{
     DeliveryConfig, DeliveryMetrics, DeliverySettings, Directory, Pusher, Shared, server,
 };
 use songbird_link::LinkTls;
 use songbird_mailbox::AnyMailbox;
-use songbird_mailbox::iggy::{ClusterConfig, IggyConfig, IggyConnection, IggyMailbox};
 use songbird_mailbox::memory::MemoryMailbox;
 use songbird_mailbox::surreal::{SurrealConfig, SurrealMailbox};
 use songbird_router::direct::{self, Address, DirectRouter};
@@ -91,27 +89,6 @@ fn router_config(s: &ValkeyRouterSettings) -> Result<ValkeyRouterConfig, BoxErro
     })
 }
 
-/// Resolves cluster mode: node link TLS and the lease store (the router's Valkey).
-fn cluster_config(
-    c: &ClusterSettings,
-    valkey: &ValkeyRouterSettings,
-) -> Result<ClusterConfig, BoxError> {
-    let link_tls = link_tls(c)?;
-    let conn = valkey_conn(valkey)?;
-    Ok(ClusterConfig {
-        node_name: c.node_name.clone(),
-        link_listen: c.link_listen,
-        link_advertise: c.link_advertise,
-        link_tls,
-        valkey_url: conn.url,
-        valkey_tls_ca_pem: conn.tls_ca_pem,
-        valkey_tls_client: conn.tls_client,
-        lease_ttl: Duration::from_millis(c.lease_ttl_ms),
-        zone: c.zone.clone(),
-        senders: c.senders.clone(),
-    })
-}
-
 /// The router chosen by configuration, resolved before anything listens.
 enum Route {
     Local,
@@ -132,21 +109,13 @@ fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
                 .as_ref()
                 .ok_or("router.direct is required")?;
             let members_key = match d.mailbox.backend {
-                MailboxBackend::Iggy => {
-                    let i = d.mailbox.iggy.as_ref().ok_or("mailbox.iggy is required")?;
-                    direct::members_key(&i.stream, &i.topic)
-                }
                 MailboxBackend::Surrealdb => {
                     let db = d
                         .mailbox
                         .surrealdb
                         .as_ref()
                         .ok_or("mailbox.surrealdb is required")?;
-                    format!(
-                        "songbird-surreal:{}:{}:routes",
-                        hex::encode(&db.namespace),
-                        hex::encode(&db.database)
-                    )
+                    direct::members_key(&db.namespace, &db.database)
                 }
                 MailboxBackend::Memory => {
                     return Err("direct routing requires a shared mailbox".into());
@@ -184,7 +153,6 @@ fn link_tls(c: &ClusterSettings) -> Result<LinkTls, BoxError> {
 enum Store {
     Memory,
     Surreal(Box<SurrealConfig>),
-    Iggy(Box<IggyConfig>),
 }
 
 impl std::fmt::Debug for Delivery {
@@ -199,46 +167,6 @@ fn idempotency_secret(r: &songbird_types::SecretRef) -> Result<[u8; 32], BoxErro
     hex::decode_to_slice(secret_hex.expose().trim(), &mut out)
         .map_err(|_| "idempotency_secret must be 64 hex characters")?;
     Ok(out)
-}
-
-/// Resolves the Iggy settings (secrets) at startup, before anything listens.
-fn iggy_config(
-    s: &IggySettings,
-    max_per_device: usize,
-    generation: u64,
-) -> Result<IggyConfig, BoxError> {
-    let connection = IggyConnection {
-        addr: s.addr.clone(),
-        tls_domain: s.tls_domain.clone(),
-        tls_ca_file: s
-            .tls_ca
-            .as_ref()
-            .map(|p| p.to_str().map(str::to_owned).ok_or("tls_ca must be UTF-8"))
-            .transpose()?,
-        user: s.user.clone(),
-        pass: s.pass.resolve()?.expose().to_owned(),
-    };
-    let mut cfg = IggyConfig::new(
-        connection,
-        idempotency_secret(&s.idempotency_secret)?,
-        s.key_dir.clone(),
-        idempotency_secret(&s.master_key).map_err(|_| "master_key must be 64 hex characters")?,
-    );
-    cfg.key_window = Duration::from_secs(s.key_window_secs);
-    cfg.key_interval = Duration::from_millis(s.key_interval_ms);
-    cfg.stream.clone_from(&s.stream);
-    cfg.topic.clone_from(&s.topic);
-    cfg.partitions = s.partitions;
-    cfg.max_batch = s.max_batch;
-    cfg.max_per_device = u64::try_from(max_per_device).unwrap_or(u64::MAX);
-    cfg.ack_interval = Duration::from_millis(s.ack_interval_ms);
-    cfg.timeout = Duration::from_millis(s.timeout_ms);
-    cfg.relocate_after = Duration::from_secs(s.relocate_after_secs);
-    cfg.segment_expiry = Duration::from_secs(s.segment_expiry_secs);
-    cfg.segment_bytes = s.segment_mib.saturating_mul(1 << 20);
-    cfg.cache_bytes = s.cache_mib.saturating_mul(1 << 20);
-    cfg.store_generation = generation;
-    Ok(cfg)
 }
 
 /// Resolves the SurrealDB settings (secrets, CA) at startup, before anything listens.
@@ -306,19 +234,6 @@ impl Service for Delivery {
                     .ok_or("mailbox.surrealdb is required")?;
                 Store::Surreal(Box::new(surreal_config(s, d.mailbox.max_per_device)?))
             }
-            MailboxBackend::Iggy => {
-                let s = d.mailbox.iggy.as_ref().ok_or("mailbox.iggy is required")?;
-                let mut cfg = iggy_config(s, d.mailbox.max_per_device, d.mailbox.store_generation)?;
-                if let Some(c) = &d.cluster {
-                    let valkey = d
-                        .router
-                        .valkey
-                        .as_ref()
-                        .ok_or("cluster needs router.valkey")?;
-                    cfg.cluster = Some(cluster_config(c, valkey)?);
-                }
-                Store::Iggy(Box::new(cfg))
-            }
         };
         let route = route(&d)?;
         let registry = d
@@ -369,15 +284,12 @@ impl Service for Delivery {
     )]
     async fn run(self, mut ctx: Ctx) -> Result<(), BoxError> {
         let runtime = self.settings.runtime;
-        // The mailbox runs on its own multi-thread runtime: each Iggy partition's writer
-        // gets a thread, apart from the delivery cores and from this control thread.
-        // The Iggy SDK and request gate require Tokio. Never enter their executor
-        // from the native path or dispatch a session operation to their pool.
+        // The request gate and the brokered router require the legacy executor.
         let native = cfg!(feature = "compio-ws")
             && self.settings.router.backend == RouterBackend::Direct
             && matches!(self.store, Store::Surreal(_))
             && self.settings.requests.is_none();
-        let storage_threads = runtime.storage_thread_count(&self.settings.mailbox);
+        let storage_threads = runtime.storage_thread_count();
         let storage = StorageRuntime(if native {
             None
         } else {
@@ -465,6 +377,24 @@ impl Service for Delivery {
                 Some((gate, r.limits.max_broadcast_accounts))
             }
             _ => None,
+        };
+        let mailbox = Arc::new(mailbox);
+        let submission = if let Some(c) = &self.settings.cluster
+            && c.senders.iter().any(|s| s == "api.")
+        {
+            let handler =
+                songbird_send::submit::handler(mailbox.clone(), self.settings.limits.limits());
+            let listener = tokio::net::TcpListener::bind(c.link_listen).await?;
+            Some(tokio::spawn(songbird_link::serve(
+                listener,
+                link_tls(c)?,
+                "api.".into(),
+                handler,
+                Arc::default(),
+                stop_rx.clone(),
+            )))
+        } else {
+            None
         };
         let mut shared = Shared::new(
             self.settings,
@@ -597,41 +527,26 @@ impl Service for Delivery {
         }
         let serve = tokio::task::spawn_blocking(move || workers.join());
         ctx.health.set_ready(true);
-        // A fenced Iggy writer (another node took the partitions over) makes this node unready.
-        let watch_shared = shared.clone();
-        let health = ctx.health.clone();
-        let watcher = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(1));
-            loop {
-                tick.tick().await;
-                if let AnyMailbox::Iggy(m) = &watch_shared.mailbox
-                    && !m.is_healthy()
-                {
-                    tracing::error!("mailbox writer fenced; marking not ready");
-                    health.set_ready(false);
-                    return;
-                }
-            }
-        });
         ctx.shutdown().await;
-        watcher.abort();
         #[cfg(feature = "compio-ws")]
         drop(compio_stop);
         let _ = stop_tx.send(true);
         let panicked = serve.await?;
         let _ = served_tx.send(true);
-        for t in [pusher_task, follower, listener, internal, standings_task]
-            .into_iter()
-            .flatten()
+        for t in [
+            pusher_task,
+            follower,
+            listener,
+            internal,
+            submission,
+            standings_task,
+        ]
+        .into_iter()
+        .flatten()
         {
             let _ = t.await;
         }
         shared.router.leave().await;
-        // Cluster mode: key stores written and replicated, leases released, so the standbys take
-        // over at once instead of after a lease period.
-        if let AnyMailbox::Iggy(m) = &shared.mailbox {
-            m.shutdown().await;
-        }
         drop(shared);
         drop(storage);
         if panicked > 0 {
@@ -694,7 +609,7 @@ async fn start_pusher(
 /// The worker's device link.
 async fn start_internal(
     (tls, listen): (LinkTls, std::net::SocketAddr),
-    shared: Arc<Shared<AnyMailbox, AnyRouter>>,
+    shared: Arc<Shared<Arc<AnyMailbox>, AnyRouter>>,
     stop: watch::Receiver<bool>,
 ) -> Result<tokio::task::JoinHandle<()>, BoxError> {
     let listener = tokio::net::TcpListener::bind(listen).await?;
@@ -729,11 +644,6 @@ async fn open_mailbox(
             let m = SurrealMailbox::connect(*cfg).await?;
             tracing::info!("surrealdb mailbox connected");
             AnyMailbox::Surreal(m)
-        }
-        Store::Iggy(cfg) => {
-            let m = IggyMailbox::connect(*cfg).await?;
-            tracing::info!("iggy mailbox connected and replayed");
-            AnyMailbox::Iggy(m)
         }
         Store::Memory => AnyMailbox::Memory(MemoryMailbox::new(max_per_device, generation)),
     })

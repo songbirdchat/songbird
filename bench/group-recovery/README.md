@@ -28,7 +28,7 @@ before any maintenance. A passing database test alone does not authorize a reset
 
 ## Default client and server
 
-Use the FFI job's disposable stack environment, including Iggy, LiveKit,
+Use the FFI job's disposable stack environment, including SurrealDB, LiveKit,
 the test credentials and the matching local WebRTC build. From the root run
 
 ```sh
