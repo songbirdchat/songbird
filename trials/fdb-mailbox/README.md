@@ -34,3 +34,32 @@ STORE=iggy IGGY_ADDR=127.0.0.1:8090 IGGY_PASS=... SENDERS=64 SECS=6 cargo run --
 ```
 
 `kill` starts three FoundationDB processes of its own on ports 4710 to 4712 and kills each in turn.
+
+## Reconnect with a backlog
+
+Use disposable stores. From this directory, with the connection settings above, run each line
+separately. A positive `BACKLOG` selects this test instead of the timed send loop.
+
+```sh
+export DEVICES=128 READERS=32 BACKLOG=160 SIZE=4096 PAGE=256 ACK_MS=50
+STORE=iggy IGGY_CACHE_MIB=64 cargo run --release
+STORE=iggy IGGY_CACHE_MIB=256 cargo run --release
+STORE=fdb cargo run --release
+```
+
+[The workload](src/reconnect.rs) fills each device sequentially with random single-device sends,
+retrying its first send once. Up to `READERS` devices fill in parallel. Once all are full it drains
+up to `READERS` at a time, verifies every sequence and byte, and ACKs each page. A failed operation,
+a wrong result or a mailbox still pending after the 30 s verification window fails the run.
+Allow memory for a copy of the entire backlog in the benchmark client.
+
+- `fetch` times each nonempty mailbox read. `first_page` includes verifying the first page.
+  `device_drain` runs through the final ACK submission. Both device timings include the trial's
+  chain lookup once at reconnect and opening messages on the simulated phone.
+- `all_drained_us` includes scheduling and one final empty read per device.
+  `all_empty_us` measures from the same start until every pending count reads zero. This includes
+  polling overhead and says nothing about when old disk bytes disappear.
+- `IGGY_CACHE_MIB` limits the adapter's sealed records. The benchmark defaults to 256 MiB,
+  delivery to 64 MiB. The broker and OS may still cache reads.
+
+See the [comparison and limitations](../../docs/reports/2026-12-31-mailbox.md).

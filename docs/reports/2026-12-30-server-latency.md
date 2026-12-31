@@ -63,6 +63,10 @@ of order.
 
 ## The mailbox on FoundationDB
 
+The [follow-up comparison](2026-12-31-mailbox.md) measures reconnects and retries with the
+device locks enabled. The table below times the original store call. Its ACKs are queued without
+fetching the messages, and the sample of pending counts cannot verify every deletion.
+
 FoundationDB 7.3.79 (one process, `single`, `ssd-redwood-1`) and Iggy 0.10.0 (two shards, a 512 MiB
 pool, four partitions) with the server's own Iggy mailbox. Both fsync before they confirm a send,
 seal every envelope and remember idempotency keys. The same client ran the

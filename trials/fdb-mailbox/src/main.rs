@@ -7,6 +7,8 @@
 //! STORE=none fdb-bench   # what the locks alone cost
 //! ```
 
+mod reconnect;
+
 #[allow(dead_code)]
 #[path = "../../../bench/stores/src/workload.rs"]
 mod workload;
@@ -20,24 +22,43 @@ use workload::{env, random_secret, setting};
 
 #[tokio::main(worker_threads = 4)]
 async fn main() {
+    let reconnect = setting("BACKLOG", 0) > 0;
     match env("STORE").as_str() {
         "none" => {
             for (what, mean) in songbird_trial_fdb_mailbox::lock::costs(5_000).expect("keys") {
                 println!("{what}: {mean:.1?}");
             }
         }
+        "iggy" if reconnect => {
+            workload::with_iggy(async |m| {
+                let stats = m.stats();
+                reconnect::run(m).await;
+                println!(
+                    "  cache_mib={} log_reads={}",
+                    setting("IGGY_CACHE_MIB", 256),
+                    stats.reads.load(std::sync::atomic::Ordering::Relaxed)
+                );
+            })
+            .await;
+        }
         "iggy" => workload::run_iggy().await,
         "fdb" => {
-            let prefix = format!("bench{}", std::process::id()).into_bytes();
+            let prefix =
+                format!("bench{}/", DeviceId::random().unwrap().to_hex_unredacted()).into_bytes();
             let mut cfg = FdbConfig::new(env("FDB_CLUSTER_FILE"), prefix, random_secret());
             cfg.writers = setting("WRITERS", 32) as usize;
             cfg.max_batch = setting("MAX_BATCH", 256) as usize;
+            cfg.ack_interval = std::time::Duration::from_millis(setting("ACK_MS", 50));
             cfg.max_per_device = 1_000_000;
             let m = Arc::new(FdbMailbox::connect(cfg).expect("foundationdb"));
-            workload::run_after(Arc::clone(&m), async |devices| {
-                give_keys(&m, &devices).await
-            })
-            .await;
+            if reconnect {
+                reconnect::run(Arc::clone(&m)).await;
+            } else {
+                workload::run_after(Arc::clone(&m), async |devices| {
+                    give_keys(&m, &devices).await
+                })
+                .await;
+            }
             let stats = m.stats();
             let read =
                 |n: &std::sync::atomic::AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);

@@ -213,6 +213,11 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
 
 /// The production mailbox (crates/mailbox/src/iggy) on a stream of its own.
 pub async fn run_iggy() {
+    with_iggy(run).await;
+}
+
+/// Run a workload on the same production adapter, then remove its stream.
+pub async fn with_iggy(test: impl AsyncFnOnce(Arc<songbird_mailbox::iggy::IggyMailbox>)) {
     let connection = songbird_mailbox::iggy::IggyConnection {
         addr: env("IGGY_ADDR"),
         tls_domain: None,
@@ -231,13 +236,13 @@ pub async fn run_iggy() {
     cfg.max_batch = setting("MAX_BATCH", 256) as usize;
     cfg.max_per_device = 1_000_000;
     cfg.ack_interval = Duration::from_millis(setting("ACK_MS", 50));
-    cfg.cache_bytes = 256 << 20;
+    cfg.cache_bytes = setting("IGGY_CACHE_MIB", 256) as usize * (1 << 20);
     let stream = cfg.stream.clone();
     let admin = cfg.connection.client().await.unwrap();
     let m = songbird_mailbox::iggy::IggyMailbox::connect(cfg)
         .await
         .unwrap();
-    run(Arc::new(m)).await;
+    test(Arc::new(m)).await;
     // Free the space (tmpfs runs fill gigabytes).
     use iggy::prelude::StreamClient as _;
     let _ = admin
