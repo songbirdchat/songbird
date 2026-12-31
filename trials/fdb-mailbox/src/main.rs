@@ -32,6 +32,7 @@ async fn main() {
                 println!("{what}: {mean:.1?}");
             }
         }
+        "surreal" if mixed => surreal().await,
         "iggy" if mixed => replicated::iggy().await,
         "iggy" if reconnect => {
             workload::with_iggy(async |m| {
@@ -56,16 +57,25 @@ async fn main() {
             if !mixed {
                 cfg.max_per_device = 1_000_000;
             }
-            let peer = mixed.then(|| Arc::new(FdbMailbox::connect(cfg.clone()).unwrap()));
-            let m = Arc::new(FdbMailbox::connect(cfg).expect("foundationdb"));
-            if let Some(peer) = peer {
+            let connect = if setting("COMP_IO", 0) == 1 {
+                FdbMailbox::connect_compio
+            } else {
+                FdbMailbox::connect
+            };
+            let peer = (mixed && setting("MIX_NODES", 2) == 2)
+                .then(|| Arc::new(connect(cfg.clone()).unwrap()));
+            let m = Arc::new(connect(cfg).expect("foundationdb"));
+            if mixed {
+                let peer = peer.unwrap_or_else(|| m.clone());
                 mixed::run([m.clone(), peer.clone()]).await;
-                println!(
-                    "peer_retries={}",
-                    peer.stats()
-                        .retries
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                );
+                if !Arc::ptr_eq(&m, &peer) {
+                    println!(
+                        "peer_retries={}",
+                        peer.stats()
+                            .retries
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    );
+                }
             } else if reconnect {
                 reconnect::run(Arc::clone(&m)).await;
             } else {
@@ -112,4 +122,56 @@ async fn give_keys(m: &Arc<FdbMailbox>, devices: &[DeviceId]) {
         devices.len(),
         began.elapsed()
     );
+}
+
+async fn surreal() {
+    use songbird_mailbox::surreal::{SurrealConfig, SurrealMailbox};
+    use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+    let addr = env("SURREAL_ADDR");
+    let cfg = SurrealConfig {
+        rpc: songbird_surreal::Config {
+            host: addr.split(':').next().unwrap().into(),
+            addr,
+            tls: None,
+            user: "root".into(),
+            pass: env("SURREAL_PASS"),
+            namespace: "bench".into(),
+            database: format!("d{}", DeviceId::random().unwrap().to_hex_unredacted()),
+            timeout: Duration::from_secs(30),
+            max_message_bytes: 64 << 20,
+        },
+        max_batch: setting("MAX_BATCH", 256) as usize,
+        max_wait: Duration::from_micros(setting("WAIT_US", 0)),
+        max_per_device: 10_000,
+        ack_interval: Duration::from_millis(setting("ACK_MS", 50)),
+        idempotency_secret: random_secret(),
+    };
+    let native = setting("COMP_IO", 0) == 1;
+    let connect = async |config| {
+        if native {
+            SurrealMailbox::connect_compio(config).await
+        } else {
+            SurrealMailbox::connect(config).await
+        }
+    };
+    let a = Arc::new(connect(cfg.clone()).await.unwrap());
+    let b = if setting("MIX_NODES", 2) == 2 {
+        Arc::new(connect(cfg).await.unwrap())
+    } else {
+        a.clone()
+    };
+    mixed::run([a.clone(), b.clone()]).await;
+    for m in [&a, &b] {
+        let s = m.stats();
+        println!(
+            "commits={} retries={} failures={} ack_commits={}",
+            s.commits.load(Relaxed),
+            s.retries.load(Relaxed),
+            s.failures.load(Relaxed),
+            s.ack_commits.load(Relaxed)
+        );
+        if Arc::ptr_eq(&a, &b) {
+            break;
+        }
+    }
 }

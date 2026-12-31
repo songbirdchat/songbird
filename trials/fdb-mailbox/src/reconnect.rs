@@ -25,6 +25,7 @@ pub(super) trait Backend: Mailbox {
 }
 
 impl Backend for IggyMailbox {}
+impl Backend for songbird_mailbox::surreal::SurrealMailbox {}
 
 impl Backend for FdbMailbox {
     async fn register(&self, device: DeviceId) -> Option<Phone> {

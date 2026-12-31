@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::rand;
 use foundationdb::{FdbError, Transaction};
+use futures_channel::oneshot;
 use futures_util::future::{try_join, try_join_all};
 use songbird_mailbox::{MailboxError, Payload, StoreOutcome, StoreRequest};
-use tokio::sync::{mpsc, oneshot};
 
 use crate::layout::{Body, BodyId, Counter, Entry, Sent, Tag, number};
 use crate::lock::{BodyKey, Chain};
@@ -29,7 +29,7 @@ const MAX_NOTED: usize = 100_000;
 /// Keys, small values and conflict ranges of one entry, about.
 const ENTRY_BYTES: usize = 500;
 /// Sends that may wait for one writer.
-const QUEUE: usize = 4_096;
+pub(crate) const QUEUE: usize = 4_096;
 
 /// A short-lived hint for batching sends that would conflict on device counters.
 /// No I/O under the lock. Other nodes and single sends bypass it entirely.
@@ -109,13 +109,7 @@ struct Writer {
     chains: HashMap<Tag, Chain>,
 }
 
-pub(crate) fn start(inner: Arc<Inner>) -> mpsc::Sender<Job> {
-    let (tx, rx) = mpsc::channel(QUEUE);
-    tokio::spawn(run(inner, rx));
-    tx
-}
-
-async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Job>) {
+pub(crate) async fn run(inner: Arc<Inner>, rx: flume::Receiver<Job>) {
     let mut id = [0; 16];
     if rand::fill(&mut id).is_err() {
         // Without an ID nothing may be stored; every send is refused as retryable.
@@ -129,7 +123,7 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Job>) {
         chains: HashMap::new(),
     };
     let mut counted = false;
-    while let Some(first) = rx.recv().await {
+    while let Ok(first) = rx.recv_async().await {
         let mut bytes = first.bytes();
         let mut jobs = vec![first];
         while jobs.len() < w.inner.cfg.max_batch && bytes < BATCH_BYTES {
@@ -253,19 +247,28 @@ impl Writer {
             .chunks(CHAINS_PER_TASK)
             .map(|some| {
                 let some = some.to_vec();
-                tokio::task::spawn_blocking(move || {
-                    some.iter()
-                        .filter_map(|(d, value)| {
-                            let (public, _) = value.split_at_checked(xwing::PUBLIC)?;
-                            Some((*d, Chain::begin(public).ok()?))
-                        })
-                        .collect::<Vec<_>>()
-                })
+                async move {
+                    let work = move || {
+                        some.iter()
+                            .filter_map(|(d, value)| {
+                                let (public, _) = value.split_at_checked(xwing::PUBLIC)?;
+                                Some((*d, Chain::begin(public).ok()?))
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    if compio::runtime::Runtime::try_with_current(|_| ()).is_ok() {
+                        compio::runtime::spawn_blocking(work)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        tokio::task::spawn_blocking(work).await.unwrap_or_default()
+                    }
+                }
             })
             .collect();
-        for task in tasks {
+        for chains in futures_util::future::join_all(tasks).await {
             // One that failed leaves its devices without a chain: their sends are refused.
-            self.chains.extend(task.await.unwrap_or_default());
+            self.chains.extend(chains);
         }
         Ok(())
     }

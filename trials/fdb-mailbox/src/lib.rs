@@ -34,13 +34,13 @@ use bytes::Bytes;
 use foundationdb::api::FdbApiBuilder;
 use foundationdb::options::{StreamingMode, TransactionOption};
 use foundationdb::{Database, FdbError, KeySelector, RangeOption, Transaction};
+use futures_channel::oneshot;
 use futures_util::TryStreamExt as _;
 use futures_util::future::try_join_all;
 use songbird_mailbox::{
     IDEMPOTENCY_RETENTION, Mailbox, MailboxError, StoreOutcome, StoreRequest, Stored,
 };
 use songbird_types::DeviceId;
-use tokio::sync::{mpsc, oneshot};
 
 use crate::layout::{Body, BodyId, Counter, Entry, Layout, NEVER, Tag, number};
 use crate::lock::ChainId;
@@ -127,6 +127,9 @@ pub enum KeyError {
 /// Why it could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    /// Compio could not create the mailbox worker.
+    #[error("mailbox runtime: {0}")]
+    Runtime(#[from] std::io::Error),
     /// FoundationDB's client refused.
     #[error("foundationdb: {0}")]
     Fdb(#[from] FdbError),
@@ -146,9 +149,9 @@ struct Inner {
 /// The mailbox.
 pub struct FdbMailbox {
     inner: Arc<Inner>,
-    writers: Vec<mpsc::Sender<writer::Job>>,
+    writers: Vec<flume::Sender<writer::Job>>,
     fanout: writer::Fanout,
-    acks: mpsc::UnboundedSender<(Tag, u64)>,
+    acks: flume::Sender<(Tag, u64)>,
 }
 
 impl std::fmt::Debug for FdbMailbox {
@@ -210,6 +213,19 @@ impl FdbMailbox {
     /// [`ConnectError`]: the client library or the cluster file is unusable. A cluster that is
     /// down is not an error here; calls answer [`MailboxError::Unavailable`].
     pub fn connect(cfg: FdbConfig) -> Result<Self, ConnectError> {
+        Self::open(cfg, false)
+    }
+
+    /// Compio owns group commits and ACK application. FoundationDB's native
+    /// network thread completes the database futures on the calling executor.
+    ///
+    /// # Errors
+    /// Returns initialization errors instead of falling back to a different executor.
+    pub fn connect_compio(cfg: FdbConfig) -> Result<Self, ConnectError> {
+        Self::open(cfg, true)
+    }
+
+    fn open(cfg: FdbConfig, native: bool) -> Result<Self, ConnectError> {
         // Once per process; FoundationDB's own thread runs until the process exits.
         FdbApiBuilder::default().build()?.boot()?;
         let inner = Arc::new(Inner {
@@ -219,11 +235,47 @@ impl FdbMailbox {
             stats: Arc::default(),
             cfg,
         });
-        let writers = (0..inner.cfg.writers.max(1))
-            .map(|_| writer::start(Arc::clone(&inner)))
-            .collect();
-        let (acks, rx) = mpsc::unbounded_channel();
-        tokio::spawn(apply_acks(Arc::clone(&inner), rx));
+        let (writers, inputs): (Vec<_>, Vec<_>) = (0..inner.cfg.writers.max(1))
+            .map(|_| flume::bounded(writer::QUEUE))
+            .unzip();
+        // Bound memory when the database stops making progress.
+        let (acks, rx) = flume::bounded(65_536);
+        if native {
+            let state = inner.clone();
+            let (started, ready) = std::sync::mpsc::sync_channel(1);
+            std::thread::Builder::new()
+                .name("compio-fdb".into())
+                .spawn(move || {
+                    let rt = match compio::runtime::Runtime::new() {
+                        Ok(rt) => rt,
+                        Err(e) => {
+                            let _ = started.send(Err(e));
+                            return;
+                        }
+                    };
+                    if started.send(Ok(())).is_err() {
+                        return;
+                    }
+                    rt.block_on(async move {
+                        let jobs: Vec<_> = inputs
+                            .into_iter()
+                            .map(|input| compio::runtime::spawn(writer::run(state.clone(), input)))
+                            .collect();
+                        apply_acks(state, rx, compio::time::sleep).await;
+                        for job in jobs {
+                            let _ = job.await;
+                        }
+                    });
+                })?;
+            ready
+                .recv()
+                .map_err(|_| std::io::Error::other("mailbox worker stopped"))??;
+        } else {
+            for input in inputs {
+                tokio::spawn(writer::run(inner.clone(), input));
+            }
+            tokio::spawn(apply_acks(inner.clone(), rx, tokio::time::sleep));
+        }
         Ok(Self {
             inner,
             writers,
@@ -587,35 +639,32 @@ impl Inner {
 
 /// Merges ACKs and applies them every `ack_interval`. One that cannot be applied is kept: the
 /// device repeats it anyway.
-async fn apply_acks(inner: Arc<Inner>, mut rx: mpsc::UnboundedReceiver<(Tag, u64)>) {
+async fn apply_acks<F: Future<Output = ()>>(
+    inner: Arc<Inner>,
+    rx: flume::Receiver<(Tag, u64)>,
+    sleep: impl Fn(Duration) -> F,
+) {
     let mut waiting: HashMap<Tag, u64> = HashMap::new();
-    let mut tick = tokio::time::interval(inner.cfg.ack_interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            ack = rx.recv() => match ack {
-                Some((device, up_to)) => {
-                    let w = waiting.entry(device).or_default();
-                    *w = up_to.max(*w);
-                }
-                None => return,
-            },
-            _ = tick.tick(), if !waiting.is_empty() => {
-                // Coalesce ACKs queued during the last flush. Bound the work even
-                // if producers never stop. A late tick may otherwise flush just one.
-                for _ in 0..rx.len() {
-                    let Ok((device, up_to)) = rx.try_recv() else { break };
-                    let w = waiting.entry(device).or_default();
-                    *w = up_to.max(*w);
-                }
-                let acks: Vec<_> = waiting.drain().collect();
-                // Each batch already reads devices in parallel. Concurrent batches
-                // repeatedly conflict on the same shared-body reference counts.
-                for batch in acks.chunks(ACK_BATCH) {
-                    if inner.ack(batch).await.is_err() {
-                        waiting.extend(batch.iter().copied());
-                    }
-                }
+        if waiting.is_empty() {
+            let Ok((device, seq)) = rx.recv_async().await else {
+                return;
+            };
+            waiting.insert(device, seq);
+        }
+        sleep(inner.cfg.ack_interval).await;
+        // Bound each pass even when more acknowledgements arrive during it.
+        for _ in 0..rx.len() {
+            let Ok((device, seq)) = rx.try_recv() else {
+                break;
+            };
+            let current = waiting.entry(device).or_default();
+            *current = (*current).max(seq);
+        }
+        let acks: Vec<_> = waiting.drain().collect();
+        for batch in acks.chunks(ACK_BATCH) {
+            if inner.ack(batch).await.is_err() && !rx.is_disconnected() {
+                waiting.extend(batch.iter().copied());
             }
         }
     }
@@ -648,7 +697,10 @@ impl Mailbox for FdbMailbox {
         };
         let (answer, stored) = oneshot::channel();
         let job = writer::Job { req, tags, answer };
-        self.writers[writer].send(job).await.map_err(unavailable)?;
+        self.writers[writer]
+            .send_async(job)
+            .await
+            .map_err(unavailable)?;
         stored.await.map_err(unavailable)?
     }
 
@@ -704,7 +756,7 @@ impl Mailbox for FdbMailbox {
 
     async fn ack_up_to(&self, device: &DeviceId, up_to_seq: u64) -> Result<(), MailboxError> {
         let device = self.inner.secrets.device(device.as_bytes());
-        self.acks.send((device, up_to_seq)).map_err(unavailable)
+        self.acks.try_send((device, up_to_seq)).map_err(unavailable)
     }
 
     async fn expire_older_than(&self, age: Duration) -> Result<u64, MailboxError> {

@@ -140,6 +140,10 @@ pub async fn run(nodes: [Arc<impl Backend>; 2]) {
     let rate = setting("RATE", 120);
     let seed = setting("SEED", 865201);
     assert!(n >= 16 && n.is_power_of_two() && secs >= 5 && rate > 0 && seed > 0);
+    assert!(matches!(setting("MIX_NODES", 2), 1 | 2));
+    let inflight = setting("MIX_INFLIGHT", 64) as usize;
+    assert!((1..=4096).contains(&inflight));
+    println!("max_outstanding={inflight}");
     let mut rng = seed;
     let mut draw = || {
         rng ^= rng << 13;
@@ -190,7 +194,7 @@ pub async fn run(nodes: [Arc<impl Backend>; 2]) {
                 + Duration::from_nanos(tick * 1_000_000_000 / hz);
             sleep_until(at.into()).await;
             // Bound the outstanding work. Latency always includes any queueing here.
-            while writes.len() >= 64 {
+            while writes.len() >= inflight {
                 let (elapsed, call) = writes.join_next().await.unwrap().unwrap();
                 times.push(elapsed);
                 calls.push(call);
