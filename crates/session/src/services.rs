@@ -119,15 +119,19 @@ pub(crate) async fn start(
         let events = shared.events.clone();
         let traffic = Arc::clone(&shared.traffic);
         shared.handle.spawn(async move {
+            let mut deadline = tokio::time::Instant::now() + TICK;
             loop {
-                let ticked = tokio::time::timeout(TICK, views.wait_dirty())
+                let ticked = tokio::time::timeout_at(deadline, views.wait_dirty())
                     .await
-                    .is_err();
+                    .is_err()
+                    || tokio::time::Instant::now() >= deadline;
                 let (Some(actor), Some(records)) = (weak_actor.upgrade(), weak_records.upgrade())
                 else {
                     return;
                 };
                 if ticked {
+                    deadline = tokio::time::Instant::now() + TICK;
+                    views.presence.tick(&views);
                     // Disappearing messages whose time came go now.
                     let _ = actor.with(|m| m.expire_messages().map(|_| ())).await;
                     // Delivered receipts that didn't go when their message came.
@@ -509,8 +513,15 @@ impl Hooks {
     pub(crate) fn received(&self, r: &Received) {
         match r {
             // Presence changes nothing stored: no rebuild.
-            Received::Presence { account, presence } => {
-                self.views.presence.received(*account, presence);
+            Received::Presence {
+                account,
+                device,
+                sent_at_ms,
+                presence,
+            } => {
+                self.views
+                    .presence
+                    .received(*account, *device, *sent_at_ms, presence);
                 return;
             }
             Received::Message(row) => {

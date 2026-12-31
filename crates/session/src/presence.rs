@@ -2,19 +2,22 @@
 //! shown.
 //!
 //! One [`Presencer`] (`songbird_content::presence`) holds the sender's rules: who may see what,
-//! debouncing, never the same state twice, and **invisible sends nothing at all**. It hears the
+//! debouncing, targeted refreshes, and **invisible sends nothing at all**. It hears the
 //! user's choice ([`Core::set_presence`]), the privacy settings (online and last seen
 //! audiences), and the app coming to the front or going away ([`Core::set_app_focused`]).
 //!
-//! What it decides to send goes as one sealed batch to every allowed contact's devices
+//! What it decides to send goes in bounded sealed batches to allowed contacts' devices
 //! (`PUT /v1/ephemeral/sealed`): no device signature, each payload sealed by app-core
 //! (`Messenger::seal_for`, sealed sender), the XOR of the recipients' access keys in
 //! `Unidentified-Access-Key`. Only contacts who shared their profile key are addressed
-//! (`Messenger::presence_peers`), and nothing leaves in the clear. The server never learns who
-//! is online; a contact's presence is only ever what their own app last said.
+//! (`Messenger::presence_peers`). The router knows which sockets it holds. Only contacts
+//! can read the status a client chooses to share.
 
-use std::collections::{BTreeSet, HashMap};
+use crate::chats::ChatKind;
+use crate::views::Views;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use songbird_content::presence::{Audience, Choice, Outgoing, Presencer, State};
@@ -89,7 +92,71 @@ struct Ctx {
     handle: Handle,
 }
 
+type Id = [u8; 16];
+const STALE: Duration = Duration::from_secs(180);
+const VISIBLE_LIMIT: usize = 24;
+
+#[derive(Clone, Copy, Debug)]
+struct Observation {
+    seen: Seen,
+    sent: u64,
+    arrived: Instant,
+}
+
+/// A signed-in desktop must not disappear when a phone goes to sleep.
+/// Compare timestamps only within the same device, never across clocks.
+#[derive(Default)]
+struct Observations(HashMap<Id, HashMap<Id, Observation>>);
+
+impl Observations {
+    fn record(&mut self, account: Id, device: Id, next: Observation) -> Option<Seen> {
+        let devices = self.0.entry(account).or_default();
+        if devices.get(&device).is_some_and(|old| {
+            old.sent >= next.sent && next.arrived.saturating_duration_since(old.arrived) < STALE
+        }) {
+            return None;
+        }
+        devices.insert(device, next);
+        Some(Self::aggregate(devices, next.arrived))
+    }
+    fn aggregate(devices: &HashMap<Id, Observation>, now: Instant) -> Seen {
+        let mut last = None;
+        let mut active = None;
+        for value in devices.values() {
+            match value.seen {
+                Seen::LastSeen(t) => last = Some(last.map_or(t, |prev: u64| prev.max(t))),
+                Seen::Recently => {}
+                s if now.saturating_duration_since(value.arrived) < STALE => {
+                    let priority = |state| match state {
+                        Seen::Busy => 3,
+                        Seen::Online => 2,
+                        Seen::Away => 1,
+                        _ => 0,
+                    };
+                    if active.is_none_or(|a| priority(s) > priority(a)) {
+                        active = Some(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+        active
+            .or_else(|| last.map(Seen::LastSeen))
+            .unwrap_or(Seen::Recently)
+    }
+    fn mask_last_seen(&mut self) {
+        for devices in self.0.values_mut() {
+            for value in devices.values_mut() {
+                value.seen = reciprocal(value.seen, Audience::Nobody);
+            }
+        }
+    }
+}
+
 struct Lane {
+    observations: Observations,
+    visible: VecDeque<Id>,
+    mounted: VecDeque<Id>,
     rules: Presencer,
     audiences: (Audience, Audience),
     peers: Vec<Peer>,
@@ -150,33 +217,54 @@ fn shown(p: &songbird_content::presence::Presence) -> Seen {
     }
 }
 
-/// One sealed batch for `out`: a payload per device `sealed` has, and the combined access key
-/// of the accounts reached. `None` when no device could be addressed.
-fn batch(
+/// Split on both wire limits. Each chunk combines the access keys of
+/// exactly the accounts included, once per account even across a split.
+fn batches(
     out: &Outgoing,
     peers: &[Peer],
-    sealed: &HashMap<([u8; 16], [u8; 16]), Vec<u8>>,
-) -> Option<(SealedBatch, [u8; 16])> {
+    mut sealed: HashMap<(Id, Id), Vec<u8>>,
+) -> Vec<(SealedBatch, Id)> {
+    use songbird_proto::ephemeral::{MAX_BODY, MAX_DEVICES, MAX_PAYLOAD};
+    let mut result = Vec::new();
     let mut events = Vec::new();
     let mut keys = Vec::new();
+    let mut size = 3;
     for peer in peers.iter().filter(|p| out.to.contains(&p.account)) {
-        let before = events.len();
+        let mut included = false;
         for d in &peer.devices {
-            if let Some(payload) = sealed.get(&(peer.account, *d)) {
-                events.push((DeviceId::from_bytes(*d), payload.clone()));
+            let Some(payload) = sealed.remove(&(peer.account, *d)) else {
+                continue;
+            };
+            if payload.is_empty() || payload.len() > MAX_PAYLOAD {
+                continue;
             }
-        }
-        if events.len() > before {
-            keys.push(peer.access_key);
+            let len = 18 + payload.len();
+            if events.len() >= MAX_DEVICES || size + len > MAX_BODY {
+                result.push((
+                    SealedBatch {
+                        events: std::mem::take(&mut events),
+                    },
+                    songbird_keys::sealed::combine(keys.iter()),
+                ));
+                keys.clear();
+                included = false;
+                size = 3;
+            }
+            if !included {
+                keys.push(peer.access_key);
+                included = true;
+            }
+            events.push((DeviceId::from_bytes(*d), payload));
+            size += len;
         }
     }
-    if events.is_empty() {
-        return None;
+    if !events.is_empty() {
+        result.push((
+            SealedBatch { events },
+            songbird_keys::sealed::combine(keys.iter()),
+        ));
     }
-    Some((
-        SealedBatch { events },
-        songbird_keys::sealed::combine(keys.iter()),
-    ))
+    result
 }
 
 impl Presence {
@@ -187,6 +275,9 @@ impl Presence {
             choice: Observable::new(PresenceChoice::default()),
             seen: Observable::new(HashMap::new()),
             lane: Mutex::new(Lane {
+                observations: Observations::default(),
+                visible: VecDeque::default(),
+                mounted: VecDeque::default(),
                 rules: Presencer::new(Choice::Online, a.0, a.1, BTreeSet::new()),
                 audiences: a,
                 peers: Vec::new(),
@@ -218,6 +309,9 @@ impl Presence {
         let a = audiences(&settings.get());
         {
             let mut lane = self.lane();
+            lane.visible.clear();
+            lane.mounted.clear();
+            lane.observations.0.clear();
             lane.rules = Presencer::new(choice.into(), a.0, a.1, BTreeSet::new());
             lane.audiences = a;
             lane.peers.clear();
@@ -250,7 +344,11 @@ impl Presence {
     pub(crate) fn stop(&self) {
         let mut lane = self.lane();
         lane.ctx = None;
+        lane.observations.0.clear();
+        lane.visible.clear();
+        lane.mounted.clear();
         lane.peers.clear();
+        self.seen.set(HashMap::new());
     }
 
     fn set_audiences(self: &Arc<Self>, a: (Audience, Audience)) {
@@ -261,6 +359,9 @@ impl Presence {
                 return;
             }
             lane.audiences = a;
+            if a.1 == Audience::Nobody {
+                lane.observations.mask_last_seen();
+            }
             lane.rules.set_audiences(a.0, a.1, crate::wire::now_ms());
         }
         if a.1 == Audience::Nobody {
@@ -299,6 +400,19 @@ impl Presence {
                     access_key,
                 })
                 .collect();
+            let Lane {
+                peers,
+                observations,
+                ..
+            } = &mut *lane;
+            observations.0.retain(|a, devices| {
+                let Some(peer) = peers.iter().find(|p| p.account == *a) else {
+                    return false;
+                };
+                devices.retain(|d, _| peer.devices.contains(d));
+                !devices.is_empty()
+            });
+            self.publish(observations, Instant::now());
             let to = lane.peers.iter().map(|p| p.account).collect();
             lane.rules.set_contacts(to);
         }
@@ -330,24 +444,93 @@ impl Presence {
         });
     }
 
+    fn publish(&self, observations: &Observations, now: Instant) {
+        self.seen.update(|map| {
+            let len = map.len();
+            map.retain(|a, _| observations.0.contains_key(a));
+            let mut changed = len != map.len();
+            for (account, devices) in &observations.0 {
+                let s = Observations::aggregate(devices, now);
+                changed |= map.insert(*account, s) != Some(s);
+            }
+            changed
+        });
+    }
+
+    /// Piggyback on the session's minute tick. Opening a chat or scrolling
+    /// never directly emits a request identifying the conversation.
+    pub(crate) fn tick(self: &Arc<Self>, views: &Views) {
+        let open = views.conversation.project(|c| c.chat);
+        let recent = views.chats.project(|chats| {
+            chats
+                .iter()
+                .filter(|c| {
+                    c.kind == ChatKind::Direct
+                        && !c.blocked
+                        && !c.request
+                        && !c.locked
+                        && !c.state.archived
+                })
+                .map(|c| c.id)
+                .take(VISIBLE_LIMIT)
+                .collect::<Vec<_>>()
+        });
+        let out = {
+            let mut lane = self.lane();
+            if lane.ctx.is_none() {
+                return;
+            }
+            self.publish(&lane.observations, Instant::now());
+            let mut active = Vec::new();
+            let Lane {
+                visible, mounted, ..
+            } = &mut *lane;
+            for a in open
+                .into_iter()
+                .chain(mounted.iter().copied())
+                .chain(visible.drain(..))
+                .chain(recent)
+            {
+                if !active.contains(&a) {
+                    active.push(a);
+                }
+            }
+            lane.rules.refresh(crate::wire::now_ms(), active)
+        };
+        if let Some(out) = out {
+            self.send(out);
+        }
+    }
+
     /// A contact's presence arrived: shown on them, and answered once if they asked.
     pub(crate) fn received(
         self: &Arc<Self>,
-        account: [u8; 16],
+        account: Id,
+        device: Id,
+        sent_at_ms: u64,
         p: &songbird_content::presence::Presence,
     ) {
-        let (reply, own_last_seen, known) = {
+        let reply = {
             let mut lane = self.lane();
-            let known = lane.peers.iter().any(|x| x.account == account);
-            let reply = lane.rules.received(account, p, crate::wire::now_ms());
-            (reply, lane.audiences.1, known)
+            if !lane
+                .peers
+                .iter()
+                .any(|x| x.account == account && x.devices.contains(&device))
+                || songbird_content::presence::shown(p).is_none()
+            {
+                return;
+            }
+            let observation = Observation {
+                seen: reciprocal(shown(p), lane.audiences.1),
+                sent: sent_at_ms,
+                arrived: Instant::now(),
+            };
+            let Some(seen) = lane.observations.record(account, device, observation) else {
+                return;
+            };
+            self.seen.update(|m| m.insert(account, seen) != Some(seen));
+            lane.rules.received(account, p, crate::wire::now_ms())
         };
-        // Only a contact presence may reach is shown (and answered).
-        if !known {
-            return;
-        }
-        let seen = reciprocal(shown(p), own_last_seen);
-        self.seen.update(|m| m.insert(account, seen) != Some(seen));
         if let Some(out) = reply {
             self.send(out);
         }
@@ -377,10 +560,7 @@ impl Presence {
         if let Some((handle, at)) = wait {
             let me = Arc::clone(self);
             handle.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(
-                    at.saturating_sub(now).max(1),
-                ))
-                .await;
+                tokio::time::sleep(Duration::from_millis(at.saturating_sub(now).max(1))).await;
                 me.lane().waiting = false;
                 me.pump();
             });
@@ -389,7 +569,7 @@ impl Presence {
 
     /// `PUT /v1/ephemeral/sealed` with the batch for `out`: each addressed device's payload
     /// sealed by app-core first. Best effort, like every ephemeral event: nothing to retry.
-    fn send(&self, out: Outgoing) {
+    fn send(self: &Arc<Self>, out: Outgoing) {
         let (ctx, peers) = {
             let lane = self.lane();
             let Some(ctx) = lane.ctx.clone() else { return };
@@ -407,6 +587,7 @@ impl Presence {
         let Some(actor) = ctx.actor.upgrade() else {
             return;
         };
+        let me = Arc::downgrade(self);
         ctx.handle.clone().spawn(async move {
             let Ok(content) =
                 songbird_app_core::messenger::Messenger::<CoreNet>::presence_content(&out.presence)
@@ -430,28 +611,54 @@ impl Presence {
                 })
                 .await
                 .unwrap_or_default();
-            let Some((batch, key)) = batch(&out, &peers, &sealed) else {
-                return;
-            };
-            let Ok(body) = batch.encode() else { return };
-            let api = ctx.net.api();
-            let request = Request::new("PUT", api.url("/v1/ephemeral/sealed"))
-                .header("unidentified-access-key", crate::wire::hex(&key))
-                .header("content-type", "application/octet-stream")
-                .body(body.clone())
-                // On a connection of its own: a kept one, or a resumed TLS session, would tie
-                // the batch to this device's signed requests.
-                .unlinked();
-            match api.send(request, api_deadline(body.len())).await {
-                Ok(r) if r.status >= 400 => log::debug!("presence answered {}", r.status),
-                Ok(_) => {}
-                Err(e) => log::debug!("presence: {e}"),
+            for (batch, key) in batches(&out, &peers, sealed) {
+                if !me.upgrade().is_some_and(|this| {
+                    let lane = this.lane();
+                    lane.ctx.is_some() && lane.rules.still_allowed(&out)
+                }) {
+                    return;
+                }
+                let Ok(body) = batch.encode() else { continue };
+                let api = ctx.net.api();
+                let deadline = api_deadline(body.len());
+                let request = Request::new("PUT", api.url("/v1/ephemeral/sealed"))
+                    .header("unidentified-access-key", crate::wire::hex(&key))
+                    .header("content-type", "application/octet-stream")
+                    .body(body)
+                    // On a connection of its own: a kept one, or a resumed TLS session, would tie
+                    // the batch to this device's signed requests.
+                    .unlinked();
+                match api.send(request, deadline).await {
+                    Ok(r) if r.status >= 400 => log::debug!("presence answered {}", r.status),
+                    Ok(_) => {}
+                    Err(e) => log::debug!("presence: {e}"),
+                }
             }
         });
     }
 }
 
 impl Core {
+    /// Native lists report when a direct chat enters or leaves the viewport.
+    /// This hint never changes permissions or causes an immediate send.
+    pub fn set_contact_visible(&self, account: [u8; 16], visible: bool) {
+        let mut lane = self.shared().views.presence.lane();
+        lane.mounted.retain(|a| a != &account);
+        if visible {
+            lane.mounted.push_front(account);
+            lane.mounted.truncate(VISIBLE_LIMIT);
+        }
+    }
+
+    /// Record a rendered direct chat for the next private, batched refresh.
+    /// No network I/O on scroll. Contact permission is checked again at send.
+    pub fn note_visible_contact(&self, account: [u8; 16]) {
+        let mut lane = self.shared().views.presence.lane();
+        lane.visible.retain(|a| a != &account);
+        lane.visible.push_front(account);
+        lane.visible.truncate(VISIBLE_LIMIT);
+    }
+
     /// What the user chose for themselves, now and from now on.
     #[must_use]
     pub fn presence(&self) -> &Observable<PresenceChoice> {
@@ -492,6 +699,83 @@ mod tests {
     use super::*;
 
     const ANA: [u8; 16] = [1; 16];
+
+    #[test]
+    fn aggregate_devices_ignore_reorders_and_age_out_crashes() {
+        let t = Instant::now();
+        let state = |seen, sent| Observation {
+            seen,
+            sent,
+            arrived: t,
+        };
+        let mut observations = Observations::default();
+        let (phone, desktop) = ([3; 16], [4; 16]);
+        assert_eq!(
+            observations.record(ANA, phone, state(Seen::Online, 5)),
+            Some(Seen::Online)
+        );
+        assert_eq!(
+            observations.record(ANA, desktop, state(Seen::Busy, 1)),
+            Some(Seen::Busy)
+        );
+        assert_eq!(
+            observations.record(ANA, phone, state(Seen::LastSeen(60_000), 6)),
+            Some(Seen::Busy)
+        );
+        assert_eq!(
+            observations.record(ANA, phone, state(Seen::Online, 4)),
+            None
+        );
+        let devices = observations.0.get(&ANA).expect("known");
+        assert_eq!(
+            Observations::aggregate(devices, t + STALE),
+            Seen::LastSeen(60_000)
+        );
+        observations.mask_last_seen();
+        assert_eq!(
+            Observations::aggregate(observations.0.get(&ANA).expect("known"), t + STALE),
+            Seen::Recently
+        );
+        assert_eq!(
+            observations.record(
+                ANA,
+                phone,
+                Observation {
+                    seen: Seen::Away,
+                    sent: 2,
+                    arrived: t + STALE
+                }
+            ),
+            Some(Seen::Away)
+        );
+    }
+
+    #[test]
+    fn split_batches_recompute_access_keys_and_respect_both_limits() {
+        let out = Outgoing {
+            presence: songbird_content::presence::Presence::default(),
+            to: BTreeSet::from([ANA]),
+        };
+        let devices: Vec<_> = (0..1030u128).map(u128::to_be_bytes).collect();
+        let peer = Peer {
+            account: ANA,
+            devices: devices.clone(),
+            access_key: [9; 16],
+        };
+        for size in [1, 4096] {
+            let sealed = devices.iter().map(|d| ((ANA, *d), vec![1; size])).collect();
+            let all = batches(&out, std::slice::from_ref(&peer), sealed);
+            assert!(all.len() > 1);
+            assert_eq!(
+                all.iter().map(|(b, _)| b.events.len()).sum::<usize>(),
+                devices.len()
+            );
+            assert!(
+                all.iter()
+                    .all(|(b, key)| b.encode().is_ok() && *key == peer.access_key)
+            );
+        }
+    }
 
     #[test]
     fn last_seen_follows_reciprocity() {
@@ -559,10 +843,10 @@ mod tests {
             (([3; 16], [30; 16]), vec![7; 8]),
         ]
         .into();
-        let (b, key) = batch(&out, &peers, &sealed).expect("a batch");
+        let (b, key) = batches(&out, &peers, sealed).pop().expect("a batch");
         assert_eq!(b.events.len(), 3);
         assert_eq!(key, [0xAA ^ 0x0F; 16]);
         assert!(b.encode().is_ok());
-        assert!(batch(&out, &peers, &HashMap::new()).is_none());
+        assert!(batches(&out, &peers, HashMap::new()).is_empty());
     }
 }
