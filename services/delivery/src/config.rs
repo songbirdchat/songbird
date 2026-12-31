@@ -353,6 +353,13 @@ pub struct DirectRouterSettings {
     pub listen: SocketAddr,
     /// The address other nodes and `api` reach it at.
     pub advertise: SocketAddr,
+    /// Publish ephemeral device ownership on FoundationDB-backed nodes.
+    /// Disable during rollback to bounded peer discovery.
+    #[serde(default = "default_fdb_owners")]
+    pub fdb_owners: bool,
+}
+const fn default_fdb_owners() -> bool {
+    true
 }
 
 impl Validate for DirectRouterSettings {

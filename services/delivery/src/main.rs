@@ -93,7 +93,7 @@ fn router_config(s: &ValkeyRouterSettings) -> Result<ValkeyRouterConfig, BoxErro
 enum Route {
     Local,
     Valkey(Box<ValkeyRouterConfig>),
-    Direct(Box<(direct::NodeConfig, redis::Client)>),
+    Direct(Box<(direct::NodeConfig, redis::Client, bool)>),
 }
 
 fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
@@ -132,7 +132,11 @@ fn route(d: &DeliverySettings) -> Result<Route, BoxError> {
                 senders: c.senders.clone(),
                 members_key,
             };
-            Route::Direct(Box::new((cfg, valkey()?.connection().client()?)))
+            Route::Direct(Box::new((
+                cfg,
+                valkey()?.connection().client()?,
+                at.fdb_owners,
+            )))
         }
     })
 }
@@ -319,7 +323,7 @@ impl Service for Delivery {
         )
         .await?;
         tracing::info!(executor = "compio", "mailbox started");
-        let router = open_router(self.route).await?;
+        let router = open_router(self.route, &mailbox).await?;
         let cores = runtime.worker_count();
         // One listener per core on the same address: the kernel spreads connections.
         let listeners =
@@ -601,7 +605,7 @@ async fn open_mailbox(
 }
 
 /// Connects the configured router.
-async fn open_router(route: Route) -> Result<AnyRouter, BoxError> {
+async fn open_router(route: Route, mailbox: &AnyMailbox) -> Result<AnyRouter, BoxError> {
     Ok(match route {
         Route::Local => AnyRouter::Local(LocalRouter::new()),
         Route::Valkey(cfg) => {
@@ -610,7 +614,16 @@ async fn open_router(route: Route) -> Result<AnyRouter, BoxError> {
             AnyRouter::Valkey(Box::new(r))
         }
         Route::Direct(direct) => {
-            let (cfg, valkey) = *direct;
+            let (cfg, valkey, owners) = *direct;
+            #[cfg(not(feature = "foundationdb"))]
+            let _ = (mailbox, owners);
+            #[cfg(feature = "foundationdb")]
+            if owners && let AnyMailbox::Fdb(db) = mailbox {
+                tracing::info!("direct routing with FoundationDB device leases");
+                return Ok(AnyRouter::Direct(
+                    DirectRouter::compio_node_with_owners(cfg, valkey, db.owners()).await?,
+                ));
+            }
             AnyRouter::Direct(DirectRouter::compio_node(cfg, valkey).await?)
         }
     })

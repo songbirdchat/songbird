@@ -23,6 +23,8 @@
 //! | `X` | global erasure epoch |
 //! | `V` | sealed store identity pinned in the registry |
 //! | `W` writer | number of the last batch it committed |
+//! | `O` routing tag | sealed owner and connection lease |
+//! | `Y` expiry ms, routing tag | expiry index for O |
 //! | `G` | store generation |
 
 /// A device's keyed hash.

@@ -118,15 +118,16 @@ impl<M: StoreSend, R: Router> Submit for SendStack<M, R> {
         events: Vec<(DeviceId, bytes::Bytes)>,
     ) -> Pin<Box<dyn Future<Output = usize> + Send + 'a>> {
         Box::pin(async move {
-            let mut queued = 0;
-            for (d, p) in events {
-                let tagged = songbird_router::class::tag(songbird_router::class::EPHEMERAL, &p);
-                if self.router.route_ephemeral(&d, tagged).await == songbird_router::Routed::Queued
-                {
-                    queued += 1;
-                }
-            }
-            queued
+            let tagged = events
+                .into_iter()
+                .map(|(d, p)| {
+                    (
+                        d,
+                        songbird_router::class::tag(songbird_router::class::EPHEMERAL, &p),
+                    )
+                })
+                .collect();
+            self.router.route_batch(tagged).await
         })
     }
 

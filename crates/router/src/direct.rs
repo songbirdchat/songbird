@@ -1,8 +1,9 @@
 //! Cross-node routing without a broker: nodes ask each other over node links.
 //!
 //! - **Whoever holds the session answers.** A send looks for the device here, then on the node it
-//!   was last found on, then on every node at once. A node answers from its own session table, so
-//!   there is no registry to keep in step, and "offline" means every node said so.
+//!   was last found on, then on the remaining nodes. Durable delivery never relies on a
+//!   lease. Sealed ephemeral batches can use a short-lived `FoundationDB` directory to group
+//!   events by destination. Each owner checks its own live table before queuing anything.
 //! - **Attached before drained.** A session attaches here, and every node confirms it gave the
 //!   device up, before the session drains its mailbox: an envelope stored meanwhile is fetched by
 //!   the drain or announced to the new session (invariants 2 and 4).
@@ -18,8 +19,11 @@
 //!
 //! `docs/RUNBOOKS/delivery.md` has the failure modes.
 
+mod batch;
 #[cfg(feature = "compio-links")]
 mod completion;
+#[cfg(feature = "fdb-owners")]
+mod leases;
 mod peer;
 use futures_util::FutureExt as _;
 pub mod wire;
@@ -148,6 +152,16 @@ pub struct NodeConfig {
 pub struct DirectRouterStats {
     /// Announcements and events another node's session took.
     pub routed: AtomicU64,
+    /// Directory operations that failed.
+    pub directory_errors: AtomicU64,
+    /// Transient write failures seen by the ownership workers.
+    pub directory_retries: AtomicU64,
+    /// Queued and in-flight ownership updates.
+    pub pending_leases: AtomicU64,
+    /// Grouped inter-node deliveries.
+    pub batches: AtomicU64,
+    /// Device lookups performed in the ownership directory.
+    pub lookups: AtomicU64,
     /// Requests a node did not answer in time.
     pub unanswered: AtomicU64,
     /// Requests from other nodes refused: malformed, or not theirs to make.
@@ -169,6 +183,9 @@ enum Rights {
 
 struct Inner {
     native: bool,
+    next_batch: AtomicU64,
+    #[cfg(feature = "fdb-owners")]
+    leases: Option<leases::Leases>,
     local: LocalRouter,
     /// The other delivery nodes known. Read on every send, replaced when one comes or goes.
     peers: ArcSwap<Vec<Arc<Peer>>>,
@@ -260,6 +277,9 @@ impl DirectRouter {
         Ok(Self {
             inner: Arc::new(Inner {
                 native: false,
+                next_batch: AtomicU64::default(),
+                #[cfg(feature = "fdb-owners")]
+                leases: None,
                 local: LocalRouter::new(),
                 peers: ArcSwap::from_pointee(Vec::new()),
                 hints: papaya::HashMap::new(),
@@ -474,6 +494,10 @@ impl Inner {
             return false;
         }
         // From here connecting devices tell it themselves; the ones already here are listed.
+        peer.directory.store(
+            self.native && peer.tell(&Request::Directory, GREET_TIMEOUT).await == Some(Reply::Done),
+            Ordering::Release,
+        );
         peer.greet();
         for holdings in self.local.holdings().chunks(MAX_ITEMS) {
             let Some(closed) = self.take_over(peer, holdings, GREET_TIMEOUT).await else {
@@ -642,6 +666,28 @@ impl Inner {
             Routed::Offline => Reply::Absent,
         };
         match (Request::decode(raw), rights) {
+            (Some(Request::Directory), _) => {
+                if self.has_directory() {
+                    Reply::Done
+                } else {
+                    Reply::Absent
+                }
+            }
+            (Some(Request::Deliver(events)), Rights::Node) => {
+                let mut n = 0;
+                for (d, p) in events {
+                    // A slow socket must not pin the entire peer frame.
+                    if self
+                        .local
+                        .route_ephemeral_now(&d, Bytes::copy_from_slice(&p))
+                        == Routed::Queued
+                    {
+                        n += 1;
+                    }
+                }
+                Reply::Count(n)
+            }
+            (Some(Request::Distribute(_) | Request::Deliver(_)), _) => refused(),
             (Some(Request::Live(device, live)), _) => taken(self.local.route_now(&device, live)),
             (Some(Request::Ephemeral(device, payload)), _) => {
                 taken(self.local.route_ephemeral_now(&device, payload))
@@ -699,6 +745,10 @@ impl Inner {
             }
             if let Some(peer) = from {
                 self.remember(h.device, peer);
+                #[cfg(feature = "fdb-owners")]
+                if let Some(leases) = &self.leases {
+                    leases.note(h.device, Some(origin), std::time::Instant::now());
+                }
             }
         }
         Reply::Taken { kept, closed }
@@ -708,6 +758,17 @@ impl Inner {
 fn handler(inner: &Arc<Inner>, rights: Rights) -> Handler {
     let inner = Arc::clone(inner);
     Arc::new(move |raw: Bytes| {
+        if rights == Rights::Sender
+            && inner.has_directory()
+            && wire::is_distribution(&raw)
+            && let Some(Request::Distribute(events)) = Request::decode(&raw)
+        {
+            let router = inner.clone();
+            return Box::pin(async move {
+                Reply::Count(u16::try_from(router.distribute(events).await).unwrap_or_default())
+                    .encode()
+            });
+        }
         let reply = inner.serve(&raw, rights).encode();
         Box::pin(std::future::ready(reply))
     })
@@ -745,11 +806,19 @@ impl Router for DirectRouter {
             })
             .collect();
         while told.next().await.is_some() {}
+        #[cfg(feature = "fdb-owners")]
+        if let Some(leases) = &inner.leases {
+            leases.changed(inner, device, inbox.conn);
+        }
         inbox
     }
 
     async fn detach(&self, device: &DeviceId, conn: u64) {
         self.inner.local.detach(device, conn).await;
+        #[cfg(feature = "fdb-owners")]
+        if let Some(leases) = &self.inner.leases {
+            leases.changed(&self.inner, *device, conn);
+        }
     }
 
     async fn route(&self, device: &DeviceId, live: Live) -> Routed {
@@ -768,6 +837,42 @@ impl Router for DirectRouter {
         self.inner
             .route_away(device, Request::Ephemeral(*device, payload))
             .await
+    }
+
+    async fn route_batch(&self, events: Vec<(DeviceId, Bytes)>) -> usize {
+        if events.is_empty() {
+            return 0;
+        }
+        // For a small audience a single bounded round on the existing
+        // links is cheaper than an extra hop and directory lookup.
+        if events.len() <= 8 && self.inner.peers.load().len() <= 4 {
+            return crate::bounded_batch(self, events).await;
+        }
+        if self.inner.has_directory() {
+            return self.inner.distribute(events).await;
+        }
+        if self.inner.me.is_none() && self.inner.native {
+            let peers = self.inner.peers.load_full();
+            let available: Vec<_> = peers
+                .iter()
+                .filter(|p| p.state() == State::Up && p.directory.load(Ordering::Acquire))
+                .collect();
+            let turn = self.inner.next_batch.fetch_add(1, Ordering::Relaxed);
+            if let Some(peer) =
+                available.get(usize::try_from(turn).unwrap_or(0) % available.len().max(1))
+            {
+                let request = Request::Distribute(events.clone()).encode();
+                if !request.is_empty() {
+                    match peer.ask(&request, Duration::from_secs(2)).await {
+                        Some(Reply::Count(n)) => return usize::from(n),
+                        Some(Reply::Refused) => {}
+                        // Unknown delivery outcome. Do not duplicate an ephemeral event.
+                        _ => return 0,
+                    }
+                }
+            }
+        }
+        crate::bounded_batch(self, events).await
     }
 
     async fn close_everywhere(&self, device: &DeviceId) {

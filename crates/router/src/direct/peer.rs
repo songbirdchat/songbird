@@ -98,6 +98,7 @@ enum Transport {
 pub(super) struct Peer {
     pub(super) id: u64,
     pub(super) address: Address,
+    pub(super) directory: std::sync::atomic::AtomicBool,
     link: Transport,
     /// Written under `missed`, so "not up, note it" and "up, take the notes" exclude each other.
     state: AtomicU8,
@@ -136,6 +137,7 @@ impl Peer {
         };
         Self {
             id: address.id(),
+            directory: false.into(),
             link,
             address,
             state: AtomicU8::new(State::Down.code()),

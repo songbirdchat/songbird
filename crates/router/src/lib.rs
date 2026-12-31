@@ -222,8 +222,23 @@ pub trait Router: Send + Sync + 'static {
         payload: Bytes,
     ) -> impl Future<Output = Routed> + Send;
 
+    /// Deliver independent best-effort events with bounded concurrency.
+    fn route_batch(&self, events: Vec<(DeviceId, Bytes)>) -> impl Future<Output = usize> + Send {
+        bounded_batch(self, events)
+    }
+
     /// Closes the device's session wherever it is (the device was deleted).
     fn close_everywhere(&self, device: &DeviceId) -> impl Future<Output = ()> + Send;
+}
+
+async fn bounded_batch<R: Router + ?Sized>(router: &R, events: Vec<(DeviceId, Bytes)>) -> usize {
+    use futures_util::{StreamExt as _, stream};
+    stream::iter(events)
+        .map(|(d, p)| async move { router.route_ephemeral(&d, p).await })
+        .buffer_unordered(32)
+        .filter(|r| ready(*r == Routed::Queued))
+        .count()
+        .await
 }
 
 /// A shared router is a router (several services in one process share one in tests).
@@ -255,6 +270,10 @@ impl<R: Router> Router for Arc<R> {
         payload: Bytes,
     ) -> impl Future<Output = Routed> + Send {
         R::route_ephemeral(self, device, payload)
+    }
+
+    fn route_batch(&self, events: Vec<(DeviceId, Bytes)>) -> impl Future<Output = usize> + Send {
+        R::route_batch(self, events)
     }
 
     fn close_everywhere(&self, device: &DeviceId) -> impl Future<Output = ()> + Send {
@@ -508,6 +527,13 @@ impl AnyRouter {
 }
 
 impl Router for AnyRouter {
+    async fn route_batch(&self, events: Vec<(DeviceId, Bytes)>) -> usize {
+        match self {
+            Self::Direct(r) => r.route_batch(events).await,
+            _ => bounded_batch(self, events).await,
+        }
+    }
+
     fn open(&self) -> Opened {
         match self {
             Self::Local(r) => r.open(),

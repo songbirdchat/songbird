@@ -9,9 +9,13 @@
 //! Takeover  = 6 | origin u64 | n × (device 16 | opened_ms u64)
 //! Close     = 7 | n × device 16
 //! Ping      = 8
+//! Distribute = 9 | (device 16 | len u16 | tagged payload)* (sender to one node)
+//! Deliver    = 10 | same (node to owner, never forwarded)
+//! Directory  = 11 (capability probe)
 //! ```
 //!
-//! A reply is one byte ([`Reply`]), followed for `Taken` by `kept u16`, that many
+//! A reply starts with one byte ([`Reply`]). `Count` appends one u16.
+//! `Taken` appends `kept u16`, that many
 //! `(device 16 | opened_ms u64)`, and `n × device 16` for the sessions closed.
 //! Other lists carry no count: their length must be a whole number of items, at most [`MAX_ITEMS`].
 
@@ -31,6 +35,18 @@ const LAG_ALL: u8 = 5;
 const TAKEOVER: u8 = 6;
 const CLOSE: u8 = 7;
 const PING: u8 = 8;
+
+const DISTRIBUTE: u8 = 9;
+const DELIVER: u8 = 10;
+const DIRECTORY: u8 = 11;
+pub(super) fn is_distribution(raw: &Bytes) -> bool {
+    raw.first() == Some(&DISTRIBUTE)
+}
+const COUNT: u8 = 6;
+/// Sealed batch limits, allowing the additional class byte per recipient.
+pub(super) const BATCH_LIMIT: usize = 1024;
+const BATCH_BYTES: usize = 512 * 1024 + BATCH_LIMIT;
+const TAGGED_LIMIT: usize = 4097;
 
 const ABSENT: u8 = 0;
 const QUEUED: u8 = 1;
@@ -73,6 +89,12 @@ pub enum Request {
     },
     /// Close these devices' sessions (the devices were deleted).
     Close(Vec<DeviceId>),
+    /// Only sender-only nodes may request distribution.
+    Distribute(Vec<(DeviceId, Bytes)>),
+    /// Delivery to the local table only. Never recursive.
+    Deliver(Vec<(DeviceId, Bytes)>),
+    /// Is this node using the ownership directory?
+    Directory,
     /// Is anyone there?
     Ping,
 }
@@ -88,6 +110,8 @@ pub enum Reply {
     Lagged,
     /// Done.
     Done,
+    /// Number successfully queued in this batch.
+    Count(u16),
     /// The answer to a takeover.
     Taken {
         /// These connections there are newer, and stay.
@@ -140,8 +164,16 @@ impl Request {
             Self::Find(_) => DEVICE,
             Self::LagSome(d) | Self::Close(d) => d.len() * DEVICE,
             Self::Takeover { holdings, .. } => 8 + holdings.len() * HOLDING,
-            Self::LagAll | Self::Ping => 0,
+            Self::LagAll | Self::Ping | Self::Directory => 0,
+            Self::Distribute(e) | Self::Deliver(e) => {
+                e.iter().map(|(_, b)| DEVICE + 2 + b.len()).sum()
+            }
         };
+        if let Self::Distribute(e) | Self::Deliver(e) = self
+            && (e.is_empty() || e.len() > BATCH_LIMIT || size > BATCH_BYTES)
+        {
+            return Bytes::new();
+        }
         let mut b = BytesMut::with_capacity(1 + size);
         match self {
             Self::Live(d, l) => {
@@ -174,6 +206,22 @@ impl Request {
                 b.put_u8(TAKEOVER);
                 b.put_u64(*origin);
                 put_holdings(&mut b, holdings);
+            }
+            Self::Directory => b.put_u8(DIRECTORY),
+            Self::Distribute(e) | Self::Deliver(e) => {
+                b.put_u8(if matches!(self, Self::Deliver(_)) {
+                    DELIVER
+                } else {
+                    DISTRIBUTE
+                });
+                for (d, p) in e {
+                    if p.is_empty() || p.len() > TAGGED_LIMIT {
+                        return Bytes::new();
+                    }
+                    b.put_slice(d.as_bytes());
+                    b.put_u16(u16::try_from(p.len()).unwrap_or_default());
+                    b.put_slice(p);
+                }
             }
             Self::Ping => b.put_u8(PING),
         }
@@ -216,6 +264,27 @@ impl Request {
                 })
             }
             CLOSE => devices(rest).map(Self::Close),
+            DIRECTORY => rest.is_empty().then_some(Self::Directory),
+            DISTRIBUTE | DELIVER if !rest.is_empty() && rest.len() <= BATCH_BYTES => {
+                let mut events = Vec::new();
+                let mut tail = rest;
+                while !tail.is_empty() {
+                    let (d, r) = tail.split_first_chunk::<DEVICE>()?;
+                    let (len, r) = r.split_first_chunk::<2>()?;
+                    let len = usize::from(u16::from_be_bytes(*len));
+                    if len == 0 || len > TAGGED_LIMIT || events.len() >= BATCH_LIMIT {
+                        return None;
+                    }
+                    let (p, r) = r.split_at_checked(len)?;
+                    events.push((DeviceId::from_bytes(*d), b.slice_ref(p)));
+                    tail = r;
+                }
+                Some(if op == DISTRIBUTE {
+                    Self::Distribute(events)
+                } else {
+                    Self::Deliver(events)
+                })
+            }
             PING => rest.is_empty().then_some(Self::Ping),
             _ => None,
         }
@@ -231,6 +300,10 @@ impl Reply {
             Self::Queued => Bytes::from_static(&[QUEUED]),
             Self::Lagged => Bytes::from_static(&[LAGGED]),
             Self::Done => Bytes::from_static(&[DONE]),
+            Self::Count(n) => {
+                let [a, b] = n.to_be_bytes();
+                Bytes::copy_from_slice(&[COUNT, a, b])
+            }
             Self::Refused => Bytes::from_static(&[REFUSED]),
             Self::Taken { kept, closed } => {
                 // Both lists answer one request, so together they hold at most `MAX_ITEMS`.
@@ -252,6 +325,7 @@ impl Reply {
     #[must_use]
     pub fn decode(b: &[u8]) -> Option<Self> {
         match b.split_first()? {
+            (&COUNT, [a, b]) => Some(Self::Count(u16::from_be_bytes([*a, *b]))),
             (&ABSENT, []) => Some(Self::Absent),
             (&QUEUED, []) => Some(Self::Queued),
             (&LAGGED, []) => Some(Self::Lagged),
@@ -304,6 +378,12 @@ mod tests {
             },
             Request::Close(vec![d(8)]),
             Request::Ping,
+            Request::Directory,
+            Request::Distribute(vec![
+                (d(9), Bytes::from_static(b"presence")),
+                (d(10), Bytes::from_static(b"typing")),
+            ]),
+            Request::Deliver(vec![(d(11), Bytes::from_static(b"presence"))]),
         ];
         for r in all {
             let bytes = r.encode();
@@ -317,6 +397,7 @@ mod tests {
     fn replies_survive_the_wire() {
         let all = [
             Reply::Absent,
+            Reply::Count(1024),
             Reply::Queued,
             Reply::Lagged,
             Reply::Done,
@@ -337,6 +418,20 @@ mod tests {
 
     #[test]
     fn malformed_and_oversized_requests_are_refused() {
+        let valid = Request::Distribute(vec![(d(1), Bytes::from_static(b"test"))]).encode();
+        for n in 0..valid.len() {
+            assert!(Request::decode(&valid.slice(..n)).is_none());
+        }
+        assert!(
+            Request::Deliver(vec![(d(1), Bytes::from_static(b"x")); BATCH_LIMIT + 1])
+                .encode()
+                .is_empty()
+        );
+        assert!(
+            Request::Distribute(vec![(d(1), Bytes::from(vec![0; TAGGED_LIMIT + 1]))])
+                .encode()
+                .is_empty()
+        );
         let bad: [&[u8]; 8] = [
             b"",
             &[0],

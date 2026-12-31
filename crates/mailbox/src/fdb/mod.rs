@@ -216,6 +216,8 @@ macro_rules! transact {
     }};
 }
 
+pub mod owners;
+
 impl FdbMailbox {
     /// Benchmark compatibility entry point. All writers run on Compio.
     ///
@@ -999,6 +1001,7 @@ impl Mailbox for FdbMailbox {
         for d in devices {
             let device = inner.secrets.device(d.as_bytes());
             transact!(inner, |trx| {
+                inner.clear_owner(trx, d).await?;
                 // No device tombstone. Concurrent enrollments must recheck the registry.
                 trx.atomic_op(
                     &inner.layout.key(b'X', &[]),

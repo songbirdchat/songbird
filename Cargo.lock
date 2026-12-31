@@ -5752,6 +5752,7 @@ dependencies = [
  "rcgen",
  "redis",
  "songbird-link",
+ "songbird-mailbox",
  "songbird-types",
  "songbird-valkey",
  "thiserror 2.0.21",

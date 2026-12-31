@@ -2644,6 +2644,7 @@ dependencies = [
  "papaya",
  "redis",
  "songbird-link",
+ "songbird-mailbox",
  "songbird-types",
  "songbird-valkey",
  "thiserror",

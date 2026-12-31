@@ -18,7 +18,35 @@ impl DirectRouter {
         cfg: NodeConfig,
         client: redis::Client,
     ) -> Result<Self, DirectRouterError> {
-        Self::start_compio(cfg.tls.clone(), cfg.members_key.clone(), Some(cfg), client).await
+        Self::start_compio(
+            cfg.tls.clone(),
+            cfg.members_key.clone(),
+            Some(cfg),
+            client,
+            #[cfg(feature = "fdb-owners")]
+            None,
+        )
+        .await
+    }
+
+    /// Use the mailbox cluster for short-lived routing leases.
+    /// # Errors
+    /// Listener setup, reactor startup or registration failed.
+    #[cfg(feature = "fdb-owners")]
+    pub async fn compio_node_with_owners(
+        cfg: NodeConfig,
+        client: redis::Client,
+        store: songbird_mailbox::fdb::owners::Owners,
+    ) -> Result<Self, DirectRouterError> {
+        let leases = leases::Leases::new(store, cfg.advertise.id())?;
+        Self::start_compio(
+            cfg.tls.clone(),
+            cfg.members_key.clone(),
+            Some(cfg),
+            client,
+            Some(leases),
+        )
+        .await
     }
 
     /// Sender-only membership and TLS links. This process never advertises a listener.
@@ -30,19 +58,31 @@ impl DirectRouter {
         key: &str,
         client: redis::Client,
     ) -> Result<Self, DirectRouterError> {
-        Self::start_compio(tls, key.to_owned(), None, client).await
+        Self::start_compio(
+            tls,
+            key.to_owned(),
+            None,
+            client,
+            #[cfg(feature = "fdb-owners")]
+            None,
+        )
+        .await
     }
     async fn start_compio(
         tls: LinkTls,
         key: String,
         cfg: Option<NodeConfig>,
         client: redis::Client,
+        #[cfg(feature = "fdb-owners")] leases: Option<leases::Leases>,
     ) -> Result<Self, DirectRouterError> {
         let (ready, result) = oneshot::channel();
         let (finish, finished) = flume::bounded::<()>(0);
         let (stop, mut stopping) = watch::channel(false);
         let inner = Arc::new(Inner {
             native: true,
+            next_batch: AtomicU64::default(),
+            #[cfg(feature = "fdb-owners")]
+            leases,
             local: LocalRouter::new(),
             peers: ArcSwap::from_pointee(Vec::new()),
             hints: papaya::HashMap::new(),
@@ -69,6 +109,10 @@ impl DirectRouter {
                     }
                 };
                 rt.block_on(async move {
+                    #[cfg(feature = "fdb-owners")]
+                    if inner.has_directory() {
+                        spawn(leases::Leases::maintain(inner.clone())).detach();
+                    }
                     let mut membership = Membership {
                         client,
                         conn: None,
@@ -77,26 +121,7 @@ impl DirectRouter {
                     };
                     let start = async {
                         if let Some(cfg) = cfg {
-                            let listener = TcpListener::bind(cfg.listen).await?;
-                            let admit = std::iter::once(("delivery.".to_owned(), Rights::Node))
-                                .chain(
-                                    cfg.senders
-                                        .into_iter()
-                                        .filter(|p| p != "delivery.")
-                                        .map(|p| (p, Rights::Sender)),
-                                )
-                                .map(|(prefix, rights)| Admit {
-                                    prefix,
-                                    handler: handler(&inner, rights),
-                                })
-                                .collect();
-                            spawn(songbird_link::completion::serve(
-                                listener,
-                                cfg.tls,
-                                admit,
-                                Arc::default(),
-                            ))
-                            .detach();
+                            start_listener(&inner, cfg).await?;
                         }
                         let listed = membership.update(false).await?;
                         inner.meet(&listed, &stop);
@@ -123,6 +148,13 @@ impl DirectRouter {
                         }
                     }
                     if success {
+                        #[cfg(feature = "fdb-owners")]
+                        let _ = timeout(MEMBER_TTL, async {
+                            while inner.stats.pending_leases.load(Ordering::Acquire) > 0 {
+                                sleep(Duration::from_millis(5)).await;
+                            }
+                        })
+                        .await;
                         let _ = membership.update(true).await;
                     }
                 });
@@ -132,6 +164,30 @@ impl DirectRouter {
             .map_err(|_| io::Error::other("peer reactor stopped during startup"))??;
         Ok(router)
     }
+}
+
+async fn start_listener(inner: &Arc<Inner>, cfg: NodeConfig) -> io::Result<()> {
+    let listener = TcpListener::bind(cfg.listen).await?;
+    let admit = std::iter::once(("delivery.".to_owned(), Rights::Node))
+        .chain(
+            cfg.senders
+                .into_iter()
+                .filter(|p| p != "delivery.")
+                .map(|p| (p, Rights::Sender)),
+        )
+        .map(|(prefix, rights)| Admit {
+            prefix,
+            handler: handler(inner, rights),
+        })
+        .collect();
+    spawn(songbird_link::completion::serve(
+        listener,
+        cfg.tls,
+        admit,
+        Arc::default(),
+    ))
+    .detach();
+    Ok(())
 }
 
 // Membership is control traffic only. Reuse redis-rs authentication, TLS

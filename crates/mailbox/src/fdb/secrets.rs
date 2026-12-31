@@ -49,6 +49,10 @@ impl Secrets {
         self.keyed(b'd', id)
     }
 
+    pub(crate) fn owner(&self, id: &[u8; 16]) -> Tag {
+        self.keyed(b'o', id)
+    }
+
     pub(crate) fn group(&self, id: &[u8; 16]) -> [u8; 16] {
         self.keyed(b'g', id)
     }
