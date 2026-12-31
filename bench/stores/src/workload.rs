@@ -71,12 +71,25 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
         .unwrap()
         .as_nanos() as u64;
     let run_id = setting("SEED", run_id);
+    // Consecutive synthetic IDs cycle through all four Iggy partitions.
+    // Permute the active devices once to model less regular placement.
+    let mut fixed: Vec<_> = (0..groups * recipients as u64)
+        .map(|i| device(i, run_id))
+        .collect();
+    if setting("SHUFFLE_GROUPS", 0) == 1 {
+        let mut shuffle = Rng(run_id.max(1));
+        for n in (1..fixed.len()).rev() {
+            fixed.swap(n, (shuffle.next() % (n as u64 + 1)) as usize);
+        }
+    }
+    let fixed = Arc::new(fixed);
     prepare((0..devices).map(|n| device(n, run_id)).collect()).await;
     let deadline = Instant::now() + Duration::from_secs(secs);
     let start = Instant::now();
     let mut tasks = Vec::new();
     for t in 0..senders {
         let m = m.clone();
+        let fixed = Arc::clone(&fixed);
         tasks.push(tokio::spawn(async move {
             let mut rng = Rng(run_id ^ (t + 1).wrapping_mul(0xA24B_AED4_963E_E407) | 1);
             // Envelopes are ciphertext in production: random bytes, so a compressing file system
@@ -99,8 +112,8 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
                 let mut devs: Vec<DeviceId> = Vec::with_capacity(recipients);
                 if groups > 0 {
                     // Each sender revisits one stable group. Different groups never overlap.
-                    let start = (t % groups) * recipients as u64;
-                    devs.extend((0..recipients).map(|i| device(start + i as u64, run_id)));
+                    let start = (t % groups) as usize * recipients;
+                    devs.extend_from_slice(&fixed[start..start + recipients]);
                 }
                 while devs.len() < recipients {
                     let d = device(rng.next() % devices, run_id);
