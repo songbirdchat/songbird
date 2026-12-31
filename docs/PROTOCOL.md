@@ -2711,12 +2711,13 @@ bound in, so an old profile cannot be served under a newer version.
 
 ### 10.5 Presence, last seen and nudges
 
-The server never reveals connection state: no answer, header or timing tells a sender whether a
-recipient is online. Apps tell their allowed contacts themselves (`songbird_content::presence`).
+Apps tell their allowed contacts their status directly (`songbird_content::presence`). The
+service reports no per-device result. Transport timing and traffic volume can still reveal
+activity. A device holding a socket may be invisible or running a background task.
 
 **Presence** (`Content.presence`: online, away, busy, or offline with `last_seen_ms` to the
-minute; `wants_reply` when just come online) goes **sealed**, in one batch to every allowed
-contact's devices:
+minute, `wants_reply` on foreground and refresh) goes **sealed**. Split a large audience at
+either wire limit and recompute the combined access key for each resulting batch.
 
 ```text
 PUT /v1/ephemeral/sealed   (no device signature)
@@ -2734,17 +2735,27 @@ group typing over the identified WebSocket.
   cannot probe anyone. A wrong key refuses the whole batch, with the same 204; devices
   that are not listed are left out.
 - Throttle: per IP range, counted per device addressed (1,000,000 an hour, burst 20,000).
-- Never stored; routed to connected devices only; the answer is always 204 with no body.
+- Status payloads are never stored. They reach connected devices only. Valid requests and
+  failed recipient-key checks both return 204 with no body. Rate limits and malformed
+  requests may still produce request-level errors.
 - The server learns who receives presence and when, never who sent it, beyond correlating the
   request's address and time with the sender's own connection (sealed sender's known limit).
 
-**The sender's rules** (`Presencer`): at most one batch per 5 s, the latest state wins and is
-always sent after the debounce; the same state is not sent twice; going background sends
-"offline" with last seen (if shared); contacts that asked get one reply each, at most once a
-minute; **invisible sends nothing at all**, and neither does "Nobody" for both online and last
-seen. A contact who was offline all along keeps the last value it saw, or shows "last seen
-recently": the server keeps no presence state. Reciprocity: a user who shares last seen with
-nobody sees nobody's.
+**Sender rules.** The last change wins a five-second debounce. Background sends offline
+with last seen if allowed. Invisible and hiding both fields suppress all sends and replies.
+Once per minute a foreground session may ask up to 24 allowed contacts to refresh. The
+open chat comes first, then visible mobile rows or recently rendered desktop rows, then pinned and recent direct
+chats. A scroll alone sends nothing. Replies are limited to one per contact per minute.
+
+**Receiver rules.** Use the authenticated sender device and the encrypted content timestamp
+to order updates within that device. A sleeping phone cannot hide an active desktop.
+Busy takes precedence over online, then away. After 180 seconds without a refresh, a live
+observation expires on the next minute tick. Show the latest explicit last seen, if shared
+and reciprocal, or “recently”. Never infer a precise last-seen time from an expiry.
+
+**Routing.** Direct delivery nodes may store a short-lived device-to-node lease in
+FoundationDB. The lease has no status or contact list. It serves only to route live events.
+The [delivery runbook](RUNBOOKS/delivery.md) describes expiry and fallback.
 
 **Nudges** (`Content.attention {NUDGE}`) go identified on the WebSocket in the attention frame
 (`0x04`): the connection's ephemeral bucket, then budgets in `valkey-hot` per (sender,

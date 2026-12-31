@@ -114,6 +114,27 @@ With `direct`:
 - Log at start: `direct router joined peers=N`. `peers` below the number of other nodes means one
   did not answer within 3 s of the start.
 
+### Device ownership for ephemeral batches
+
+With direct routing and a FoundationDB mailbox, `[delivery.router.direct] fdb_owners`
+defaults to true. Use the same mailbox prefix and master key across nodes. API instances
+receive no database credentials. Update delivery first and API second. A capability
+probe on the peer link selects grouped routing. Mixed fleets and failed lookups
+use bounded peer discovery. Set `fdb_owners = false` on delivery to roll back to that
+path. Remove the option before downgrading to a binary that predates it.
+
+Lease writes are asynchronous on four bounded Compio queues per node. A connection
+can move before its row commits. Takeovers update peer hints immediately. The owning
+node checks its live table before delivery. A stale hint can lose a best-effort update.
+Durable messages always retain their own mailbox and reconnect guarantees.
+
+Renew every 30 seconds in transactions of up to 256 devices. Allow for one lease
+rewrite and an expiry-index replacement per connection per interval. Logical expiry
+is 90 seconds. Synchronize clocks on all nodes. A running lease worker sweeps up to
+4,096 expired rows per interval. After disabling every worker, orphan rows remain
+until cleanup resumes. Forget removes both indexes transactionally. Do not copy
+routing records to a different cluster or use them to populate user-facing status.
+
 ## Overload: connections refused (close 4101)
 
 - Detection: `connections_refused_total` rising; clients report 4101 with a retry hint.
