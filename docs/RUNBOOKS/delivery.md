@@ -83,6 +83,29 @@ lifetimes. Physical pages, snapshots and backups may retain old data.
 Never restore a stale mailbox over an active deployment. Rehearse recovery
 with the registry generation, client seeds and resend logs in isolation.
 
+### Investigating slow mailbox commits
+
+Compare `songbird_delivery_store_seconds` with
+`songbird_delivery_fdb_commit_seconds` on the private metrics endpoint.
+The second histogram records one successful commit per transaction containing
+new mail. It excludes read-only replays, failed attempts, ACKs and lease writes.
+The first measures individual WebSocket sends and includes more work. Compare
+trends across time windows instead of subtracting their percentiles.
+
+- For slow commits, correlate the same time window with the transaction logs'
+  `TLogQueueCommitSlow` events, `AsyncFileKAIOSyncLatency` where available,
+  storage queue depth, device latency and filesystem journal waits. Separate
+  transaction log and storage I/O on independent physical media. Placing two
+  processes on one saturated volume still shares its write stalls.
+- For slow sends with fast commits, check queueing, retry counts, read versions,
+  key enrollment and the number of recipients. Reproduce with the
+  [isolated Compio trial](../../trials/fdb-mailbox/README.md#replicated-shared-body-latency).
+- Measure after a restart as well as under steady traffic. A healthy replication
+  status alone does not bound latency. The [Linux I/O trial](../reports/2026-12-31-shared-commits.md)
+  covers a version-specific alternative to evaluate on a staging clone. Keep
+  production server defaults until a representative restart, sustained load,
+  disk growth and host-loss test pass. Never weaken sync or replication.
+
 ## Routing between nodes
 
 `[delivery.router] backend` says how a stored envelope reaches a session on another node. Every

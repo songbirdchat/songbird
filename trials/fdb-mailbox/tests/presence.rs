@@ -15,7 +15,7 @@ use songbird_router::{
     InboxSizes, Routed, Router,
     direct::{Address, DirectRouter, NodeConfig},
 };
-use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox, lock::Phone, owners::Owner};
+use songbird_trial_fdb_mailbox::{FdbConfig, FdbMailbox, lock::Phone, owners::Owner, timing};
 use songbird_types::DeviceId;
 use std::{
     sync::atomic::Ordering,
@@ -343,6 +343,120 @@ fn routing() {
     });
 }
 
+/// Emit timings outside the measured loop. Run these tests with one test
+/// thread because the optional transaction tracer is process-wide.
+fn phases(shared: bool, size: usize, samples: &[timing::Sample]) {
+    for s in samples {
+        println!(
+            "phase,{shared},{size},{},{},{},{},{},{},{},{}",
+            s.end_ms,
+            s.queued_us,
+            s.prepare_us,
+            s.commit_us,
+            s.total_us,
+            s.jobs,
+            s.error,
+            s.total_us
+                .saturating_sub(s.queued_us + s.prepare_us + s.commit_us)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a disposable FoundationDB cluster"]
+fn isolated_shared() {
+    run(async {
+        let n: u64 = std::env::var("SHARED_ROUNDS").map_or(1024, |v| v.parse().unwrap());
+        assert!((1..=9000).contains(&n));
+        let size = std::env::var("SHARED_BYTES").map_or(4096, |v| v.parse().unwrap());
+        let devices: Vec<_> = (0..128).map(|_| DeviceId::random().unwrap()).collect();
+        let db = mailbox();
+        db.require_triple().await.unwrap();
+        let mut phones = Vec::new();
+        for d in &devices {
+            let phone = Phone::new().unwrap();
+            db.set_key(d, &phone.public().unwrap()).await.unwrap();
+            phones.push(phone);
+        }
+        let concurrency = std::env::var("SHARED_INFLIGHT").map_or(1, |v| v.parse().unwrap());
+        assert!((1..=64).contains(&concurrency));
+        assert!((8..=65536).contains(&size));
+        let body = |i: u64| {
+            let mut value = vec![i as u8; size];
+            value[..8].copy_from_slice(&i.to_be_bytes());
+            Bytes::from(value)
+        };
+        let send = |i| {
+            let db = &db;
+            let req = StoreRequest {
+                payload: Payload::Shared {
+                    devices: devices.clone(),
+                    body: body(i),
+                },
+                mls: None,
+                expires_after: None,
+                idempotency_key: Some(u128::from(i).to_be_bytes()),
+            };
+            async move {
+                let start = Instant::now();
+                let out = db.store(req).await.unwrap();
+                let elapsed = start.elapsed().as_micros();
+                assert!(!out.replayed);
+                assert_eq!(out.seqs, vec![out.seqs[0]; 128]);
+                (i, out.seqs[0], elapsed)
+            }
+        };
+        use futures_util::{StreamExt as _, stream};
+        assert_eq!(send(0).await.1, 1);
+        let mut times = Vec::new();
+        let mut expected = vec![None; n as usize + 1];
+        expected[0] = Some(0);
+        timing::enable();
+        timing::drain();
+        let start = Instant::now();
+        let mut requests = stream::iter(1..=n).map(send).buffer_unordered(concurrency);
+        while let Some((i, seq, elapsed)) = requests.next().await {
+            assert!(expected[seq as usize - 1].replace(i).is_none());
+            times.push(elapsed);
+        }
+        let elapsed_ms = start.elapsed().as_millis();
+        let samples = timing::drain();
+        assert_eq!(
+            samples
+                .iter()
+                .filter(|s| s.error == 0)
+                .map(|s| s.jobs)
+                .sum::<usize>(),
+            times.len()
+        );
+        phases(true, size, &samples);
+        let slow = times.iter().filter(|us| **us >= 100_000).count();
+        report(
+            &format!(
+                "isolated size={size} inflight={concurrency} elapsed_ms={elapsed_ms} over_100ms={slow}"
+            ),
+            times,
+        );
+        for idx in [0, 127] {
+            let d = &devices[idx];
+            let starts = db.chains(d).await.unwrap();
+            let mut cursor = 0;
+            while cursor <= n {
+                let page = db.fetch_after(d, cursor, 64).await.unwrap();
+                assert!(!page.is_empty());
+                for row in page {
+                    assert_eq!(row.seq, cursor + 1);
+                    let opened = phones[idx].open(row.seq, &row.envelope, &starts).unwrap();
+                    assert_eq!(opened, body(expected[cursor as usize].unwrap()).as_ref());
+                    cursor += 1;
+                }
+            }
+        }
+        db.wipe().await.unwrap();
+        db.require_triple().await.unwrap();
+    });
+}
+
 #[test]
 fn shared_storage() {
     run(async {
@@ -364,6 +478,12 @@ fn shared_storage() {
             let mut initial = [0; 2];
             let mut expected = Vec::new();
             let n = 64;
+            let trace = std::env::var_os("TRACE_PHASES").is_some();
+            let mut traces = [Vec::new(), Vec::new()];
+            if trace {
+                timing::enable();
+                timing::drain();
+            }
             for i in 0..=n {
                 let body = Bytes::from(vec![i as u8; size]);
                 // Compare both layouts under the same changing disk load.
@@ -396,6 +516,12 @@ fn shared_storage() {
                     let out = db.store(req).await.unwrap();
                     let elapsed = t.elapsed().as_micros();
                     assert!(out.seqs.iter().all(|s| *s == i + 1));
+                    if trace {
+                        let samples = timing::drain();
+                        if i > 0 {
+                            traces[arm].extend(samples);
+                        }
+                    }
                     if i == 0 {
                         initial[arm] = bytes(db.dump().await.unwrap());
                     } else {
@@ -407,6 +533,7 @@ fn shared_storage() {
             for (arm, db) in stores.into_iter().enumerate() {
                 let shared = arm == 1;
                 let phones = &mut keys[arm];
+                phases(shared, size, &traces[arm]);
                 let before = initial[arm];
                 let latencies = std::mem::take(&mut timings[arm]);
                 let rows = db.dump().await.unwrap();

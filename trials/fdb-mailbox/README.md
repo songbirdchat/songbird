@@ -168,3 +168,30 @@ development SurrealDB store and no request gate. Production startup is disabled.
 device keys before timing. A shipping client still needs enrollment and
 offline envelope opening. Neither a test client nor the mixed workload is a
 production migration path.
+
+## Replicated shared-body latency
+
+Use an isolated, healthy triple cluster on durable storage. The test enrolls 128
+devices, warms the chains with one send, then sends a unique 4 KiB body each
+round. It validates every sequence, opens every message on two devices and
+clears its random test prefix. Run one test per process because phase timing
+is process-wide. The separate paired test checks ACK and forget cleanup.
+
+```sh
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export CARGO_PROFILE_RELEASE_DEBUG=0
+export SHARED_ROUNDS=2048 SHARED_BYTES=4096
+cargo test --release --locked --test presence -- isolated_shared --ignored --nocapture --test-threads=1
+SHARED_INFLIGHT=8 SHARED_ROUNDS=1024 cargo test --release --locked --test presence -- isolated_shared --ignored --nocapture --test-threads=1
+TRACE_PHASES=1 cargo test --release --locked --test presence -- shared_storage --nocapture --test-threads=1
+```
+
+The `isolated` summary measures caller wait per send. The `phase` rows measure
+writer attempts. Fields after the prefix are shared, bytes, end time in Unix
+milliseconds, first job queue wait, preparation, commit, total, jobs, FDB
+error code and time outside the current attempt. Durations use microseconds.
+A batch counts once in the phase data. Never add percentiles from separate
+distributions. Compare the first run after recovery and later runs separately.
+
+See [the replicated comparison](../../docs/reports/2026-12-31-shared-commits.md)
+for the storage profiles and the limitations of a single physical disk.
