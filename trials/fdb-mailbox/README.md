@@ -93,3 +93,44 @@ STORE=iggy target/release/songbird-trial-fdb-mailbox
 - `fanout_writers` counts distinct local writers that completed a batch containing a multi-device
   request. It measures distribution over the run, not the number simultaneously committing.
   The second line of retry metrics counts writer transaction retries, excluding ACKs.
+
+## Replicated mailbox traffic
+
+Use only disposable stores. Start a triple FoundationDB cluster and three Iggy 0.10
+brokers in one VSR cluster with the default replication factor set to all. Give the
+two Iggy delivery instances an isolated Valkey for leases. The test generates a private
+CA, two delivery identities, an isolated stream, temporary key directories and a new
+FoundationDB prefix. It shuts down both instances before deleting the stream on success.
+Run the binary from this directory after building as above. Supply `FDB_CLUSTER_FILE`,
+`IGGY_ADDR`, `IGGY_PASS` and `VALKEY_URL` in the environment.
+
+```sh
+export MIX=1 DEVICES=4096 SECS=120 RATE=120 SEED=865201 IGGY_CACHE_MIB=64
+STORE=fdb target/release/songbird-trial-fdb-mailbox
+STORE=iggy target/release/songbird-trial-fdb-mailbox
+```
+
+- Two mailbox instances alternate sends. The device reads from one instance and the
+  other verifies its pending count at the end. Use a power of two for DEVICES, at least
+  16. Both instances share a process and the same four-thread driver.
+- RATE is the base offered sends per second. Each 30-second period ends with a
+  five-second burst at three times that rate. Up to 64 stores can be outstanding.
+  Scheduled latency includes backlog. Store latency starts when the task runs.
+- The seeded trace selects 1, 2, 5 or 16 devices in proportions 55/30/13/2. Sixty
+  percent of starting devices are drawn from a hot eighth of the population. Recipient
+  sets repeat. Per-device envelope sizes are 256, 1024, 4096 and 16384 bytes in
+  proportions 60/30/8/2. Contents and secrets are freshly randomized.
+- Three tenths of devices start offline and return in waves at 40%, 60% and 80% of
+  the test duration. A different fifth goes offline halfway through and reconnects
+  at 90%. ACK timers batch cumulatively over 100, 300, 800 or 2000 ms. One send in
+  100 is retried intentionally with the original idempotency key.
+- Device tasks check the returned sequence and real payload before acknowledging.
+  FoundationDB includes device-key registration before timing, then chain lookup
+  and opening on reads. Reconnects measure time from the scheduled return until
+  the first and last verified envelope scheduled during that outage. Online means
+  online at the scheduled send time, even if a disconnect intervenes.
+- A PASS requires contiguous sequences, matching bytes, successful replays and empty
+  mailboxes after ACKs. Verify the Iggy replica lines and the final exit code too.
+  Record FoundationDB replication health with fdbcli before and after each run.
+  This is a synthetic mailbox workload. It exercises fetches for online recipients
+  too. The live WebSocket fast path is measured separately.

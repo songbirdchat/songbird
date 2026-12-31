@@ -7,7 +7,9 @@
 //! STORE=none fdb-bench   # what the locks alone cost
 //! ```
 
+mod mixed;
 mod reconnect;
+mod replicated;
 
 #[allow(dead_code)]
 #[path = "../../../bench/stores/src/workload.rs"]
@@ -22,6 +24,7 @@ use workload::{env, random_secret, setting};
 
 #[tokio::main(worker_threads = 4)]
 async fn main() {
+    let mixed = setting("MIX", 0) == 1;
     let reconnect = setting("BACKLOG", 0) > 0;
     match env("STORE").as_str() {
         "none" => {
@@ -29,6 +32,7 @@ async fn main() {
                 println!("{what}: {mean:.1?}");
             }
         }
+        "iggy" if mixed => replicated::iggy().await,
         "iggy" if reconnect => {
             workload::with_iggy(async |m| {
                 let stats = m.stats();
@@ -49,9 +53,20 @@ async fn main() {
             cfg.writers = setting("WRITERS", 32) as usize;
             cfg.max_batch = setting("MAX_BATCH", 256) as usize;
             cfg.ack_interval = std::time::Duration::from_millis(setting("ACK_MS", 50));
-            cfg.max_per_device = 1_000_000;
+            if !mixed {
+                cfg.max_per_device = 1_000_000;
+            }
+            let peer = mixed.then(|| Arc::new(FdbMailbox::connect(cfg.clone()).unwrap()));
             let m = Arc::new(FdbMailbox::connect(cfg).expect("foundationdb"));
-            if reconnect {
+            if let Some(peer) = peer {
+                mixed::run([m.clone(), peer.clone()]).await;
+                println!(
+                    "peer_retries={}",
+                    peer.stats()
+                        .retries
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                );
+            } else if reconnect {
                 reconnect::run(Arc::clone(&m)).await;
             } else {
                 workload::run_after(Arc::clone(&m), async |devices| {
