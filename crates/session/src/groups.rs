@@ -143,6 +143,14 @@ impl Limit {
         }
     }
 
+    /// Until a moment.
+    pub(crate) fn until(until: tokio::time::Instant) -> Self {
+        Self {
+            until: Some(until),
+            ..Self::default()
+        }
+    }
+
     /// Only reads: what this device has to say to a group waits for the next time.
     pub(crate) fn reads_only() -> Self {
         Self {
@@ -246,6 +254,13 @@ const PASSES: usize = 32;
 pub(crate) async fn sync(actor: &Actor, limit: &Limit) -> bool {
     let ids = private_groups(actor, &[], limit).await;
     read_all(actor, ids, limit).await.0
+}
+
+/// [`sync`], which also answers whether every group could be read.
+pub(crate) async fn sync_once(actor: &Actor, limit: &Limit) -> (bool, bool) {
+    let ids = private_groups(actor, &[], limit).await;
+    let (news, unread) = read_all(actor, ids, limit).await;
+    (news, unread.is_empty())
 }
 
 /// How long after a look the groups that couldn't be read are looked at again.
