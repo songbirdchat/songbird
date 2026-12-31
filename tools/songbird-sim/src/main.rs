@@ -538,7 +538,7 @@ fn print_campaign(s: &campaign::Summary) {
 }
 
 /// The rehearsals: a mistake, the scenario that meets it, and the property that must say so.
-const REHEARSALS: [(&str, &str, &str); 11] = [
+const REHEARSALS: [(&str, &str, &str); 12] = [
     ("shows-copies", "lost-ack-one-copy", "one-copy"),
     ("acks-before-saving", "out-of-order", "ack-saved"),
     ("replies-before-storing", "did-it-send", "store-first"),
@@ -562,6 +562,11 @@ const REHEARSALS: [(&str, &str, &str); 11] = [
     ),
     ("keys-come-after", "the-admin-leaves", "progress"),
     ("forgets-closing", "closed-too-soon", "closed-phone-woken"),
+    (
+        "waits-as-it-closes",
+        "an-answer-lost-on-the-way-out",
+        "closed-phone-woken",
+    ),
 ];
 
 fn verify(evidence: Option<&Path>, seeds: u64) -> Res<bool> {

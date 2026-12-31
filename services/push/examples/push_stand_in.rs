@@ -2,7 +2,8 @@
 //! (`group_notifications.rs` and `closed_phone.rs` in `crates/songbird-ffi/tests`), which are a workspace of their own and
 //! start it as they start the other servers. The consumer, the keys and the queue are the real
 //! ones; only the provider at the end isn't. Prints `ready`, then one line for each push the
-//! stand-in got: the device token it went to, and whether it was the constant wake-up.
+//! stand-in got: the device token it went to, and whether it was the constant wake-up or the
+//! empty push that rings a phone.
 //!
 //! Everything comes from the environment: `SB_STAND_IN_VALKEY` (a `redis://` URL),
 //! `SB_STAND_IN_JOBS`, `SB_STAND_IN_PUSH_KEY` and `SB_STAND_IN_INDEX` (32 bytes in hex), and
@@ -16,7 +17,7 @@ use std::time::Duration;
 use songbird_accounts::{Db, PushStore};
 use songbird_jobs::{ConsumeConfig, Queue, QueueConfig, Stream};
 use songbird_push::{Handler, Providers, PushMetrics};
-use songbird_push_providers::apns::{Apns, ApnsConfig};
+use songbird_push_providers::apns::{Apns, ApnsConfig, VOIP_BODY};
 use songbird_push_providers::test_support::{MockServer, TestCa, p256_pkcs8};
 
 type Failure = Box<dyn std::error::Error>;
@@ -88,7 +89,7 @@ async fn main() -> Result<(), Failure> {
         let all = apple.requests();
         for r in all.iter().skip(said) {
             let token = r.path.rsplit('/').next().unwrap_or_default();
-            let what = if r.body == CONSTANT {
+            let what = if r.body == CONSTANT || r.body == VOIP_BODY.as_bytes() {
                 "constant"
             } else {
                 "other"

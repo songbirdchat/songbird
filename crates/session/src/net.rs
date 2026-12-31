@@ -18,6 +18,7 @@ use songbird_types::DeviceId;
 
 use crate::delivery::Delivery;
 use crate::endpoint::Endpoint;
+use crate::group_wakes::Leaving;
 use crate::http::{Http, HttpError, Request, Response};
 use crate::wire;
 
@@ -170,6 +171,8 @@ pub struct CoreNet {
     delivery: Delivery,
     proofs: Option<tokio::sync::mpsc::Sender<()>>,
     transcripts: Option<tokio::sync::mpsc::Sender<()>>,
+    /// Whether the app is being put away: then a lost answer isn't waited for (`group_wakes.rs`).
+    leaving: Option<Leaving>,
 }
 
 impl CoreNet {
@@ -188,6 +191,35 @@ impl CoreNet {
             delivery,
             proofs: None,
             transcripts: None,
+            leaving: None,
+        }
+    }
+
+    /// Doesn't wait for lost answers once the app is `leaving`.
+    pub(crate) fn hurried_by(mut self, leaving: Leaving) -> Self {
+        self.leaving = Some(leaving);
+        self
+    }
+
+    /// The `answer` of the api, or none in time once the app is being put away.
+    async fn hurried(
+        &self,
+        answer: impl Future<Output = Result<Response, HttpError>>,
+    ) -> Result<Response, HttpError> {
+        self.unless_leaving(answer)
+            .await
+            .unwrap_or(Err(HttpError::Timeout))
+    }
+
+    /// `answer`, or nothing once the app is being put away and has waited long enough for it.
+    async fn unless_leaving<T>(&self, answer: impl Future<Output = T>) -> Option<T> {
+        let Some(leaving) = self.leaving.clone() else {
+            return Some(answer.await);
+        };
+        tokio::select! {
+            biased;
+            r = answer => Some(r),
+            () = leaving.gives_up(tokio::time::Instant::now()) => None,
         }
     }
 
@@ -273,22 +305,30 @@ impl CoreNet {
         let read = method == "GET" || (method == "POST" && POST_READS.contains(&path));
         let deadline = api_deadline(body.as_ref().map_or(0, Vec::len));
         let again = read.then(|| body.clone());
-        match self.api.http.send(request(body), deadline).await {
-            Err(HttpError::Timeout) if again.is_some() => {
-                let body = again.flatten();
-                self.api.http.send(request(body), deadline).await
+        let answer = async {
+            match self.api.http.send(request(body), deadline).await {
+                Err(HttpError::Timeout) if again.is_some() => {
+                    let body = again.flatten();
+                    self.api.http.send(request(body), deadline).await
+                }
+                r => r,
             }
-            r => r,
+        };
+        if read {
+            self.hurried(answer).await
+        } else {
+            answer.await // what the user asked to change isn't cut short
         }
     }
 
     /// `send` over delivery, or a network failure when the server hasn't answered within
-    /// [`SEND_DEADLINE`]: then the connection is made again.
+    /// [`SEND_DEADLINE`], or sooner as the app is put away: then the connection is made again.
     async fn answered<T>(
         &self,
         send: impl Future<Output = Result<T, songbird_client::ClientError>>,
     ) -> CoreResult<T> {
-        let Ok(r) = tokio::time::timeout(SEND_DEADLINE, send).await else {
+        let send = tokio::time::timeout(SEND_DEADLINE, send);
+        let Some(Ok(r)) = self.unless_leaving(send).await else {
             self.delivery.reconnect();
             return Err(CoreError::Network);
         };
@@ -430,8 +470,7 @@ impl Net for CoreNet {
         let deadline = api_deadline(body.len());
         let req = private_request(self.api.url(PATH), body);
         let r = self
-            .api
-            .send(req, deadline)
+            .hurried(self.api.send(req, deadline))
             .await
             .map_err(|e| network("POST", PATH, &e))?;
         Ok((r.status, r.body))
@@ -471,7 +510,8 @@ impl Net for CoreNet {
                 let deadline = api_deadline(body.len());
                 let req = proof_request(method, path, self.api.url(path), body)
                     .ok_or(CoreError::Malformed)?;
-                self.api.send(prefer(req, read), deadline).await
+                self.hurried(self.api.send(prefer(req, read), deadline))
+                    .await
             }
         }
         .map_err(|e| network(method, path, &e))?;
@@ -490,8 +530,7 @@ impl Net for CoreNet {
             let req = proof_request(method, path, self.api.url(path), body)
                 .ok_or(songbird_app_core::Error::Malformed)?;
             let r = self
-                .api
-                .send(req, deadline)
+                .hurried(self.api.send(req, deadline))
                 .await
                 .map_err(|e| network(method, path, &e))?;
             return Ok((r.status, r.body));

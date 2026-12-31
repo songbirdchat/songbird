@@ -949,7 +949,11 @@ pub(crate) async fn open_session(
         Arc::clone(&shared.link),
     )
     .counting(Arc::clone(&shared.traffic));
-    let net = CoreNet::new(api, signer, delivery.clone());
+    let mut net = CoreNet::new(api, signer, delivery.clone());
+    // A computer's app runs on when it isn't in front: it has no hurry.
+    if !shared.computer {
+        net = net.hurried_by(shared.views.wakes.leaving());
+    }
     let (wake, proof_work) = tokio::sync::mpsc::channel(1);
     let (sync_wake, mut sync_work) = tokio::sync::mpsc::channel(1);
     let actor_net = net.clone().with_workers(wake, sync_wake);

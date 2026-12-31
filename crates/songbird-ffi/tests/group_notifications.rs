@@ -16,6 +16,7 @@ use common::{
     phone::{Closed, Phone},
     push::PushService,
     random_key, servers,
+    way::Way,
 };
 use songbird_session::{Account, CoreEvent, MUTED_ALWAYS, NoticeKind, Received};
 use std::time::Duration;
@@ -36,6 +37,8 @@ struct Trip {
     b: (Account, Token),
     c: (Account, Token),
     g: [u8; 16],
+    /// Ben's way to the api. An app stays with the address it signed up at.
+    way: Way,
     _data: tempfile::TempDir,
     _turn: tokio::sync::MutexGuard<'static, ()>,
 }
@@ -56,7 +59,11 @@ async fn trip() -> Option<Trip> {
     let data = tempfile::tempdir().unwrap();
     let ep = &stack.endpoint;
     let (mut ana, _) = Phone::with_media("ana", data.path().join("a"), ep).await;
-    let mut ben = Phone::start("ben", data.path().join("b"), ep).await;
+    let way = Way::default();
+    let mut bens = ep.clone();
+    let api = ep.api.strip_prefix("http://").unwrap();
+    bens.api = format!("http://{}", way.to(api).await);
+    let mut ben = Phone::start("ben", data.path().join("b"), &bens).await;
     let mut cara = Phone::start("cara", data.path().join("c"), ep).await;
     let suffix = format!(
         "{:x}",
@@ -103,6 +110,7 @@ async fn trip() -> Option<Trip> {
         b,
         c,
         g,
+        way,
         _data: data,
         _turn: turn,
     };
@@ -254,6 +262,39 @@ async fn a_phone_put_away_right_after_a_change_is_still_reached() {
         t.ben = ben.close().await;
         t.push.settles().await;
         let text = format!("after change {change}");
+        says(&t.reaches(&t.ben, t.b.1, &text).await, &text);
+    }
+    t.stop().await;
+}
+
+/// The same, and the network loses an answer first: the app waits for it as it is put away. What
+/// it asked may have arrived or not, and what matters now is that it leaves its address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_put_away_while_an_answer_is_lost_is_still_reached() {
+    let Some(mut t) = trip().await else { return };
+    // The network is back as the app goes, or a few seconds later.
+    for back_after in [Duration::ZERO, Duration::from_secs(3)] {
+        let ben = t.ben.open(&t.stack.endpoint).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let b = t.push.count(t.b.1);
+        t.way.loses(true);
+        let cara = vec![t.c.0.id];
+        if back_after.is_zero() {
+            t.ana.core.remove_members(t.g, cara).await.unwrap();
+        } else {
+            t.ana.core.add_members(t.g, cara).await.unwrap();
+        }
+        t.push.wakes(t.b.1, b, 20).await;
+        // It looks at its groups every two seconds: now it waits for an answer.
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let network = async {
+            tokio::time::sleep(back_after).await;
+            t.way.loses(false);
+        };
+        let (ben, ()) = tokio::join!(ben.put_away(), network);
+        t.ben = ben;
+        t.push.settles().await;
+        let text = format!("back after {} s", back_after.as_secs());
         says(&t.reaches(&t.ben, t.b.1, &text).await, &text);
     }
     t.stop().await;

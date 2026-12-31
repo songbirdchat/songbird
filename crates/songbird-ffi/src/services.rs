@@ -4041,6 +4041,16 @@ impl SongbirdCore {
         Ok(())
     }
 
+    /// The app was put away and will stop the core. Answers once it may: when this phone has
+    /// left its groups the addresses they wake it at, or couldn't within about eight seconds.
+    pub async fn put_away(&self) -> Result<(), CoreFailure> {
+        self.on_core(|core| async move {
+            core.put_away().await;
+            Ok(())
+        })
+        .await
+    }
+
     /// The link in use is mobile or metered (`false`: Wi-Fi or unmetered), for the
     /// auto-download settings. Call it at start and as the link changes.
     pub fn set_metered(&self, metered: bool) -> Result<(), CoreFailure> {
