@@ -59,10 +59,18 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
     let cycle = setting("CYCLE", 1) == 1;
     let devices = setting("DEVICES", 10_000);
     let size = setting("SIZE", 256) as usize;
+    let groups = setting("GROUPS_FIXED", 0);
+    let check_all = setting("CHECK_ALL", 0) == 1;
+    assert!(recipients > 0 && recipients as u64 <= devices);
+    assert!(
+        groups <= devices / recipients as u64,
+        "fixed groups must fit"
+    );
     let run_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos() as u64;
+    let run_id = setting("SEED", run_id);
     prepare((0..devices).map(|n| device(n, run_id)).collect()).await;
     let deadline = Instant::now() + Duration::from_secs(secs);
     let start = Instant::now();
@@ -89,6 +97,11 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
                     .collect();
                 let env = Bytes::from(env);
                 let mut devs: Vec<DeviceId> = Vec::with_capacity(recipients);
+                if groups > 0 {
+                    // Each sender revisits one stable group. Different groups never overlap.
+                    let start = (t % groups) * recipients as u64;
+                    devs.extend((0..recipients).map(|i| device(start + i as u64, run_id)));
+                }
                 while devs.len() < recipients {
                     let d = device(rng.next() % devices, run_id);
                     if !devs.contains(&d) {
@@ -133,12 +146,13 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
                 match res {
                     Ok(out) => {
                         r.lat.push(t0.elapsed().as_micros() as u64);
+                        assert_eq!(out.seqs.len(), recipients);
                         r.sends += 1;
                         r.entries += out.seqs.len() as u64;
                         for (d, s) in devs.iter().zip(&out.seqs) {
                             r.seqs.push((*d, *s));
                             if cycle {
-                                let _ = m.ack_up_to(d, *s).await;
+                                m.ack_up_to(d, *s).await.expect("queue ACK");
                             }
                         }
                     }
@@ -185,16 +199,29 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
             bad += 1;
         }
     }
-    // Pending after the ACK path has had time to run.
     let mut left = 0;
-    if cycle {
+    let checked = if !cycle {
+        0
+    } else if check_all {
+        assert!(all.sends > 0 && bad == 0, "missing or invalid sequences");
+        let start = Instant::now();
+        wait_empty(&m, per.keys().copied().collect()).await;
+        println!(
+            "  sends={} checked={} empty_ms={}",
+            all.sends,
+            per.len(),
+            start.elapsed().as_millis()
+        );
+        per.len()
+    } else {
         tokio::time::sleep(Duration::from_millis(500)).await;
         for d in per.keys().take(200) {
-            left += m.count_pending(d).await.unwrap_or(u64::MAX);
+            left += m.count_pending(d).await.expect("count pending");
         }
-    }
+        per.len().min(200)
+    };
     println!(
-        "store={}{} senders={senders} recipients={recipients} shared={shared} cycle={cycle}: {:.0} sends/s, {:.0} entries/s, errors={}, retries={}, latency p50={}us p99={}us p99.9={}us max={}us, seq_check={} ({} devices), pending_after_ack(200 devices)={}",
+        "store={}{} senders={senders} recipients={recipients} shared={shared} cycle={cycle}: {:.0} sends/s, {:.0} entries/s, errors={}, retries={}, latency p50={}us p99={}us p99.9={}us max={}us, seq_check={} ({} devices), pending_after_ack({checked} devices)={}",
         std::env::var("STORE").unwrap_or_default(),
         std::env::var("LABEL").unwrap_or_default(),
         all.sends as f64 / el,
@@ -209,6 +236,34 @@ pub async fn run_after<M: Mailbox>(m: Arc<M>, prepare: impl AsyncFnOnce(Vec<Devi
         per.len(),
         left,
     );
+}
+
+/// Recheck outstanding devices until the queued ACKs take effect. Outside the send timer.
+async fn wait_empty<M: Mailbox>(m: &Arc<M>, mut pending: Vec<DeviceId>) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !pending.is_empty() {
+            let mut next = Vec::new();
+            for chunk in pending.chunks(64) {
+                let mut reads = tokio::task::JoinSet::new();
+                for &d in chunk {
+                    let m = Arc::clone(m);
+                    reads.spawn(async move { (d, m.count_pending(&d).await.unwrap()) });
+                }
+                while let Some(row) = reads.join_next().await {
+                    let (device, count) = row.unwrap();
+                    if count > 0 {
+                        next.push(device);
+                    }
+                }
+            }
+            pending = next;
+            if !pending.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await
+    .expect("pending mail after 30s");
 }
 
 /// The production mailbox (crates/mailbox/src/iggy) on a stream of its own.
