@@ -63,3 +63,33 @@ Allow memory for a copy of the entire backlog in the benchmark client.
   delivery to 64 MiB. The broker and OS may still cache reads.
 
 See the [comparison and limitations](../../docs/reports/2026-12-31-mailbox.md).
+
+## Compare fan-out
+
+See the [measurements and tradeoffs](../../docs/reports/2026-12-31-fanout.md). Use disposable
+stores. Before and after the writer change, build the binary with the same flags and save each
+version separately. Use separate Cargo target directories for the two revisions. The
+benchmark changes can run independently of the writer change.
+
+```sh
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+cargo build --release --locked
+export DEVICES=10000 SECS=3 ACK_MS=50 CYCLE=1 CHECK_ALL=1 WRITERS=32 IGGY_CACHE_MIB=64
+export SEED=865201 SENDERS=16 RECIPIENTS=1000 SHARED=1 SIZE=4096 GROUPS_FIXED=10
+STORE=fdb target/release/songbird-trial-fdb-mailbox
+STORE=iggy target/release/songbird-trial-fdb-mailbox
+```
+
+- `GROUPS_FIXED=0` draws a new set of distinct devices per send. A positive value partitions
+  the first `GROUPS_FIXED * RECIPIENTS` devices into disjoint sets. Each sender always targets
+  the set given by its index modulo `GROUPS_FIXED`. Use 1 for a single busy set.
+- `SHUFFLE_GROUPS=1` shuffles the active devices once before forming fixed sets. This avoids
+  forcing every five consecutive device IDs to touch all four Iggy partitions.
+- `SEED` repeats the choices per sender. The duration is fixed, so the number of completed sends
+  and their interleaving vary. The mailbox prefix, device keys and server secrets remain fresh.
+- `CHECK_ALL=1` with `CYCLE=1` checks the returned sequences and waits up to 30 seconds for
+  every touched inbox to reach zero pending. `empty_ms` is verification time after the sequence
+  check, including the cost of counting. Each ACK is submitted immediately after the store.
+- `fanout_writers` counts distinct local writers that completed a batch containing a multi-device
+  request. It measures distribution over the run, not the number simultaneously committing.
+  The second line of retry metrics counts writer transaction retries, excluding ACKs.
