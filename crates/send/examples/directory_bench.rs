@@ -123,7 +123,7 @@ fn report(what: &str, mut samples: Vec<Duration>) {
 
 #[tokio::main]
 async fn main() {
-    let accounts = setting("ACCOUNTS", 30_000) as usize;
+    let size = setting("ACCOUNTS", 30_000) as usize;
     let changes = setting("CHANGES", 60);
     let every = Duration::from_millis(setting("POLL_MS", 1_000));
     // A database of its own for each run.
@@ -140,10 +140,10 @@ async fn main() {
             .unwrap(),
     );
     let t = Instant::now();
-    let all = seed(&writer, accounts).await;
+    let all = seed(&writer, size).await;
     println!(
-        "seeded {accounts} accounts, {} devices in {:.1}s",
-        accounts * 2,
+        "seeded {size} accounts, {} devices in {:.1}s",
+        size * 2,
         t.elapsed().as_secs_f64()
     );
 
