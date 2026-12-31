@@ -125,7 +125,7 @@ const REPLAY_POLL: u32 = 1000;
 const COMPACTION_RECORD_BYTES: usize = 1 << 20;
 /// How long a remote part may stay incomplete before the re-driver takes it over.
 const REDRIVE_AFTER: Duration = Duration::from_secs(2);
-/// Offsets read with one poll when they are this close.
+/// Largest offset span requested in one poll.
 const READ_SPAN: u64 = 512;
 /// Most entries one compaction pass copies forward (the rest wait for the next pass).
 const RELOCATE_PER_PASS: usize = 100_000;
@@ -424,8 +424,7 @@ impl Shared {
         Ok(None)
     }
 
-    /// The sealed records at `offsets` (cache, else the log): nearby offsets are read with one
-    /// poll.
+    /// The sealed records at `offsets` (cache, else the log), grouping nearby reads.
     async fn sealed(
         &self,
         client: &IggyClient,
@@ -449,16 +448,13 @@ impl Shared {
         );
         let mut i = 0;
         while let Some(&start) = missing.get(i) {
-            // One poll covers every missing offset within READ_SPAN of the first.
-            let mut end = start;
-            let mut j = i;
-            while let Some(&o) = missing.get(j) {
-                if o - start >= READ_SPAN {
-                    break;
-                }
-                end = o;
-                j += 1;
-            }
+            let end = missing
+                .iter()
+                .skip(i)
+                .copied()
+                .take_while(|o| o - start < READ_SPAN)
+                .last()
+                .unwrap_or(start);
             self.stats.reads.fetch_add(1, Ordering::Relaxed);
             let count = u32::try_from(end - start + 1).unwrap_or(u32::MAX);
             let polled = client
@@ -475,17 +471,19 @@ impl Shared {
                 )
                 .await
                 .map_err(|e| unavailable("mailbox read failed", &e))?;
-            let want = missing.get(i..j).unwrap_or_default();
+            // The byte budget can end a poll before count. Resume at the next
+            // requested offset, failing on a missing record instead of looping.
+            let before = i;
             for m in polled.messages {
-                if want.binary_search(&m.header.offset).is_ok() {
+                if missing.get(i) == Some(&m.header.offset) {
                     let s = Sealed::parse(&m.payload).map_err(|_| MailboxError::Unavailable)?;
                     out.insert(m.header.offset, s);
+                    i += 1;
                 }
             }
-            if want.iter().any(|o| !out.contains_key(o)) {
+            if i == before {
                 return Err(MailboxError::Unavailable);
             }
-            i = j;
         }
         Ok(out)
     }

@@ -498,6 +498,38 @@ async fn an_older_send_is_recognised_from_the_topic() {
     assert!(!m.store(send(99)).await.unwrap().replayed, "a new send");
 }
 
+/// A page can span several replies even when its offsets fit in one poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn uncached_page_larger_than_one_poll() {
+    let Some(mut cfg) = config("largepage") else {
+        return;
+    };
+    cfg.cache_bytes = 0;
+    let m = IggyMailbox::connect(cfg).await.unwrap();
+    let device = d(1);
+    // 1.5 MiB before sealing, above the SDK's default 1 MiB reply budget.
+    for i in 1..=48u8 {
+        m.store(StoreRequest {
+            payload: Payload::PerDevice(vec![NewEnvelope {
+                device,
+                envelope: Bytes::from(vec![i; 32 * 1024]),
+            }]),
+            idempotency_key: None,
+            mls: None,
+            expires_after: None,
+        })
+        .await
+        .unwrap();
+    }
+    let page = m.fetch_after(&device, 0, 256).await.unwrap();
+    assert_eq!(page.len(), 48);
+    for (row, i) in page.iter().zip(1..=48u8) {
+        assert_eq!(row.seq, u64::from(i));
+        assert_eq!(row.envelope.len(), 32 * 1024);
+        assert!(row.envelope.iter().all(|&byte| byte == i));
+    }
+}
+
 /// Past its share of memory a record is read from the log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn undelivered_messages_are_read_with_no_room_in_memory() {
