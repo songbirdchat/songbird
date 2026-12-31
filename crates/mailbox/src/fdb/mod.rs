@@ -72,6 +72,8 @@ pub struct FdbConfig {
     pub ack_interval: Duration,
     /// Longest a call may take.
     pub timeout: Duration,
+    /// Successful new-mail commits only. The observer runs on the writer and must not block.
+    pub observe_commit: Option<Arc<dyn Fn(Duration) + Send + Sync>>,
 }
 
 /// Client identity issued by a CA dedicated to the mailbox cluster.
@@ -105,6 +107,7 @@ impl FdbConfig {
             max_per_device: 10_000,
             ack_interval: Duration::from_millis(50),
             timeout: Duration::from_secs(5),
+            observe_commit: None,
         }
     }
 }

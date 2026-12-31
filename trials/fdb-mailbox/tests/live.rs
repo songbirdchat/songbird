@@ -87,7 +87,12 @@ async fn store_fetch_ack_and_seq_rules() {
 
 #[tokio::test]
 async fn idempotency_replays_and_conflicts() {
-    let cfg = config("idem");
+    let mut cfg = config("idem");
+    let commits = Arc::new(std::sync::atomic::AtomicU64::default());
+    let observed = commits.clone();
+    cfg.observe_commit = Some(Arc::new(move |_| {
+        observed.fetch_add(1, Ordering::Relaxed);
+    }));
     let m = WithPhones::connect(cfg);
     let mut req = per(&[(d(1), "a"), (d(2), "b")]);
     req.idempotency_key = Some([3; 16]);
@@ -100,6 +105,11 @@ async fn idempotency_replays_and_conflicts() {
     other.idempotency_key = Some([3; 16]);
     assert_eq!(m.store(other).await, Err(MailboxError::IdempotencyConflict));
     assert_eq!(m.count_pending(&d(3)).await.unwrap(), 0);
+    assert_eq!(
+        commits.load(Ordering::Relaxed),
+        1,
+        "exclude replays and refusals"
+    );
     // The record is a keyed hash: the raw key is nowhere.
     let all = m.dump().await.unwrap();
     assert!(

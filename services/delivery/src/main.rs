@@ -254,6 +254,13 @@ impl Service for Delivery {
                     cert: t.cert.clone(),
                     key: t.key.clone(),
                 });
+                let commits = songbird_service::telemetry::sharded::ShardedHistogram::default();
+                metrics.register(
+                    "delivery_fdb_commit_seconds",
+                    "Successful FoundationDB commit wait per transaction storing new mail",
+                    commits.clone(),
+                )?;
+                cfg.observe_commit = Some(Arc::new(move |elapsed| commits.observe(elapsed)));
                 cfg.writers = f.writers;
                 cfg.max_per_device = u64::try_from(d.mailbox.max_per_device)?;
                 Store::Fdb(Box::new(cfg))

@@ -168,10 +168,17 @@ pub(crate) async fn run(inner: Arc<Inner>, rx: flume::Receiver<Job>) {
 struct View {
     sent: HashMap<[u8; 32], Option<Sent>>,
     epochs: HashMap<[u8; 16], u64>,
-    last: HashMap<Tag, Counter>,
-    pending: HashMap<Tag, u64>,
+    counters: HashMap<Tag, DeviceState>,
     steps: HashMap<Tag, u32>,
     prefetched: HashMap<Tag, Option<Vec<u8>>>,
+}
+
+/// One counter read and at most one counter mutation per device per transaction.
+/// Increment only after the entire job has been staged successfully.
+struct DeviceState {
+    counter: Counter,
+    pending: u64,
+    changed: bool,
 }
 
 impl Writer {
@@ -212,9 +219,23 @@ impl Writer {
             let error = match self.attempt(&trx, jobs, unsure.is_some()).await {
                 Ok(None) => return unsure.ok_or(MailboxError::Unavailable),
                 Ok(Some(outcomes)) => {
-                    let commit = super::timing::start();
+                    let commit = super::timing::start().or_else(|| {
+                        inner
+                            .cfg
+                            .observe_commit
+                            .as_ref()
+                            .map(|_| std::time::Instant::now())
+                    });
                     match trx.commit().await {
                         Ok(_) => {
+                            if let (Some(observe), Some(start)) =
+                                (&inner.cfg.observe_commit, commit)
+                                && outcomes
+                                    .iter()
+                                    .any(|o| o.as_ref().is_ok_and(|s| !s.replayed))
+                            {
+                                observe(start.elapsed());
+                            }
                             finish(commit, 0);
                             inner.stats.commits.fetch_add(1, Ordering::Relaxed);
                             self.stored(jobs, &outcomes);
@@ -262,10 +283,11 @@ impl Writer {
             self.chains.clear();
         }
         let missing = steps.iter().filter(|(d, n)| {
-            let key = view.last.get(*d).map(|c| c.key);
+            let counter = view.counters.get(*d).map(|v| v.counter);
             let chain = self.chains.get(*d);
-            view.last.get(*d).is_none_or(|c| c.last == 0)
-                || chain.is_none_or(|c| Some(c.to) != key || c.left() < **n)
+            counter.is_none_or(|c| {
+                c.last == 0 || chain.is_none_or(|chain| chain.to != c.key || chain.left() < **n)
+            })
         });
         let layout = &self.inner.layout;
         let keys = try_join_all(missing.map(|(d, _)| {
@@ -330,6 +352,24 @@ impl Writer {
             .iter()
             .map(|job| self.take(trx, &mut view, job, now))
             .collect();
+        // A burst to the same group can touch each counter and chain many
+        // times. Only publish the final state, preserving all message rows.
+        let hour = now / BUCKET_MS;
+        for (d, state) in &view.counters {
+            if !state.changed {
+                continue;
+            }
+            trx.set(&inner.layout.key(b'C', &[d]), &state.counter.encode());
+            if let Some(chain) = self.chains.get(d)
+                && let Some(start) = &chain.unstored
+            {
+                trx.set(&inner.layout.key(b'K', &[d, &chain.to, &chain.id]), start);
+            }
+            if self.noted.0 != hour || !self.noted.1.contains(d) {
+                trx.set(&inner.layout.key(b'H', &[d, &hour.to_be_bytes()]), &[]);
+                trx.set(&inner.layout.key(b'T', &[&hour.to_be_bytes(), d]), &[]);
+            }
+        }
         // An idempotency record outlives the messages it names. Check only replays,
         // including a retry of an earlier send in this transaction (read your writes).
         // F may lag an ACK, and expiry can remove individual entries.
@@ -423,8 +463,19 @@ impl Writer {
             steps: devices,
             sent: sent.into_iter().collect(),
             epochs: epochs.into_iter().collect(),
-            last: counters.iter().map(|(d, last, _, _)| (*d, *last)).collect(),
-            pending: counters.iter().map(|(d, _, n, _)| (*d, *n)).collect(),
+            counters: counters
+                .iter()
+                .map(|(d, counter, pending, _)| {
+                    (
+                        *d,
+                        DeviceState {
+                            counter: *counter,
+                            pending: *pending,
+                            changed: false,
+                        },
+                    )
+                })
+                .collect(),
             prefetched: counters.into_iter().filter_map(|row| row.3).collect(),
         })
     }
@@ -475,35 +526,38 @@ impl Writer {
         {
             return Err(MailboxError::StaleEpoch);
         }
-        let mut added: HashMap<Tag, u64> = HashMap::with_capacity(job.tags.len());
-        for d in &job.tags {
-            *added.entry(*d).or_default() += 1;
-        }
-        let limit = inner.cfg.max_per_device;
-        if added
-            .iter()
-            .any(|(d, n)| view.pending.get(d).copied().unwrap_or(0) + n > limit)
-        {
-            return Err(MailboxError::Full);
-        }
-        // Everything that can fail comes before the first write: a send is stored whole or not.
-        let deadline_ms = Inner::deadline(now, job.req.expires_after);
-        let mut seqs = Vec::with_capacity(job.tags.len());
-        let mut last = HashMap::with_capacity(added.len());
-        for d in &job.tags {
-            let next = match last.entry(*d) {
-                hash_map::Entry::Occupied(e) => e.into_mut(),
-                hash_map::Entry::Vacant(e) => {
-                    e.insert(view.last.get(d).copied().unwrap_or_default())
-                }
-            };
-            next.last += 1;
-            if matches!(job.req.payload, Payload::Shared { .. }) {
-                next.last_shared = next.last;
+        // The fingerprint order is stable. Adjacent duplicates receive
+        // consecutive sequences in request order, with no second grouping map.
+        let mut seqs = vec![0; order.len()];
+        let mut indices = order.iter();
+        for same in tags.chunk_by(|a, b| a == b) {
+            let device = same.first().ok_or(MailboxError::Unavailable)?;
+            let state = view.counters.get(device).ok_or(MailboxError::Unavailable)?;
+            let count = u64::try_from(same.len()).map_err(unavailable)?;
+            if state.pending.saturating_add(count) > inner.cfg.max_per_device {
+                return Err(MailboxError::Full);
             }
-            seqs.push(next.last);
+            let mut next = state.counter.last;
+            for &i in indices.by_ref().take(same.len()) {
+                next = next.checked_add(1).ok_or(MailboxError::Unavailable)?;
+                *seqs.get_mut(i).ok_or(MailboxError::Unavailable)? = next;
+            }
         }
-        let mut writes: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(job.tags.len() + 2);
+        let deadline_ms = Inner::deadline(now, job.req.expires_after);
+        let is_shared = matches!(job.req.payload, Payload::Shared { .. });
+        let stamp_time = |bytes: &[u8]| {
+            songbird_proto::envelope::Stamp::split(bytes)
+                .ok()
+                .map(|(stamp, _)| stamp.stamped_at_ms)
+        };
+        let shared_stamp = match &job.req.payload {
+            Payload::Shared { body, .. } => stamp_time(body),
+            Payload::PerDevice(_) => None,
+        };
+        let rows = 1
+            + usize::from(shared_stamp.is_some())
+            + 2 * usize::from(job.req.expires_after.is_some());
+        let mut writes: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(rows * job.tags.len() + 2);
         let shared: Option<(BodyId, BodyKey)> = match &job.req.payload {
             Payload::PerDevice(_) => None,
             Payload::Shared { body, .. } => {
@@ -522,7 +576,11 @@ impl Writer {
         };
         for (i, (d, seq)) in job.tags.iter().zip(&seqs).enumerate() {
             let place = layout.key(b'M', &[d, &seq.to_be_bytes()]);
-            let counter = view.last.get(d).copied().unwrap_or_default();
+            let counter = view
+                .counters
+                .get(d)
+                .ok_or(MailboxError::Unavailable)?
+                .counter;
             // None: the device never gave a key, and nothing is stored that the server could open.
             let chain = self
                 .chains
@@ -533,12 +591,8 @@ impl Writer {
                         && (counter.last > 0 || c.unstored.is_some())
                 })
                 .ok_or(MailboxError::Unavailable)?;
-            if let Some(start) = &chain.unstored {
-                writes.push((layout.key(b'K', &[d, &chain.to, &chain.id]), start.clone()));
-            }
             let sealed;
             let body = if let Some((id, key)) = &shared {
-                writes.push((layout.key(b'S', &[d, &seq.to_be_bytes()]), id.to_vec()));
                 let lock = chain.lock_key(*seq, key).map_err(unavailable)?;
                 sealed = inner.secrets.seal(&place, &lock)?;
                 Body::Shared(*id, &sealed)
@@ -558,11 +612,17 @@ impl Writer {
                 body,
             };
             writes.push((place, entry.encode()));
-            if let Some(value) = job.req.payload.envelope(i)
-                && let Ok((stamp, _)) = songbird_proto::envelope::Stamp::split(value)
-            {
+            let stamped = if is_shared {
+                shared_stamp
+            } else {
+                job.req
+                    .payload
+                    .envelope(i)
+                    .and_then(|value| stamp_time(value))
+            };
+            if let Some(stamped_at_ms) = stamped {
                 let at = layout.key(b'N', &[d, &seq.to_be_bytes()]);
-                let hint = [stamp.stamped_at_ms.to_be_bytes(), deadline_ms.to_be_bytes()].concat();
+                let hint = [stamped_at_ms.to_be_bytes(), deadline_ms.to_be_bytes()].concat();
                 let sealed = inner.secrets.seal(&at, &hint)?;
                 writes.push((at, sealed));
             }
@@ -575,17 +635,19 @@ impl Writer {
                 writes.push((layout.key(b'D', &[&due]), Vec::new()));
             }
         }
-        let hour = now / BUCKET_MS;
+        // No fallible work until this job has been applied to the view.
         for (key, value) in &writes {
             trx.set(key, value);
         }
-        for (d, n) in last {
-            trx.set(&layout.key(b'C', &[&d]), &n.encode());
-            view.last.insert(d, n);
-            *view.pending.entry(d).or_default() += added.get(&d).copied().unwrap_or(0);
-            if self.noted.0 != hour || !self.noted.1.contains(&d) {
-                trx.set(&layout.key(b'H', &[&d, &hour.to_be_bytes()]), &[]);
-                trx.set(&layout.key(b'T', &[&hour.to_be_bytes(), &d]), &[]);
+        for (d, seq) in job.tags.iter().zip(&seqs) {
+            if let Some(state) = view.counters.get_mut(d) {
+                state.counter.last = *seq;
+                if let Some((id, _)) = &shared {
+                    trx.set(&layout.key(b'S', &[d, &seq.to_be_bytes()]), id);
+                    state.counter.last_shared = *seq;
+                }
+                state.pending += 1;
+                state.changed = true;
             }
         }
         if let Some((g, epoch)) = group {
