@@ -162,6 +162,7 @@ struct View {
     last: HashMap<Tag, Counter>,
     pending: HashMap<Tag, u64>,
     steps: HashMap<Tag, u32>,
+    prefetched: HashMap<Tag, Option<Vec<u8>>>,
 }
 
 impl Writer {
@@ -239,7 +240,7 @@ impl Writer {
 
     /// Begins a chain for every device of the batch that has none, or whose chain is for a key
     /// it has replaced or has too few steps left.
-    async fn begin_chains(&mut self, trx: &Transaction, view: &View) -> Result<(), FdbError> {
+    async fn begin_chains(&mut self, trx: &Transaction, view: &mut View) -> Result<(), FdbError> {
         let steps = &view.steps;
         if self.chains.len() + steps.len() > MAX_CHAINS {
             self.chains.clear();
@@ -250,10 +251,17 @@ impl Writer {
             chain.is_none_or(|c| Some(c.to) != key || c.left() < **n)
         });
         let layout = &self.inner.layout;
-        let keys = try_join_all(missing.map(|(d, _)| async move {
-            // Its ID was read with the counter, so a replaced key makes the commit conflict.
-            let public = trx.get(&layout.key(b'P', &[d]), true).await?;
-            Ok::<_, FdbError>(public.map(|p| (*d, p.to_vec())))
+        let keys = try_join_all(missing.map(|(d, _)| {
+            let known = view.prefetched.remove(d);
+            async move {
+                if let Some(key) = known {
+                    return Ok(key.map(|value| (*d, value)));
+                }
+                // A cached chain can also become stale following key rotation.
+                // Its ID was read with the counter, so a replaced key makes the commit conflict.
+                let public = trx.get(&layout.key(b'P', &[d]), true).await?;
+                Ok::<_, FdbError>(public.map(|p| (*d, p.to_vec())))
+            }
         }))
         .await?;
         let keys: Vec<_> = keys.into_iter().flatten().collect();
@@ -303,7 +311,7 @@ impl Writer {
             }
         }
         let mut view = self.read(trx, jobs).await?;
-        self.begin_chains(trx, &view).await?;
+        self.begin_chains(trx, &mut view).await?;
         let now = now_ms();
         let mut outcomes: Vec<_> = jobs
             .iter()
@@ -334,7 +342,16 @@ impl Writer {
             }
         }
         try_join_all(checks).await?;
-        trx.set(&marker, &self.batch.to_le_bytes());
+        // Pure replays are read-only. Only a batch writing new mail needs
+        // a marker to resolve an ambiguous commit. Keep the marker on an
+        // unknown-result retry so that the original attempt is fenced.
+        if look
+            || outcomes
+                .iter()
+                .any(|o| o.as_ref().is_ok_and(|s| !s.replayed))
+        {
+            trx.set(&marker, &self.batch.to_le_bytes());
+        }
         Ok(Some(outcomes))
     }
 
@@ -363,7 +380,17 @@ impl Writer {
             Ok::<_, FdbError>((g, v.and_then(|v| number(&v)).unwrap_or(0)))
         }));
         let counters = try_join_all(devices.iter().map(|(&d, &added)| async move {
-            let last = trx.get(&layout.key(b'C', &[&d]), false).await?;
+            // A cold or exhausted chain always needs the public key. Fetch
+            // it at the same read version as the conflicting counter read.
+            let counter = layout.key(b'C', &[&d]);
+            let key = async {
+                if self.chains.get(&d).is_none_or(|c| c.left() < added) {
+                    let bytes = trx.get(&layout.key(b'P', &[&d]), true).await?;
+                    return Ok::<_, FdbError>(Some((d, bytes.map(|b| b.to_vec()))));
+                }
+                Ok(None)
+            };
+            let (last, public) = try_join(trx.get(&counter, false), key).await?;
             let last = last.and_then(|v| Counter::decode(&v)).unwrap_or_default();
             // The high-water mark bounds pending from above, even with no ACKs.
             // Include the entire batch so it cannot produce a spurious Full.
@@ -376,15 +403,16 @@ impl Writer {
                     pending = inner.pending(trx, &d).await?;
                 }
             }
-            Ok::<_, FdbError>((d, last, pending))
+            Ok::<_, FdbError>((d, last, pending, public))
         }));
         let ((sent, epochs), counters) = try_join(try_join(sent, epochs), counters).await?;
         Ok(View {
             steps: devices,
             sent: sent.into_iter().collect(),
             epochs: epochs.into_iter().collect(),
-            last: counters.iter().map(|(d, last, _)| (*d, *last)).collect(),
-            pending: counters.iter().map(|(d, _, n)| (*d, *n)).collect(),
+            last: counters.iter().map(|(d, last, _, _)| (*d, *last)).collect(),
+            pending: counters.iter().map(|(d, _, n, _)| (*d, *n)).collect(),
+            prefetched: counters.into_iter().filter_map(|row| row.3).collect(),
         })
     }
 
