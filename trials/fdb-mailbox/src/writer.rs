@@ -2,8 +2,8 @@
 //! so a busy node pays for one commit per batch, and an idle one stores a send at once.
 
 use std::collections::{HashMap, HashSet, hash_map};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::rand;
 use foundationdb::{FdbError, Transaction};
@@ -30,6 +30,55 @@ const MAX_NOTED: usize = 100_000;
 const ENTRY_BYTES: usize = 500;
 /// Sends that may wait for one writer.
 const QUEUE: usize = 4_096;
+
+/// A short-lived hint for batching sends that would conflict on device counters.
+/// No I/O under the lock. Other nodes and single sends bypass it entirely.
+#[derive(Default)]
+pub(crate) struct Fanout(Mutex<HashMap<Tag, (usize, usize)>>);
+
+pub(crate) struct Route<'a> {
+    pub(crate) writer: usize,
+    fanout: &'a Fanout,
+    tags: Vec<Tag>,
+}
+
+impl Fanout {
+    pub(crate) fn route(&self, tags: &[Tag], writers: usize) -> Route<'_> {
+        let mut active = self.0.lock().unwrap();
+        // Prefer a writer already working on a shared device. Otherwise reuse
+        // chains for a stable recipient set, even if its order changes.
+        let writer = tags
+            .iter()
+            .find_map(|d| active.get(d).map(|p| p.0))
+            .unwrap_or_else(|| {
+                let tag = tags.iter().min().unwrap();
+                usize::from(u16::from_be_bytes([tag[14], tag[15]])) % writers
+            });
+        for d in tags {
+            active.entry(*d).or_insert((writer, 0)).1 += 1;
+        }
+        Route {
+            writer,
+            fanout: self,
+            tags: tags.to_vec(),
+        }
+    }
+}
+
+// Cancellation merely loses a hint. FoundationDB still arbitrates every race.
+impl Drop for Route<'_> {
+    fn drop(&mut self) {
+        let mut active = self.fanout.0.lock().unwrap();
+        for d in &self.tags {
+            if let hash_map::Entry::Occupied(mut e) = active.entry(*d) {
+                e.get_mut().1 -= 1;
+                if e.get().1 == 0 {
+                    e.remove();
+                }
+            }
+        }
+    }
+}
 
 pub(crate) struct Job {
     pub(crate) req: StoreRequest,
@@ -79,6 +128,7 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Job>) {
         noted: (0, HashSet::new()),
         chains: HashMap::new(),
     };
+    let mut counted = false;
     while let Some(first) = rx.recv().await {
         let mut bytes = first.bytes();
         let mut jobs = vec![first];
@@ -92,6 +142,10 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Job>) {
         let hour = now_ms() / BUCKET_MS;
         match w.store(&jobs).await {
             Ok(outcomes) => {
+                if !counted && jobs.iter().any(|job| job.tags.len() > 1) {
+                    w.inner.stats.fanout_writers.fetch_add(1, Ordering::Relaxed);
+                    counted = true;
+                }
                 w.note(&jobs, &outcomes, hour);
                 for (job, outcome) in jobs.into_iter().zip(outcomes) {
                     let _ = job.answer.send(outcome);
@@ -112,6 +166,7 @@ struct View {
     epochs: HashMap<[u8; 16], u64>,
     last: HashMap<Tag, Counter>,
     pending: HashMap<Tag, u64>,
+    steps: HashMap<Tag, u32>,
 }
 
 impl Writer {
@@ -176,16 +231,8 @@ impl Writer {
 
     /// Begins a chain for every device of the batch that has none, or whose chain is for a key
     /// it has replaced or has too few steps left.
-    async fn begin_chains(
-        &mut self,
-        trx: &Transaction,
-        jobs: &[Job],
-        view: &View,
-    ) -> Result<(), FdbError> {
-        let mut steps: HashMap<Tag, u32> = HashMap::new();
-        for d in jobs.iter().flat_map(|j| &j.tags) {
-            *steps.entry(*d).or_default() += 1;
-        }
+    async fn begin_chains(&mut self, trx: &Transaction, view: &View) -> Result<(), FdbError> {
+        let steps = &view.steps;
         if self.chains.len() + steps.len() > MAX_CHAINS {
             self.chains.clear();
         }
@@ -239,7 +286,7 @@ impl Writer {
             }
         }
         let mut view = self.read(trx, jobs).await?;
-        self.begin_chains(trx, jobs, &view).await?;
+        self.begin_chains(trx, &view).await?;
         let now = now_ms();
         let mut outcomes: Vec<_> = jobs
             .iter()
@@ -286,7 +333,10 @@ impl Writer {
             .filter_map(|j| j.req.mls.as_ref())
             .map(|m| inner.secrets.group(&m.group))
             .collect();
-        let devices: HashSet<Tag> = jobs.iter().flat_map(|j| j.tags.iter().copied()).collect();
+        let mut devices = HashMap::<Tag, u32>::new();
+        for d in jobs.iter().flat_map(|j| &j.tags) {
+            *devices.entry(*d).or_default() += 1;
+        }
         let sent = try_join_all(idempotency.into_iter().map(|id| async move {
             let v = trx.get(&layout.key(b'I', &[&id]), false).await?;
             Ok::<_, FdbError>((id, v.and_then(|v| Sent::decode(&v))))
@@ -295,22 +345,25 @@ impl Writer {
             let v = trx.get(&layout.key(b'E', &[&g]), false).await?;
             Ok::<_, FdbError>((g, v.and_then(|v| number(&v)).unwrap_or(0)))
         }));
-        let counters = try_join_all(devices.into_iter().map(|d| async move {
-            let (last_key, acked_key) = (layout.key(b'C', &[&d]), layout.key(b'F', &[&d]));
-            // The ACK position is only for the limit: read so that an ACK never conflicts.
-            let (last, acked) =
-                try_join(trx.get(&last_key, false), trx.get(&acked_key, true)).await?;
+        let counters = try_join_all(devices.iter().map(|(&d, &added)| async move {
+            let last = trx.get(&layout.key(b'C', &[&d]), false).await?;
             let last = last.and_then(|v| Counter::decode(&v)).unwrap_or_default();
-            let acked = acked.and_then(|v| number(&v)).unwrap_or(0);
-            let mut pending = last.last.saturating_sub(acked);
-            // Expired entries leave holes: count before refusing anyone.
-            if pending >= inner.cfg.max_per_device {
-                pending = inner.pending(trx, &d).await?;
+            // The high-water mark bounds pending from above, even with no ACKs.
+            // Include the entire batch so it cannot produce a spurious Full.
+            let over = |n: u64| n.saturating_add(u64::from(added)) > inner.cfg.max_per_device;
+            let mut pending = last.last;
+            if over(pending) {
+                let acked = trx.get(&layout.key(b'F', &[&d]), true).await?;
+                pending = pending.saturating_sub(acked.and_then(|v| number(&v)).unwrap_or(0));
+                if over(pending) {
+                    pending = inner.pending(trx, &d).await?;
+                }
             }
             Ok::<_, FdbError>((d, last, pending))
         }));
         let ((sent, epochs), counters) = try_join(try_join(sent, epochs), counters).await?;
         Ok(View {
+            steps: devices,
             sent: sent.into_iter().collect(),
             epochs: epochs.into_iter().collect(),
             last: counters.iter().map(|(d, last, _)| (*d, *last)).collect(),
@@ -480,5 +533,29 @@ impl Writer {
             seqs,
             replayed: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fanout;
+
+    #[test]
+    fn affinity_only_lasts_while_sends_are_outstanding() {
+        let routes = Fanout::default();
+        let a = [[0; 16], [2; 16]];
+        let b = [[1; 16], [3; 16]];
+        let first = routes.route(&a, 4);
+        let other = routes.route(&b, 4);
+        assert_ne!(first.writer, other.writer);
+        let overlap = routes.route(&[[4; 16], a[1], a[1]], 4);
+        assert_eq!(overlap.writer, first.writer);
+        drop(first);
+        assert_eq!(routes.route(&[a[1], [5; 16]], 4).writer, overlap.writer);
+        drop(overlap);
+        drop(other);
+        assert!(routes.0.lock().unwrap().is_empty());
+        assert_eq!(routes.route(&[b[1], b[0]], 4).writer, 1);
+        assert_eq!(routes.route(&b, 1).writer, 0);
     }
 }

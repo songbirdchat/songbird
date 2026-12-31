@@ -63,9 +63,10 @@ async fn main() {
             let read =
                 |n: &std::sync::atomic::AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
             println!(
-                "  commits={} retries={}",
+                "  commits={} retries={} fanout_writers={}",
                 read(&stats.commits),
-                read(&stats.retries)
+                read(&stats.retries),
+                read(&stats.fanout_writers)
             );
             m.wipe().await.expect("wipe");
         }

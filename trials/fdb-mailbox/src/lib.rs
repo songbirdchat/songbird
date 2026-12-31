@@ -106,6 +106,8 @@ pub struct Stats {
     pub commits: AtomicU64,
     /// Transactions tried again (conflicts, a changing cluster).
     pub retries: AtomicU64,
+    /// Number of writers that committed at least one multi-device batch.
+    pub fanout_writers: AtomicU64,
 }
 
 /// Why a device's key was not taken.
@@ -145,6 +147,7 @@ struct Inner {
 pub struct FdbMailbox {
     inner: Arc<Inner>,
     writers: Vec<mpsc::Sender<writer::Job>>,
+    fanout: writer::Fanout,
     acks: mpsc::UnboundedSender<(Tag, u64)>,
 }
 
@@ -224,6 +227,7 @@ impl FdbMailbox {
         Ok(Self {
             inner,
             writers,
+            fanout: writer::Fanout::default(),
             acks,
         })
     }
@@ -597,12 +601,18 @@ async fn apply_acks(inner: Arc<Inner>, mut rx: mpsc::UnboundedReceiver<(Tag, u64
                 None => return,
             },
             _ = tick.tick(), if !waiting.is_empty() => {
+                // Coalesce ACKs queued during the last flush. Bound the work even
+                // if producers never stop. A late tick may otherwise flush just one.
+                for _ in 0..rx.len() {
+                    let Ok((device, up_to)) = rx.try_recv() else { break };
+                    let w = waiting.entry(device).or_default();
+                    *w = up_to.max(*w);
+                }
                 let acks: Vec<_> = waiting.drain().collect();
-                let applied = acks
-                    .chunks(ACK_BATCH)
-                    .map(async |batch| (batch, inner.ack(batch).await));
-                for (batch, result) in futures_util::future::join_all(applied).await {
-                    if result.is_err() {
+                // Each batch already reads devices in parallel. Concurrent batches
+                // repeatedly conflict on the same shared-body reference counts.
+                for batch in acks.chunks(ACK_BATCH) {
+                    if inner.ack(batch).await.is_err() {
                         waiting.extend(batch.iter().copied());
                     }
                 }
@@ -631,11 +641,10 @@ impl Mailbox for FdbMailbox {
         }) {
             return Err(MailboxError::Unavailable);
         }
-        // Sends to one device from this node share a writer, so they do not conflict; those to
-        // several share the first one, or they would conflict with each other.
-        let writer = match tags.len() {
-            1 => usize::from(u16::from_be_bytes([first[0], first[1]])) % self.writers.len(),
-            _ => 0,
+        let route = (tags.len() > 1).then(|| self.fanout.route(&tags, self.writers.len()));
+        let writer = match &route {
+            Some(route) => route.writer,
+            None => usize::from(u16::from_be_bytes([first[0], first[1]])) % self.writers.len(),
         };
         let (answer, stored) = oneshot::channel();
         let job = writer::Job { req, tags, answer };

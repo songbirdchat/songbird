@@ -464,3 +464,110 @@ async fn an_ack_reaches_no_further_than_the_mailbox() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(count(&m, "overack", b'F').await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn independent_groups_use_multiple_writers_and_replay_once() {
+    let mut cfg = config("parallel");
+    cfg.writers = 8;
+    let m = Arc::new(WithPhones::connect(cfg));
+    let mut tasks = Vec::new();
+    for i in 0..24u8 {
+        let m = Arc::clone(&m);
+        tasks.push(tokio::spawn(async move {
+            let pair = [d(2 * i), d(2 * i + 1)];
+            let request = |devices: Vec<DeviceId>| StoreRequest {
+                idempotency_key: Some([i; 16]),
+                mls: None,
+                payload: Payload::Shared {
+                    devices,
+                    body: Bytes::from(vec![i]),
+                },
+                expires_after: None,
+            };
+            let (a, b) = tokio::join!(
+                m.store(request(pair.to_vec())),
+                m.store(request(vec![pair[1], pair[0]]))
+            );
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert_ne!(a.replayed, b.replayed);
+            assert_eq!(a.seqs, [1, 1]);
+            assert_eq!(b.seqs, [1, 1]);
+            for device in pair {
+                let rows = m.fetch_after(&device, 0, 2).await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].envelope[..], [i]);
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert!(m.stats().fanout_writers.load(Ordering::Relaxed) > 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_groups_on_two_nodes_preserve_both_inboxes() {
+    let cfg = config("overlap");
+    let phones = Phones::default();
+    let nodes = [
+        Arc::new(WithPhones::node(cfg.clone(), Arc::clone(&phones))),
+        Arc::new(WithPhones::node(cfg, phones)),
+    ];
+    let mut tasks = Vec::new();
+    for i in 1..=64u8 {
+        let m = Arc::clone(&nodes[usize::from(i % 2)]);
+        tasks.push(tokio::spawn(async move {
+            let out = m
+                .store(StoreRequest {
+                    idempotency_key: Some([i; 16]),
+                    mls: None,
+                    payload: Payload::Shared {
+                        devices: vec![d(0), d(i)],
+                        body: Bytes::from(vec![i]),
+                    },
+                    expires_after: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(out.seqs[1], 1);
+            (out.seqs[0], i)
+        }));
+    }
+    let mut expected = Vec::new();
+    for task in tasks {
+        expected.push(task.await.unwrap());
+    }
+    expected.sort_unstable();
+    let all = nodes[0].fetch_after(&d(0), 0, 100).await.unwrap();
+    assert_eq!(all.len(), 64);
+    for (row, (seq, i)) in all.iter().zip(expected) {
+        assert_eq!(row.seq, seq);
+        assert_eq!(row.envelope[..], [i]);
+        let peer = nodes[1].fetch_after(&d(i), 0, 2).await.unwrap();
+        assert_eq!(peer.len(), 1);
+        assert_eq!(peer[0].envelope, row.envelope);
+    }
+    assert_eq!(
+        all.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        (1..=64).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn capacity_counts_the_whole_fanout_after_ack_and_expiry() {
+    let mut cfg = config("capacity");
+    cfg.max_per_device = 3;
+    let m = WithPhones::connect(cfg);
+    let mut gone = per(&[(d(1), "old")]);
+    gone.expires_after = Some(Duration::ZERO);
+    m.store(gone).await.unwrap();
+    m.store(per(&[(d(1), "keep")])).await.unwrap();
+    m.expire_older_than(Duration::from_hours(1)).await.unwrap();
+    let send = per(&[(d(1), "a"), (d(1), "b"), (d(2), "c")]);
+    assert_eq!(m.store(send.clone()).await.unwrap().seqs, [3, 4, 1]);
+    assert_eq!(m.store(send.clone()).await, Err(MailboxError::Full));
+    assert_eq!(m.count_pending(&d(2)).await.unwrap(), 1);
+    m.ack_up_to(&d(1), 3).await.unwrap();
+    wait_pending(&m, &d(1), 1).await;
+    assert_eq!(m.store(send).await.unwrap().seqs, [5, 6, 2]);
+}
