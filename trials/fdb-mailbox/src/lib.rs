@@ -22,6 +22,7 @@
 mod layout;
 pub mod lock;
 mod secrets;
+pub mod timing;
 mod writer;
 pub mod xwing;
 
@@ -696,7 +697,12 @@ impl Mailbox for FdbMailbox {
             None => usize::from(u16::from_be_bytes([first[0], first[1]])) % self.writers.len(),
         };
         let (answer, stored) = oneshot::channel();
-        let job = writer::Job { req, tags, answer };
+        let job = writer::Job {
+            req,
+            tags,
+            answer,
+            enqueued: timing::start(),
+        };
         self.writers[writer]
             .send_async(job)
             .await

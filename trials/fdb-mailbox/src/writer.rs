@@ -81,6 +81,7 @@ impl Drop for Route<'_> {
 }
 
 pub(crate) struct Job {
+    pub(crate) enqueued: Option<std::time::Instant>,
     pub(crate) req: StoreRequest,
     /// The recipients' keyed hashes, in order.
     pub(crate) tags: Vec<Tag>,
@@ -184,26 +185,39 @@ impl Writer {
         let inner = Arc::clone(&self.inner);
         let mut trx = inner.begin().map_err(unavailable)?;
         // What an earlier attempt answered, while its commit's outcome is unknown.
+        let first = crate::timing::start();
         let mut unsure: Option<Vec<Outcome>> = None;
         loop {
+            let attempt = crate::timing::start();
+            let finish = |commit, error| {
+                crate::timing::finish(jobs[0].enqueued, first, attempt, commit, jobs.len(), error)
+            };
             let error = match self.attempt(&trx, jobs, unsure.is_some()).await {
                 Ok(None) => return unsure.ok_or(MailboxError::Unavailable),
-                Ok(Some(outcomes)) => match trx.commit().await {
-                    Ok(_) => {
-                        inner.stats.commits.fetch_add(1, Ordering::Relaxed);
-                        self.stored(jobs, &outcomes);
-                        return Ok(outcomes);
-                    }
-                    Err(e) => {
-                        if e.is_maybe_committed() {
-                            unsure = Some(outcomes);
+                Ok(Some(outcomes)) => {
+                    let commit = crate::timing::start();
+                    match trx.commit().await {
+                        Ok(_) => {
+                            finish(commit, 0);
+                            inner.stats.commits.fetch_add(1, Ordering::Relaxed);
+                            self.stored(jobs, &outcomes);
+                            return Ok(outcomes);
                         }
-                        inner.stats.retries.fetch_add(1, Ordering::Relaxed);
-                        trx = e.on_error().await.map_err(unavailable)?;
-                        continue;
+                        Err(e) => {
+                            finish(commit, e.code());
+                            if e.is_maybe_committed() {
+                                unsure = Some(outcomes);
+                            }
+                            inner.stats.retries.fetch_add(1, Ordering::Relaxed);
+                            trx = e.on_error().await.map_err(unavailable)?;
+                            continue;
+                        }
                     }
-                },
-                Err(e) => e,
+                }
+                Err(e) => {
+                    finish(None, e.code());
+                    e
+                }
             };
             inner.stats.retries.fetch_add(1, Ordering::Relaxed);
             trx = trx.on_error(error).await.map_err(unavailable)?;

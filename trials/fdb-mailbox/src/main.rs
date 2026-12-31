@@ -48,6 +48,11 @@ async fn main() {
         }
         "iggy" => workload::run_iggy().await,
         "fdb" => {
+            use songbird_trial_fdb_mailbox::timing;
+            let trace = setting("TRACE_PHASES", 0) == 1;
+            if trace {
+                timing::enable();
+            }
             let prefix =
                 format!("bench{}/", DeviceId::random().unwrap().to_hex_unredacted()).into_bytes();
             let mut cfg = FdbConfig::new(env("FDB_CLUSTER_FILE"), prefix, random_secret());
@@ -93,6 +98,20 @@ async fn main() {
                 read(&stats.retries),
                 read(&stats.fanout_writers)
             );
+            if trace {
+                for s in timing::drain() {
+                    println!(
+                        "phase,{},{},{},{},{},{},{}",
+                        s.end_ms,
+                        s.queued_us,
+                        s.prepare_us,
+                        s.commit_us,
+                        s.total_us,
+                        s.jobs,
+                        s.error
+                    );
+                }
+            }
             m.wipe().await.expect("wipe");
         }
         other => panic!("unknown STORE {other}"),

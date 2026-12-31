@@ -125,11 +125,12 @@ fn show(name: &str, mut v: Vec<Duration>) {
     }
     let q = |p: usize| v[(v.len() * p).div_ceil(100) - 1].as_micros();
     println!(
-        "metric={name} count={} p50_us={} p95_us={} p99_us={} max_us={}",
+        "metric={name} count={} p50_us={} p95_us={} p99_us={} p999_us={} max_us={}",
         v.len(),
         q(50),
         q(95),
         q(99),
+        v[(v.len() * 999).div_ceil(1000) - 1].as_micros(),
         q(100)
     );
 }
