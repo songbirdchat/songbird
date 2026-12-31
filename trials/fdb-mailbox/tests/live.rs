@@ -109,6 +109,36 @@ async fn idempotency_replays_and_conflicts() {
 }
 
 #[tokio::test]
+async fn retry_follows_the_requested_device_order() {
+    let m = WithPhones::connect(config("retryorder"));
+    m.store(per(&[(d(1), "earlier")])).await.unwrap();
+    let mut req = per(&[(d(1), "a"), (d(2), "b")]);
+    req.idempotency_key = Some([5; 16]);
+    assert_eq!(m.store(req.clone()).await.unwrap().seqs, [2, 1]);
+    req.payload = per(&[(d(2), "b"), (d(1), "a")]).payload;
+    let retry = m.store(req).await.unwrap();
+    assert!(retry.replayed);
+    assert_eq!(retry.seqs, [1, 2]);
+    assert_eq!(m.count_pending(&d(1)).await.unwrap(), 2);
+    assert_eq!(m.count_pending(&d(2)).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn retry_only_routes_entries_still_pending() {
+    let m = WithPhones::connect(config("retryack"));
+    let mut req = per(&[(d(1), "a"), (d(2), "b")]);
+    req.idempotency_key = Some([6; 16]);
+    m.store(req.clone()).await.unwrap();
+    m.ack_up_to(&d(1), 1).await.unwrap();
+    wait_pending(&m, &d(1), 0).await;
+    let retry = m.store(req).await.unwrap();
+    assert!(retry.replayed);
+    assert_eq!(retry.seqs, [0, 1]);
+    assert_eq!(m.count_pending(&d(1)).await.unwrap(), 0);
+    assert_eq!(m.count_pending(&d(2)).await.unwrap(), 1);
+}
+
+#[tokio::test]
 async fn one_bad_send_does_not_fail_its_batch() {
     let mut cfg = config("partial");
     cfg.max_per_device = 2;
@@ -315,7 +345,8 @@ async fn the_disappearing_hint_skips_then_deletes() {
     m.store(per(&[(d(1), "keep")])).await.unwrap();
     let mut short = per(&[(d(1), "gone")]);
     short.expires_after = Some(Duration::from_secs(1));
-    m.store(short).await.unwrap();
+    short.idempotency_key = Some([7; 16]);
+    m.store(short.clone()).await.unwrap();
     m.store(StoreRequest {
         expires_after: Some(Duration::from_secs(1)),
         idempotency_key: None,
@@ -329,7 +360,10 @@ async fn the_disappearing_hint_skips_then_deletes() {
     .unwrap();
     assert_eq!(m.fetch_after(&d(1), 0, 10).await.unwrap().len(), 3);
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    // Past the deadline: never fetched, though the sweep has not run.
+    // Past the deadline: never routed or fetched, though the sweep has not run.
+    let retry = m.store(short).await.unwrap();
+    assert!(retry.replayed);
+    assert_eq!(retry.seqs, [0]);
     let got: Vec<u64> = m
         .fetch_after(&d(1), 0, 10)
         .await

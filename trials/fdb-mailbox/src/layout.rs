@@ -12,7 +12,7 @@
 //! | `S` device seq | ID of the shared body (shared entries only: what an ACK must release) |
 //! | `B` body | sealed shared body |
 //! | `R` body | entries that still refer to it |
-//! | `I` keyed hash of the idempotency key | expiry ms, recipients' fingerprint, `seq`s |
+//! | `I` keyed hash of the idempotency key | expiry ms, recipients' fingerprint and `seq`s in device tag order |
 //! | `J` expiry ms, same hash | nothing (finds expired `I`) |
 //! | `E` keyed hash of the MLS group | epoch |
 //! | `T` hour, device | nothing (which devices were written to in that hour) |

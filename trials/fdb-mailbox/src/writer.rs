@@ -241,10 +241,35 @@ impl Writer {
         let mut view = self.read(trx, jobs).await?;
         self.begin_chains(trx, jobs, &view).await?;
         let now = now_ms();
-        let outcomes = jobs
+        let mut outcomes: Vec<_> = jobs
             .iter()
             .map(|job| self.take(trx, &mut view, job, now))
             .collect();
+        // An idempotency record outlives the messages it names. Check only replays,
+        // including a retry of an earlier send in this transaction (read your writes).
+        // F may lag an ACK, and expiry can remove individual entries.
+        let mut checks = Vec::new();
+        for (job, outcome) in jobs.iter().zip(&mut outcomes) {
+            let Ok(out) = outcome else { continue };
+            if !out.replayed {
+                continue;
+            }
+            for (device, seq) in job.tags.iter().zip(&mut out.seqs) {
+                let key = inner.layout.key(b'M', &[device, &seq.to_be_bytes()]);
+                checks.push(async move {
+                    let row = trx.get(&key, true).await?;
+                    if row
+                        .as_deref()
+                        .and_then(Entry::decode)
+                        .is_none_or(|e| e.deadline_ms <= now)
+                    {
+                        *seq = 0;
+                    }
+                    Ok::<_, FdbError>(())
+                });
+            }
+        }
+        try_join_all(checks).await?;
         trx.set(&marker, &self.batch.to_le_bytes());
         Ok(Some(outcomes))
     }
@@ -297,7 +322,12 @@ impl Writer {
     fn take(&mut self, trx: &Transaction, view: &mut View, job: &Job, now: u64) -> Outcome {
         let inner = Arc::clone(&self.inner);
         let layout = &inner.layout;
-        let recipients = inner.secrets.recipients(&job.tags);
+        // The retry may list the same devices in a different order. Store the fingerprint
+        // and seqs in tag order, preserving the order of repeated entries for one device.
+        let mut order: Vec<_> = (0..job.tags.len()).collect();
+        order.sort_by_key(|&i| job.tags[i]);
+        let tags: Vec<_> = order.iter().map(|&i| job.tags[i]).collect();
+        let recipients = inner.secrets.recipients(&tags);
         let id = job
             .req
             .idempotency_key
@@ -309,8 +339,15 @@ impl Writer {
             if earlier.recipients != recipients {
                 return Err(MailboxError::IdempotencyConflict);
             }
+            if earlier.seqs.len() != order.len() {
+                return Err(MailboxError::Unavailable);
+            }
+            let mut seqs = vec![0; order.len()];
+            for (&i, &seq) in order.iter().zip(&earlier.seqs) {
+                seqs[i] = seq;
+            }
             return Ok(StoreOutcome {
-                seqs: earlier.seqs.clone(),
+                seqs,
                 replayed: true,
             });
         }
@@ -430,7 +467,7 @@ impl Writer {
             let sent = Sent {
                 expires_ms: Inner::sent_until(now),
                 recipients,
-                seqs: seqs.clone(),
+                seqs: order.iter().map(|&i| seqs[i]).collect(),
             };
             trx.set(&layout.key(b'I', &[&id]), &sent.encode());
             trx.set(
