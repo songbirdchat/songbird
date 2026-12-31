@@ -17,6 +17,7 @@ use songbird_app_core::messenger::Received;
 use crate::actor::Core as Messenger;
 
 use crate::chats::{self, ChatKind};
+use crate::group_wakes;
 use crate::profile;
 use crate::records::Records;
 use crate::settings::Settings;
@@ -407,6 +408,18 @@ impl crate::core::Core {
         }
         // The presence rules spawn on the core's runtime, never the caller's thread.
         views.presence.set_focused(focused);
+    }
+
+    /// The app was put away and is about to stop this core. Answers once it may: when this phone
+    /// has left its groups the addresses they wake it at, or couldn't within a few seconds.
+    pub async fn put_away(&self) {
+        self.set_app_focused(false);
+        // Nothing is left with a server whose push key this app doesn't know.
+        let leaves =
+            |s: std::sync::Arc<crate::core::Session>| group_wakes::push_key(s.net.endpoint());
+        if self.session().ok().and_then(leaves).is_some() {
+            self.shared().views.wakes.put_away().await;
+        }
     }
 
     /// The app icon's badge: unread messages in chats that aren't muted or archived.

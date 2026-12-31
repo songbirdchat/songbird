@@ -401,11 +401,12 @@ impl Engine {
         } else {
             dev.heard_at + 6 * PASS_QUIET_MS
         };
-        let time_is_up = dev.leaves_by.is_some_and(|t| self.now >= t);
+        let stays = self.has_to_stay(d);
+        let time_is_up = !stays && dev.leaves_by.is_some_and(|t| self.now >= t);
         // What has come is saved first, however slow the disk is (`Core::pass`).
         let saving = self.now < dev.saving_until;
         // A phone that rings stays awake for it.
-        if (!time_is_up && (saving || (busy && self.now < patience) || registers))
+        if (!time_is_up && (saving || (busy && self.now < patience) || registers || stays))
             || dev.live.is_some()
         {
             let life = dev.life;

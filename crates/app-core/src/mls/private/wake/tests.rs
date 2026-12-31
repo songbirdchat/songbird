@@ -196,6 +196,10 @@ fn a_change_of_members_registers_again_and_a_lost_answer_repeats_the_same_bytes(
         assert!((30_000..90_000).contains(&due));
         assert_eq!(due, p.plan(30_002, Renew::No).unwrap());
     }
+    // Except on the way out, when there may be no later.
+    let now = Duration::ZERO;
+    let due = (p.m).plan_group_wakes(&p.public, |_| false, 30_003, now, Renew::No);
+    assert_eq!(due.unwrap(), Some(30_003));
     p.m.net().answer.set(200);
     assert_eq!(p.register(90_000), [Registered::Yes]);
     let asked = p.asked();

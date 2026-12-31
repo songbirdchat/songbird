@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "an-answer-lost-on-the-way-out",
+  "seed": "358448",
+  "world": "platform-six",
+  "actions": [
+    {"at_ms": 0, "op": "send", "from": "mara.laptop", "to": "platform-six", "fixture": "which-end", "id": "m1"},
+    {"at_ms": 0, "op": "revoke", "by": "noa.phone", "device": "noa.desktop"},
+    {"at_ms": 0, "op": "arm", "hook": "before_send_reply", "device": "sami.phone", "times": 1, "effect": "drop"},
+    {"at_ms": 0, "op": "disconnect", "device": "sami.phone"},
+    {"at_ms": 0, "op": "reconnect", "device": "sami.phone"},
+    {"at_ms": 4375, "op": "suspend", "device": "sami.phone"},
+    {"at_ms": 16000, "op": "send", "from": "mara.phone", "to": "platform-six", "fixture": "platform-4", "id": "after"}
+  ],
+  "finish": {"heal_after_hook": false, "drain_budget_ms": 400000, "max_events": 400000},
+  "expect": {"accepted_logical_sends": 2, "eligible_pending_after_drain": 0}
+}
