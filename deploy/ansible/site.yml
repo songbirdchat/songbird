@@ -2,8 +2,12 @@
 # Builds a complete environment on fresh hosts. Run by deploy/bin/env-up after OpenTofu.
 - name: Base system
   hosts: all
+  any_errors_fatal: true
   become: true
   pre_tasks:
+    - name: Require an explicitly provisioned mailbox before changing hosts
+      ansible.builtin.import_tasks: roles/songbird/tasks/fdb-preflight.yml
+      tags: [always]
     - name: Load credentials before provisioning
       ansible.builtin.import_role:
         name: secrets

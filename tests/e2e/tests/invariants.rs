@@ -124,6 +124,8 @@ fn auth_frame(
         signature: key.sign(&t).to_vec(),
         last_acked_seq,
         client_version: "raw-test".into(),
+        mailbox_key: vec![],
+        next_mailbox_key: vec![],
         protocol_version: 1,
     })
     .to_bytes()
@@ -393,7 +395,7 @@ fn inv6_no_identifiers_in_logs_or_metrics() {
     let buf = Buf::default();
     let writer = buf.clone();
     // Everything at TRACE, through the production filter (which silences third-party crates
-    // that log addresses, such as the Iggy SDK; our own code is fully captured).
+    // that log addresses; our own code is fully captured).
     let sub = tracing_subscriber::fmt()
         .with_env_filter(songbird_telemetry::log_filter("trace").unwrap())
         .with_writer(move || writer.clone())

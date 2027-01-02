@@ -147,6 +147,16 @@ struct ChatRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility(typing: typing))
+        .onAppear {
+            if chat.kind == .direct && !chat.request && !chat.blocked && !chat.locked {
+                try? model.core?.setContactVisible(account: chat.id, visible: true)
+            }
+        }
+        .onDisappear {
+            if chat.kind == .direct {
+                try? model.core?.setContactVisible(account: chat.id, visible: false)
+            }
+        }
     }
 
     private func emptyLine(typing: Bool) -> Bool {

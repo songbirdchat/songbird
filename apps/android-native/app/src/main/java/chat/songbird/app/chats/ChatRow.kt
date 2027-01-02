@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -145,6 +146,12 @@ internal const val TNUM = "tnum"
 @Composable
 fun ChatRow(chat: ChatEntry, modifier: Modifier = Modifier) {
     val t = sb
+    if (chat.kind == ChatKind.DIRECT && !chat.request && !chat.blocked && !chat.locked) {
+        DisposableEffect(Id.of(chat.id)) {
+            runCatching { AppModel.core?.setContactVisible(chat.id, true) }
+            onDispose { runCatching { AppModel.core?.setContactVisible(chat.id, false) } }
+        }
+    }
     val typing = AppModel.isTyping(chat.id)
     // Unread and not muted: one weight step on the title, the dot in the accent.
     val loud = chat.hasUnread && !chat.muted

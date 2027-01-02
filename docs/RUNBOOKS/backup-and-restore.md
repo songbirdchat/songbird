@@ -166,17 +166,12 @@ verification environment. Nothing else needs buying.
     pass.
 - Follow-up: report with the audit-log lines and the measured outage.
 
-## Mailbox lost (Iggy data or a node's key store)
+## Mailbox lost
 
-- Detection: Iggy's volume lost; a node's `key_dir` or master key lost without a standby copy
-- Impact: pending messages on the lost partitions cannot be delivered from the server.
-- Actions:
-  1. Bring Iggy (or the node) back empty.
-  2. `songbird-admin generation bump --confirm songbird/songbird` against the registry. Every
-     client resends what has no delivery receipt; recipients drop repeats by message ID; a
-     surviving partition replays its idempotency records, so nothing is stored twice.
-- Verification: clients report `StoreGenerationChanged`; the mailbox refills; the delivery checker
-  in staging (`bench/backup/restore-drill.sh`) shows no loss for the same failure.
+Stop writes and preserve the original data and key material. Follow the runbook
+from the deployed release. A registry restore cannot recover pending mail.
+This development branch has no supported production mailbox migration.
+Do not start a development store in place of a lost mailbox.
 
 ## Whole server or provider lost
 

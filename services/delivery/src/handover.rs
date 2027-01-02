@@ -41,19 +41,36 @@ pub(crate) async fn settle<M: Mailbox, R: Router>(
     left: Left,
     mut stopping: watch::Receiver<bool>,
 ) {
+    settle_until(
+        shared,
+        left,
+        async move {
+            if stopping.wait_for(|s| *s).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        },
+        tokio::time::sleep,
+    )
+    .await;
+}
+
+/// Keep post-session work on the same executor as the session.
+pub(crate) async fn settle_until<M: Mailbox, R: Router, F: Future<Output = ()>>(
+    shared: &Shared<M, R>,
+    left: Left,
+    stopping: impl Future<Output = ()>,
+    sleep: impl Fn(Duration) -> F,
+) {
+    use futures_util::FutureExt as _;
+    let mut stopping = std::pin::pin!(stopping.fuse());
     if !shared.push.is_enabled() {
         return;
     }
     for _ in 0..LOOKS {
-        let stops = async {
-            if stopping.wait_for(|s| *s).await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
-        let last = tokio::select! {
-            () = tokio::time::sleep(BACK_WITHIN) => false,
-            () = stops => {
-                tokio::time::sleep(STOPPING).await;
+        let last = futures_util::select_biased! {
+            () = sleep(BACK_WITHIN).fuse() => false,
+            () = stopping => {
+                sleep(STOPPING).await;
                 true
             }
         };
@@ -79,6 +96,18 @@ async fn unconfirmed<M: Mailbox, R: Router>(
     shared: &Shared<M, R>,
     left: &Left,
 ) -> Result<Option<Live>, MailboxError> {
+    if shared.mailbox.device_locked() {
+        // Never route the stored lock as live plaintext. An empty internal
+        // notification asks a reattached session to drain from its own cursor.
+        return Ok(shared
+            .mailbox
+            .wake_seq(&left.device, left.acked, left.attached_at_ms)
+            .await?
+            .map(|seq| Live {
+                seq,
+                envelope: bytes::Bytes::new(),
+            }));
+    }
     let page = shared.config.session.drain_page.max(1);
     let mut after = left.acked;
     for _ in 0..PAGES {

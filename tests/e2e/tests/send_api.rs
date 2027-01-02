@@ -1,7 +1,7 @@
 //! `PUT /v1/messages` and system frames: `api` and `delivery` in one process,
 //! sharing one mailbox and router through the `songbird-send` library, against the real registry
-//! (SurrealDB: device keys) and `valkey-hot` (nonces, the send rate). The mailbox is Iggy when
-//! `SONGBIRD_TEST_IGGY` is set (the compose CI job), else in memory. Runs when
+//! (SurrealDB: device keys) and `valkey-hot` (nonces, the send rate). The mailbox is SurrealDB when
+//! `SONGBIRD_TEST_SURREALDB` is set (the compose CI job), else in memory. Runs when
 //! `SONGBIRD_TEST_SURREALDB` (+ `_USER`, `_PASS`) and `SONGBIRD_TEST_VALKEY` are set; with
 //! `SONGBIRD_REQUIRE_STACK=1` a missing one fails instead of skipping.
 //!
@@ -146,7 +146,7 @@ async fn stack(limits: Limits, sends_per_sec: u32, send_burst: u32) -> Option<St
     let ws_addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
-        Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))),
+        Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account))),
         Arc::clone(&mailbox),
         Arc::clone(&router),
         DeliveryMetrics::default(),

@@ -24,7 +24,17 @@ pub fn handler<M: Mailbox, R: Router>(shared: Arc<Shared<M, R>>) -> songbird_lin
                         shared.router.close_everywhere(d).await;
                     }
                     match shared.mailbox.forget(&ds).await {
-                        Ok(()) => Ok(Vec::new()),
+                        Ok(()) => {
+                            // A failed validation is retryable, never acknowledge partial erasure.
+                            let mut result = Ok(Vec::new());
+                            for d in &ds {
+                                if !matches!(shared.mailbox.knows(d).await, Ok(false)) {
+                                    result = Err(());
+                                    break;
+                                }
+                            }
+                            result
+                        }
                         Err(_) => Err(()),
                     }
                 }

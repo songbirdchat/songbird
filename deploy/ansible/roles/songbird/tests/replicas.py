@@ -20,7 +20,7 @@ roles = settings["songbird_services_by_role"]
 files = settings["songbird_secret_files"]
 
 
-def render(root, count, environment, invalid=None):
+def render(root, count, environment, invalid=None, router="valkey"):
     inventory = {}
     for i, role in enumerate(["data", "edge", "calls", "worker"]):
         size = (2 if invalid == "shared data host" else 1) if role == "data" else count
@@ -41,6 +41,7 @@ def render(root, count, environment, invalid=None):
         "ansible_python_interpreter": sys.executable,
         "songbird_env_kind": environment,
         "songbird_env": "stage",
+        "songbird_router": router,
         "songbird_kt_publisher": "worker-0",
         "livekit_valkey_host": "calls-0",
         "secrets": {
@@ -49,7 +50,6 @@ def render(root, count, environment, invalid=None):
             "moderation_public_key": "09" + "00" * 31,
             "support_public_key": "09" + "00" * 31,
             "livekit_api_key": "example",
-            "iggy_user": "iggy",
             "push_apns_team_id": "ABCDE12345",
             "push_apns_key_id": "ABCDE12345",
             "backup_s3_bucket": "example-journal",
@@ -93,7 +93,6 @@ def render(root, count, environment, invalid=None):
             "ansible.builtin.assert": {
                 "that": [
                     "mounts | select('search', ':/run/songbird/secrets:ro$') | list == ['/etc/songbird/secrets/' ~ item ~ ':/run/songbird/secrets:ro']",
-                    "('/var/lib/songbird/mailbox-keys:/var/lib/songbird/mailbox-keys:rw' in mounts) == (item == 'delivery')",
                 ]
             },
             "vars": {"mounts": volumes},
@@ -158,6 +157,7 @@ def render(root, count, environment, invalid=None):
                         f"ip saddr {source['private_ip']} ip daddr {inventory[role]['hosts'][host]['private_ip']} tcp dport 9211"
                         in nft
                     )
+                assert ("tcp dport 9213" in nft) == (router == "direct")
                 for source in inventory["worker"]["hosts"].values():
                     assert (
                         f"ip saddr {source['private_ip']} ip daddr {inventory[role]['hosts'][host]['private_ip']} tcp dport 9212"
@@ -177,10 +177,19 @@ def render(root, count, environment, invalid=None):
                     assert paths == allowed, (service, paths ^ allowed)
                 assert "fixture" not in path.read_text()
                 assert service in cfg, f"{host} lacks [{service}]"
-                subprocess.run(
+                result = subprocess.run(
                     [BIN / f"songbird-{service}", "--config", path, "--check-config"],
-                    check=True,
+                    capture_output=True, text=True,
                 )
+                if service == "delivery":
+                    if router != "direct":
+                        assert result.returncode != 0 and "direct Compio routing" in result.stderr, result.stderr
+                    elif result.returncode:
+                        # Developer binaries may omit libfdb_c. A release must accept this file.
+                        assert "build delivery with the foundationdb feature" in result.stderr, result.stderr
+                        assert not os.environ.get("SONGBIRD_REQUIRE_FDB"), result.stderr
+                else:
+                    result.check_returncode()
                 configs[service].append(cfg[service])
     expected = {
         (h["private_ip"] + ":9212", "delivery." + h["fqdn"])
@@ -210,9 +219,11 @@ def render(root, count, environment, invalid=None):
         )
         assert api["calls"]["secret"] == configs["calls"][0]["livekit"]["secret"]
         for d in configs["delivery"]:
-            for k in ("stream", "topic", "partitions", "idempotency_secret"):
-                assert api["send"][k] == d["mailbox"]["iggy"][k]
-            assert d["router"]["backend"] == "valkey"
+            assert d["mailbox"]["backend"] == "foundationdb"
+            assert any(n["addr"] == d["cluster"]["link_advertise"]
+                       and n["name"] == d["cluster"]["node_name"] for n in api["send"]["nodes"])
+            assert d["router"]["backend"] == api["send"]["router"] == router
+            assert ("direct" in d["router"]) == (router == "direct")
             assert d["router"]["valkey"]["addr"] == api["send"]["valkey"]["addr"]
     for service in ("worker", "push", "api", "delivery"):
         assert all(
@@ -234,6 +245,8 @@ if __name__ == "__main__":
     for size, env in [(3, "staging"), (1, "production")]:
         with tempfile.TemporaryDirectory() as work:
             render(Path(work), size, env)
+        with tempfile.TemporaryDirectory() as work:
+            render(Path(work), size, env, router="direct")
     for reason in [
         "shared data host",
         "Duplicate private address",

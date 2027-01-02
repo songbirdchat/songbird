@@ -1,5 +1,5 @@
-//! Axum handles the HTTP upgrade. The delivery loop owns the WebSocket and
-//! uses sockudo-ws directly for framing, heartbeats and batched writes.
+//! Shared session interface and legacy stream adapter. The native direct path uses
+//! the Compio transport in server/completion.rs and Sockudo's frame protocol.
 
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -12,8 +12,25 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 
 use crate::config::SessionConfig;
 
+mod offer;
 mod upgrade;
-pub use upgrade::{AUTOBAHN, MAX_REQUEST_BYTES, SONGBIRD, UpgradeError, upgrade};
+#[cfg(feature = "compio-ws")]
+pub(crate) use offer::validate_direct;
+pub use upgrade::{AUTOBAHN, SONGBIRD, upgrade};
+
+/// Largest upgrade request accepted (the same bound `sockudo-ws` applies).
+pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
+
+/// Why an upgrade failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeError {
+    /// No complete request within the timeout.
+    Timeout,
+    /// The peer went away or the socket failed.
+    Io,
+    /// Answered with this HTTP status and closed.
+    Rejected(u16),
+}
 
 /// The WebSocket settings every delivery connection uses (and the Autobahn echo server).
 #[must_use]
@@ -34,17 +51,47 @@ pub fn ws_config(s: &SessionConfig, max_message: usize) -> sockudo_ws::Config {
         .build()
 }
 
-/// The session may cancel `next()` whenever an outbound delivery wins its select.
+/// A live session waits for an inbound frame, control event or queued delivery.
+/// Each transport implements the race according to its read cancellation contract.
 /// A cancelled write ends the connection. Implementations must preserve read progress.
 pub(crate) trait Socket {
+    async fn sleep_until(at: std::time::Instant);
+    async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, ()>;
+    async fn wait<T>(
+        &mut self,
+        control: impl Future<Output = T>,
+        data: impl Future<Output = T>,
+    ) -> Result<Option<sockudo_ws::Result<Message>>, T> {
+        use futures_util::FutureExt as _;
+        futures_util::select_biased! {
+            event = control.fuse() => Err(event),
+            frame = self.next().fuse() => Ok(frame),
+            event = data.fuse() => Err(event),
+        }
+    }
     async fn answer_error(&mut self, error: &sockudo_ws::Error);
     async fn next(&mut self) -> Option<sockudo_ws::Result<Message>>;
     async fn feed(&mut self, msg: Message) -> sockudo_ws::Result<()>;
+    async fn deliver(
+        &mut self,
+        buf: &mut bytes::BytesMut,
+        seq: u64,
+        envelope: &[u8],
+    ) -> sockudo_ws::Result<()> {
+        songbird_proto::frame::encode_deliver(buf, seq, envelope);
+        self.feed(Message::Binary(buf.split().freeze())).await
+    }
     async fn flush(&mut self) -> sockudo_ws::Result<()>;
     async fn close(&mut self, code: u16, reason: &str) -> sockudo_ws::Result<()>;
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket for WebSocketStream<S> {
+    async fn sleep_until(at: std::time::Instant) {
+        tokio::time::sleep_until(at.into()).await;
+    }
+    async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, ()> {
+        tokio::time::timeout(duration, future).await.map_err(|_| ())
+    }
     async fn answer_error(&mut self, error: &sockudo_ws::Error) {
         answer_error(self, error).await;
     }
@@ -70,12 +117,8 @@ pub async fn answer_error<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     error: &sockudo_ws::Error,
 ) {
-    use sockudo_ws::Error;
-    let code: u16 = match error {
-        Error::MessageTooLarge | Error::FrameTooLarge => 1009,
-        Error::InvalidUtf8 => 1007,
-        Error::InvalidFrame(_) | Error::Protocol(_) | Error::InvalidCloseCode(_) => 1002,
-        _ => return,
+    let Some(code) = error_code(error) else {
+        return;
     };
     let [hi, lo] = code.to_be_bytes();
     let stream = socket.get_mut();
@@ -84,6 +127,16 @@ pub async fn answer_error<S: AsyncRead + AsyncWrite + Unpin>(
         let _ = stream.shutdown().await;
     })
     .await;
+}
+
+pub(crate) fn error_code(error: &sockudo_ws::Error) -> Option<u16> {
+    use sockudo_ws::Error;
+    Some(match error {
+        Error::MessageTooLarge | Error::FrameTooLarge => 1009,
+        Error::InvalidUtf8 => 1007,
+        Error::InvalidFrame(_) | Error::Protocol(_) | Error::InvalidCloseCode(_) => 1002,
+        _ => return None,
+    })
 }
 
 /// Next message; cancel-safe (state lives in the stream).

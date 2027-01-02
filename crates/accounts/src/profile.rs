@@ -57,16 +57,18 @@ impl Registry {
         // A concurrent update of directory:v can abort an otherwise fresh
         // profile. Retry the whole transaction so every guard is checked again.
         self.retry(
-            "BEGIN TRANSACTION;
+            concat!(
+                "BEGIN TRANSACTION;
                  IF account:[$a].deleting != false { THROW 'songbird:rollback' };
                  IF (account:[$a].profile_v ?? -1) >= $v { THROW 'songbird:rollback' };
                  IF $o AND !$primary AND !(account:[$a].uak_open ?? false) {
                    THROW 'songbird:primary' };
                  IF $o AND (account:[$a].sv_requests ?? false) { THROW 'songbird:supervised' };
                  UPDATE account:[$a] SET profile = $p, profile_v = $v, uak = $k, uak_open = $o
-                   RETURN NONE;
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                   RETURN NONE;",
+                directory_changed!("[$a]"),
+                "COMMIT TRANSACTION;"
+            ),
             || {
                 vec![
                     var("a", bytes(account.as_bytes())),
@@ -86,6 +88,7 @@ impl Registry {
             |_| Ok(()),
         )
         .await
+        .inspect(|()| self.note_directory_change())
     }
 
     /// An account's encrypted profile and its version (none for an account being deleted).

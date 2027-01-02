@@ -125,7 +125,6 @@ async fn registered_accounts_connect_and_talk_without_an_operator() {
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(100),
         stop_rx.clone(),
     ));

@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use songbird_api::config::{ApiConfig, ApiSettings, SendSettings, TlsSettings};
+use songbird_api::config::{ApiConfig, ApiSettings, SendRouter, SendSettings, TlsSettings};
 use songbird_api::messages::{Messages, SendStack};
 use songbird_api::{ApiMetrics, App};
+use songbird_router::AnyRouter;
+use songbird_router::direct::DirectRouter;
+use songbird_router::valkey::ValkeyRouter;
 use songbird_service::telemetry::Metrics;
 use songbird_service::{BoxError, Ctx, Service};
 use tokio::sync::watch;
@@ -47,8 +50,8 @@ fn tls_acceptor(t: &TlsSettings) -> Result<tokio_rustls::TlsAcceptor, BoxError> 
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
 }
 
-/// `PUT /v1/messages`: the send path over a send-only mailbox client (stores on the partition
-/// owners over node links), a publish-only router, the registry's directory and push
+/// `PUT /v1/messages`: the send path over a send-only mailbox client (stores over
+/// authenticated delivery links), a publish-only router, the registry's directory and push
 /// jobs. Returns the endpoint and its background tasks (directory follower, push batcher).
 /// The send policy enforces franking, requests, broadcasts and account standing.
 fn send_policy(
@@ -89,30 +92,26 @@ async fn build_messages(
     let ca = std::fs::read(&s.ca)?;
     let link_tls =
         songbird_link::LinkTls::from_pem(&chain, key.expose().as_bytes(), &ca, &s.node_name)?;
-    let mailbox =
-        songbird_mailbox::iggy::IggySender::connect(songbird_mailbox::iggy::IggySenderConfig {
-            stream: s.stream.clone(),
-            topic: s.topic.clone(),
-            partitions: s.partitions,
-            idempotency_secret: *s.idempotency_secret.resolve_key32()?,
-            timeout: Duration::from_millis(s.timeout_ms),
-            link_tls,
-            valkey: s.valkey.client()?,
-            refresh: Duration::from_millis(s.lease_ttl_ms / 3),
-        })
-        .await
-        .map_err(|_| "mailbox partition owners unreachable (Valkey)")?;
-    tracing::info!(
-        known = mailbox.known(),
-        partitions = s.partitions,
-        "send path: partition owners read"
+    let mailbox = songbird_send::submit::Submitter::new(
+        songbird_link::completion::clients(
+            s.nodes.iter().map(|n| (n.addr, n.name.clone())).collect(),
+            link_tls.clone(),
+        )?,
+        Duration::from_millis(s.timeout_ms),
     );
     let cluster_secret = *s.cluster_secret.resolve_key32()?;
-    let router =
-        songbird_router::valkey::ValkeyRouter::publisher(s.valkey.client()?, &cluster_secret)
-            .await?;
+    let router = match s.router {
+        SendRouter::Valkey => AnyRouter::Valkey(Box::new(
+            ValkeyRouter::publisher(s.valkey.client()?, &cluster_secret).await?,
+        )),
+        SendRouter::Direct => {
+            let members = songbird_router::direct::members_key(&s.namespace, &s.database);
+            AnyRouter::Direct(
+                DirectRouter::compio_sender(link_tls, &members, s.valkey.client()?).await?,
+            )
+        }
+    };
     // The directory, followed like the delivery nodes follow it.
-    let version = registry.directory_version().await?;
     let directory = Arc::new(songbird_send::LiveDirectory::from(
         songbird_send::Directory::from_registry(registry).await?,
     ));
@@ -122,8 +121,12 @@ async fn build_messages(
         // The store generation is the delivery nodes' business; followed here only because the
         // follower updates both.
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        version,
         Duration::from_millis(s.directory_poll_ms),
+        stop.clone(),
+    ));
+    let listener = tokio::spawn(songbird_send::notices::listen(
+        s.valkey.client()?,
+        Arc::clone(&directory),
         stop.clone(),
     ));
     let (push, rx) = songbird_send::Pusher::new(metrics.push.clone());
@@ -136,7 +139,7 @@ async fn build_messages(
     ));
     let groups =
         songbird_api::groups::Groups::new(&cluster_secret).ok_or("groups key derivation failed")?;
-    let mut tasks = vec![follower, pusher];
+    let mut tasks = vec![follower, listener, pusher];
     #[cfg(feature = "private-groups")]
     let groups = {
         use songbird_api::group_wake::{Dispatcher, GroupWaker};
@@ -429,6 +432,12 @@ async fn build(
         }
         None => (None, Vec::new()),
     };
+    // Every node's directory follows this one's changes at once, not at its next poll.
+    tasks.push(tokio::spawn(songbird_send::notices::announce(
+        Arc::clone(&registry),
+        songbird_valkey::ValkeyConn::connect(s.valkey_hot.client()?).await?,
+        stop.clone(),
+    )));
     let registration = match &s.registration {
         Some(r) => {
             let reg = songbird_api::registration::Registration::new(

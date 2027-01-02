@@ -16,8 +16,7 @@
 //!   deletes it: its `seq` is skipped (PROTOCOL §3.3 allows it).
 //!
 //! Implementations: [`memory::MemoryMailbox`] (tests and development),
-//! [`surreal::SurrealMailbox`] (SurrealDB with group commit) and
-//! [`iggy::IggyMailbox`] (Apache Iggy log, deployments).
+//! [`surreal::SurrealMailbox`] (SurrealDB with group commit).
 #![forbid(unsafe_code)]
 
 use std::future::Future;
@@ -27,7 +26,8 @@ use aws_lc_rs::hmac;
 use bytes::Bytes;
 use songbird_types::DeviceId;
 
-pub mod iggy;
+#[cfg(feature = "foundationdb")]
+pub mod fdb;
 pub mod memory;
 pub mod surreal;
 
@@ -198,6 +198,44 @@ pub enum MailboxError {
 
 /// A mailbox store. Implementations are shared by every session of a process.
 pub trait Mailbox: Send + Sync + 'static {
+    /// Does draining require device-held mailbox keys?
+    fn device_locked(&self) -> bool {
+        false
+    }
+    /// First visible pending delivery for handover when content is device locked.
+    fn wake_seq(
+        &self,
+        _d: &DeviceId,
+        _after: u64,
+        _attached: u64,
+    ) -> impl Future<Output = Result<Option<u64>, MailboxError>> + Send {
+        async { Ok(None) }
+    }
+    /// Read before authoritative device validation. A concurrent erasure invalidates enrollment.
+    fn enrollment_epoch(&self) -> impl Future<Output = Result<u64, MailboxError>> + Send {
+        async { Ok(0) }
+    }
+    /// Authenticate a durable key and optionally rotate it after the queue drains.
+    /// Returns true when the proposal is already active or was just accepted.
+    fn enroll(
+        &self,
+        _device: &DeviceId,
+        _current: &[u8],
+        _next: &[u8],
+        _epoch: u64,
+    ) -> impl Future<Output = Result<bool, MailboxError>> + Send {
+        async { Err(MailboxError::Unavailable) }
+    }
+    /// A page ready to send to this device, including any required chain starts.
+    fn delivery_page(
+        &self,
+        d: &DeviceId,
+        after: u64,
+        n: usize,
+    ) -> impl Future<Output = Result<Vec<Stored>, MailboxError>> + Send {
+        self.fetch_after(d, after, n)
+    }
+
     /// Stores one send, allocating each recipient device's next `seq`; returns the `seq` of each
     /// recipient in input order. All or nothing: on error nothing is stored. Returns only once the
     /// write is durable (SurrealDB: committed with sync on commit).
@@ -258,7 +296,7 @@ pub trait Mailbox: Send + Sync + 'static {
 }
 
 /// The one mailbox operation a send needs (`crates/send`). Every [`Mailbox`] has it; a
-/// process that only sends (`api`, through [`iggy::IggySender`]) has nothing else, so it cannot
+/// process that only sends (`api`) has nothing else, so it cannot
 /// read, acknowledge or forget anyone's messages even by mistake.
 pub trait StoreSend: Send + Sync + 'static {
     /// Same contract as [`Mailbox::store`].
@@ -279,6 +317,38 @@ impl<M: Mailbox> StoreSend for M {
 
 /// A shared mailbox is a mailbox (several services in one process share one in tests).
 impl<M: Mailbox> Mailbox for std::sync::Arc<M> {
+    fn device_locked(&self) -> bool {
+        (**self).device_locked()
+    }
+    async fn wake_seq(
+        &self,
+        d: &DeviceId,
+        after: u64,
+        attached: u64,
+    ) -> Result<Option<u64>, MailboxError> {
+        (**self).wake_seq(d, after, attached).await
+    }
+    async fn enrollment_epoch(&self) -> Result<u64, MailboxError> {
+        (**self).enrollment_epoch().await
+    }
+    async fn enroll(
+        &self,
+        d: &DeviceId,
+        current: &[u8],
+        next: &[u8],
+        epoch: u64,
+    ) -> Result<bool, MailboxError> {
+        (**self).enroll(d, current, next, epoch).await
+    }
+    async fn delivery_page(
+        &self,
+        d: &DeviceId,
+        after: u64,
+        n: usize,
+    ) -> Result<Vec<Stored>, MailboxError> {
+        (**self).delivery_page(d, after, n).await
+    }
+
     fn store(
         &self,
         req: StoreRequest,
@@ -351,16 +421,73 @@ pub enum AnyMailbox {
     Memory(memory::MemoryMailbox),
     /// SurrealDB (development).
     Surreal(surreal::SurrealMailbox),
-    /// Apache Iggy (deployments).
-    Iggy(iggy::IggyMailbox),
+    /// Replicated, device-locked storage.
+    #[cfg(feature = "foundationdb")]
+    Fdb(Box<fdb::FdbMailbox>),
 }
 
 impl Mailbox for AnyMailbox {
+    fn device_locked(&self) -> bool {
+        #[cfg(feature = "foundationdb")]
+        if let Self::Fdb(_) = self {
+            return true;
+        }
+        false
+    }
+    async fn wake_seq(
+        &self,
+        d: &DeviceId,
+        after: u64,
+        attached: u64,
+    ) -> Result<Option<u64>, MailboxError> {
+        match self {
+            Self::Memory(m) => m.wake_seq(d, after, attached).await,
+            Self::Surreal(m) => m.wake_seq(d, after, attached).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.wake_seq(d, after, attached).await,
+        }
+    }
+    async fn enrollment_epoch(&self) -> Result<u64, MailboxError> {
+        match self {
+            Self::Memory(m) => m.enrollment_epoch().await,
+            Self::Surreal(m) => m.enrollment_epoch().await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.enrollment_epoch().await,
+        }
+    }
+    async fn enroll(
+        &self,
+        d: &DeviceId,
+        current: &[u8],
+        next: &[u8],
+        epoch: u64,
+    ) -> Result<bool, MailboxError> {
+        match self {
+            Self::Memory(m) => m.enroll(d, current, next, epoch).await,
+            Self::Surreal(m) => m.enroll(d, current, next, epoch).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.enroll(d, current, next, epoch).await,
+        }
+    }
+    async fn delivery_page(
+        &self,
+        d: &DeviceId,
+        after: u64,
+        n: usize,
+    ) -> Result<Vec<Stored>, MailboxError> {
+        #[cfg(feature = "foundationdb")]
+        if let Self::Fdb(m) = self {
+            return m.delivery_page(d, after, n).await;
+        }
+        self.fetch_after(d, after, n).await
+    }
+
     async fn store(&self, req: StoreRequest) -> Result<StoreOutcome, MailboxError> {
         match self {
             Self::Memory(m) => m.store(req).await,
             Self::Surreal(m) => m.store(req).await,
-            Self::Iggy(m) => m.store(req).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.store(req).await,
         }
     }
 
@@ -373,7 +500,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.fetch_after(device, after_seq, limit).await,
             Self::Surreal(m) => m.fetch_after(device, after_seq, limit).await,
-            Self::Iggy(m) => m.fetch_after(device, after_seq, limit).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.fetch_after(device, after_seq, limit).await,
         }
     }
 
@@ -381,7 +509,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.ack_up_to(device, up_to_seq).await,
             Self::Surreal(m) => m.ack_up_to(device, up_to_seq).await,
-            Self::Iggy(m) => m.ack_up_to(device, up_to_seq).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.ack_up_to(device, up_to_seq).await,
         }
     }
 
@@ -389,7 +518,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.expire_older_than(age).await,
             Self::Surreal(m) => m.expire_older_than(age).await,
-            Self::Iggy(m) => m.expire_older_than(age).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.expire_older_than(age).await,
         }
     }
 
@@ -397,7 +527,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.store_generation().await,
             Self::Surreal(m) => m.store_generation().await,
-            Self::Iggy(m) => m.store_generation().await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.store_generation().await,
         }
     }
 
@@ -405,7 +536,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.count_pending(device).await,
             Self::Surreal(m) => m.count_pending(device).await,
-            Self::Iggy(m) => m.count_pending(device).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.count_pending(device).await,
         }
     }
 
@@ -413,7 +545,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.forget(devices).await,
             Self::Surreal(m) => m.forget(devices).await,
-            Self::Iggy(m) => m.forget(devices).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.forget(devices).await,
         }
     }
 
@@ -421,7 +554,8 @@ impl Mailbox for AnyMailbox {
         match self {
             Self::Memory(m) => m.knows(device).await,
             Self::Surreal(m) => m.knows(device).await,
-            Self::Iggy(m) => m.knows(device).await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.knows(device).await,
         }
     }
 }

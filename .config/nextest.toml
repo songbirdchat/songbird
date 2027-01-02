@@ -22,22 +22,21 @@ valkey = { max-threads = 1 }
 jobs = { max-threads = 1 }
 
 # CLIENT KILL also disconnects other binaries using valkey-hot, including
-# contact policy and block-list tests in the jobs group. Run these three
+# contact policy and block-list tests in the jobs group. Run these two
 # fault injections alone, regardless of parallelism or profile.
 [[profile.default.overrides]]
 filter = """
-    (binary(iggy_cluster) & test(=leases_keep_renewing_after_valkey_drops_every_connection))
-    | (binary(valkey_live) & (test(=publishing_heals_after_valkey_drops_every_connection)
+    (binary(valkey_live) & (test(=publishing_heals_after_valkey_drops_every_connection)
         | test(=subscriptions_heal_after_the_connection_drops)))
 """
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-filter = 'binary(valkey_live) | binary(iggy_cluster)'
+filter = 'binary(valkey_live)'
 test-group = 'valkey'
 
 [[profile.ci.overrides]]
-filter = 'binary(valkey_live) | binary(iggy_cluster)'
+filter = 'binary(valkey_live)'
 test-group = 'valkey'
 
 [[profile.default.overrides]]

@@ -109,7 +109,12 @@ impl std::fmt::Debug for StatementError {
 /// Server error code for a transaction conflict (retry the transaction).
 pub const CODE_TRANSACTION_CONFLICT: i64 = -32009;
 
+#[cfg(feature = "compio-rpc")]
+mod completion;
+
 struct Request {
+    #[cfg(feature = "compio-rpc")]
+    until: std::time::Instant,
     method: &'static str,
     params: Value,
     reply: oneshot::Sender<Result<Value, RpcError>>,
@@ -118,6 +123,8 @@ struct Request {
 /// A connected client. Cheap to clone; all clones share one connection.
 #[derive(Clone)]
 pub struct Client {
+    #[cfg(feature = "compio-rpc")]
+    native: bool,
     tx: mpsc::Sender<Request>,
     timeout: Duration,
 }
@@ -127,7 +134,7 @@ impl std::fmt::Debug for Client {
         f.debug_struct("Client")
             .field("closed", &self.tx.is_closed())
             .field("timeout", &self.timeout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -203,7 +210,18 @@ impl Client {
             }
             tokio::spawn(io_task(ws, rx));
         }
-        let c = Self { tx, timeout: t };
+        Self {
+            #[cfg(feature = "compio-rpc")]
+            native: false,
+            tx,
+            timeout: t,
+        }
+        .login(cfg)
+        .await
+    }
+
+    async fn login(self, cfg: &Config) -> Result<Self, RpcError> {
+        let c = self;
         // Order matters here (the server may run concurrent requests in any order), so each
         // step waits for the previous one.
         // A database user needs both scopes in the sign-in itself. Never retry
@@ -244,12 +262,18 @@ impl Client {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Request {
+                #[cfg(feature = "compio-rpc")]
+                until: std::time::Instant::now() + self.timeout,
                 method,
                 params,
                 reply,
             })
             .await
             .map_err(|_| RpcError::Disconnected)?;
+        #[cfg(feature = "compio-rpc")]
+        if self.native {
+            return rx.await.map_err(|_| RpcError::Disconnected)?;
+        }
         match tokio::time::timeout(self.timeout, rx).await {
             Err(_) => Err(RpcError::Timeout),
             Ok(Err(_)) => Err(RpcError::Disconnected),
@@ -341,21 +365,11 @@ where
             }
             msg = poll_fn(|cx| Pin::new(&mut ws).poll_next(cx)) => match msg {
                 Some(Ok(Message::Binary(b))) => {
-                    let Ok(mut v) = cbor::decode(&b) else { break true };
+                    let Ok(v) = cbor::decode(&b) else { break true };
                     // Responses without an integer id are live-query notifications: ignored.
                     let Some(id) = v.get("id").and_then(Value::as_i64) else { continue };
                     let Some(reply) = pending.remove(&id) else { continue };
-                    let r = if let Some(mut e) = v.take("error") {
-                        Err(RpcError::Server {
-                            code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
-                            message: e
-                                .take("message")
-                                .and_then(|m| m.as_text().map(str::to_owned))
-                                .unwrap_or_default(),
-                        })
-                    } else {
-                        Ok(v.take("result").unwrap_or(Value::Null))
-                    };
+                    let r = response(v);
                     let _ = reply.send(r);
                 }
                 Some(Ok(_)) => {}
@@ -369,4 +383,18 @@ where
     }
     rx.close();
     let _ = ws.close(1000, "").await;
+}
+
+fn response(mut v: Value) -> Result<Value, RpcError> {
+    if let Some(mut e) = v.take("error") {
+        Err(RpcError::Server {
+            code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
+            message: e
+                .take("message")
+                .and_then(|m| m.as_text().map(str::to_owned))
+                .unwrap_or_default(),
+        })
+    } else {
+        Ok(v.take("result").unwrap_or(Value::Null))
+    }
 }

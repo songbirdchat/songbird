@@ -7,20 +7,33 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+fdb-owners = ["compio-links", "dep:songbird-mailbox"]
+compio-links = ["songbird-valkey/compio-gate","dep:compio", "dep:flume", "dep:futures-channel", "portable-inbox", "songbird-link/compio-links"]
+portable-inbox = ["dep:concurrent-queue"]
+
 [dependencies]
+songbird-mailbox = {workspace=true,optional=true,features=["foundationdb"]}
+compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling"], optional = true }
+flume = { version = "0.12", default-features = false, features = ["async"], optional = true }
+futures-channel = { version = "0.3", optional = true }
+concurrent-queue = { version = "2.5", optional = true }
+songbird-link.workspace = true
 songbird-types.workspace = true
 songbird-valkey.workspace = true
+arc-swap.workspace = true
 bytes.workspace = true
 papaya.workspace = true
 redis.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 aws-lc-rs.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["async-await-macro"] }
 tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 
 [dev-dependencies]
+rcgen.workspace = true
 redis.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }

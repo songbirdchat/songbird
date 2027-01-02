@@ -1,12 +1,14 @@
 //! Shared Valkey plumbing.
 //!
 //! - [`ValkeyConn`]: a command connection that heals itself after Valkey restarts.
+//! - [`members`]: which nodes are up, by heartbeat.
 //! - [`ValkeySettings`]: the `[*.valkey]` configuration section (address, TLS with the internal
 //!   CA, client certificate, ACL user, password by reference), validated, resolved into a
 //!   [`redis::Client`] at start-up.
 #![forbid(unsafe_code)]
 
 pub mod conn;
+pub mod members;
 
 use std::path::PathBuf;
 

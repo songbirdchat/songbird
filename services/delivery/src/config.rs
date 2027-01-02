@@ -67,22 +67,23 @@ impl Validate for DeliveryConfig {
                 "is required in staging and production, with TLS to Valkey (message requests)",
             );
             v.check(
-                d.mailbox.backend == MailboxBackend::Iggy,
-                "delivery.mailbox.backend",
-                "must be iggy in staging and production",
-            );
-            v.check(
                 d.mailbox
-                    .iggy
+                    .foundationdb
                     .as_ref()
-                    .is_some_and(|s| s.tls_ca.is_some() && s.tls_domain.is_some()),
-                "delivery.mailbox.iggy.tls_ca",
-                "and tls_domain are required in staging and production",
+                    .is_some_and(|f| f.tls.is_some()),
+                "delivery.mailbox.foundationdb.tls",
+                "a dedicated cluster CA and client identity are required",
+            );
+            // Do not silently downgrade deployed data to a development backend.
+            v.check(
+                d.mailbox.backend == MailboxBackend::Foundationdb,
+                "delivery.mailbox.backend",
+                "production requires the foundationdb mailbox",
             );
             v.check(
                 d.cluster.is_some(),
                 "delivery.cluster",
-                "shared partition leases are required in staging and production",
+                "a cluster identity is required in staging and production",
             );
             if let Some(cluster) = &d.cluster {
                 v.check(
@@ -98,19 +99,7 @@ impl Validate for DeliveryConfig {
                     );
                 }
             }
-            v.check(
-                d.router.backend == RouterBackend::Valkey,
-                "delivery.router.backend",
-                "must be valkey in staging and production",
-            );
-            v.check(
-                d.router
-                    .valkey
-                    .as_ref()
-                    .is_some_and(|s| s.tls_ca.is_some() && s.tls_cert.is_some()),
-                "delivery.router.valkey.tls_ca",
-                "and tls_cert are required in staging and production",
-            );
+            d.router.validate_deployed(v);
         }
         v.check(
             d.requests.is_none() || d.registry.is_some(),
@@ -157,7 +146,7 @@ pub struct DeliverySettings {
     /// Routing between nodes.
     #[serde(default)]
     pub router: RouterConfig,
-    /// Several nodes sharing the mailbox; absent: this node runs every partition.
+    /// Several nodes sharing the mailbox; absent for local development.
     #[serde(default)]
     pub cluster: Option<ClusterSettings>,
     /// The account registry the directory is loaded from; absent: the static file.
@@ -280,8 +269,7 @@ impl Validate for InternalSettings {
     }
 }
 
-/// `[delivery.cluster]`: this node in a cluster of delivery nodes sharing the Iggy topic. Leases
-/// and membership live in the router's Valkey; nodes talk over node links with mutual TLS.
+/// Cluster identity for submission and direct routing over mutual TLS.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterSettings {
@@ -297,15 +285,6 @@ pub struct ClusterSettings {
     pub key: SecretRef,
     /// PEM root of the internal CA.
     pub ca: PathBuf,
-    /// Partition lease length in milliseconds (renewed every third of it; a dead owner's
-    /// partitions move after about this long).
-    #[serde(default = "default_lease_ttl_ms")]
-    pub lease_ttl_ms: u64,
-    /// This node's failure domain (zone or rack, `[a-z0-9-]`, at most 32 bytes): each
-    /// partition's second standby is placed in a zone neither its owner nor its first standby
-    /// is in. Empty: no zones.
-    #[serde(default)]
-    pub zone: String,
     /// Services that only send, admitted to the node link for the store of a send and nothing
     /// else: `["api."]` when `api` serves `PUT /v1/messages`. Default: none.
     #[serde(default)]
@@ -315,10 +294,6 @@ pub struct ClusterSettings {
 /// Prefixes that may be listed in `[delivery.cluster] senders`: services that link the
 /// send path. Never `delivery.` (those are full members) or `push.`, `admin.` (they never send).
 pub const SENDER_PREFIXES: [&str; 3] = ["api.", "calls.", "worker."];
-
-const fn default_lease_ttl_ms() -> u64 {
-    3_000
-}
 
 impl Validate for ClusterSettings {
     fn validate(&self, v: &mut Validator) {
@@ -333,20 +308,6 @@ impl Validate for ClusterSettings {
                 && songbird_types::config::is_internal_ip(self.link_advertise.ip()),
             "link_advertise",
             "must use a private or loopback address and a nonzero port",
-        );
-        v.check(
-            (1_000..=60_000).contains(&self.lease_ttl_ms),
-            "lease_ttl_ms",
-            "must be in 1000..=60000",
-        );
-        v.check(
-            self.zone.len() <= 32
-                && self
-                    .zone
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
-            "zone",
-            "must be [a-z0-9-], at most 32 bytes",
         );
         v.check(
             self.senders
@@ -367,6 +328,8 @@ pub enum RouterBackend {
     Local,
     /// Across nodes over Valkey pub/sub.
     Valkey,
+    /// Across nodes over node links; Valkey only says which nodes are up.
+    Direct,
 }
 
 /// `[delivery.router]`.
@@ -375,8 +338,39 @@ pub enum RouterBackend {
 pub struct RouterConfig {
     /// Backend.
     pub backend: RouterBackend,
-    /// Valkey settings (required for `valkey`).
+    /// Valkey settings (required for `valkey` and `direct`).
     pub valkey: Option<ValkeyRouterSettings>,
+    /// The route listener (required for `direct`).
+    pub direct: Option<DirectRouterSettings>,
+}
+
+/// `[delivery.router.direct]`: where other nodes ask this one about its sessions, as the
+/// identity of `[delivery.cluster]` and admitting its `senders`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectRouterSettings {
+    /// Where the listener binds (private address).
+    pub listen: SocketAddr,
+    /// The address other nodes and `api` reach it at.
+    pub advertise: SocketAddr,
+    /// Publish ephemeral device ownership on FoundationDB-backed nodes.
+    /// Disable during rollback to bounded peer discovery.
+    #[serde(default = "default_fdb_owners")]
+    pub fdb_owners: bool,
+}
+const fn default_fdb_owners() -> bool {
+    true
+}
+
+impl Validate for DirectRouterSettings {
+    fn validate(&self, v: &mut Validator) {
+        v.check(
+            self.advertise.port() != 0
+                && songbird_types::config::is_internal_ip(self.advertise.ip()),
+            "advertise",
+            "must use a private or loopback address and a nonzero port",
+        );
+    }
 }
 
 /// `[delivery.router.valkey]`: Valkey sees only keyed channel names and sealed payloads
@@ -409,17 +403,66 @@ pub struct ValkeyRouterSettings {
     pub subscribers: usize,
 }
 
+impl ValkeyRouterSettings {
+    /// The connection alone, for the node's other uses of the same Valkey.
+    #[must_use]
+    pub fn connection(&self) -> songbird_valkey::ValkeySettings {
+        songbird_valkey::ValkeySettings {
+            addr: self.addr.clone(),
+            tls_domain: self.tls_domain.clone(),
+            tls_ca: self.tls_ca.clone(),
+            user: self.user.clone(),
+            pass: self.pass.clone(),
+            tls_cert: self.tls_cert.clone(),
+            tls_key: self.tls_key.clone(),
+        }
+    }
+}
+
 const fn default_subscribers() -> usize {
     4
+}
+
+impl RouterConfig {
+    /// What staging and production require on top.
+    fn validate_deployed(&self, v: &mut Validator) {
+        v.check(
+            self.backend != RouterBackend::Local,
+            "delivery.router.backend",
+            "must be valkey or direct in staging and production",
+        );
+        v.check(
+            self.valkey
+                .as_ref()
+                .is_some_and(|s| s.tls_ca.is_some() && s.tls_cert.is_some()),
+            "delivery.router.valkey.tls_ca",
+            "and tls_cert are required in staging and production",
+        );
+        v.check(
+            self.direct
+                .as_ref()
+                .is_none_or(|d| !d.advertise.ip().is_loopback()),
+            "delivery.router.direct.advertise",
+            "must be reachable from other delivery nodes",
+        );
+    }
 }
 
 impl Validate for RouterConfig {
     fn validate(&self, v: &mut Validator) {
         v.check(
-            self.backend != RouterBackend::Valkey || self.valkey.is_some(),
+            self.backend == RouterBackend::Local || self.valkey.is_some(),
             "valkey",
-            "is required for the valkey backend",
+            "is required for the valkey and direct backends",
         );
+        v.check(
+            (self.backend == RouterBackend::Direct) == self.direct.is_some(),
+            "direct",
+            "goes with the direct backend, and only with it",
+        );
+        if let Some(d) = &self.direct {
+            v.section("direct", d);
+        }
         if let Some(s) = &self.valkey {
             v.check(!s.addr.is_empty(), "valkey.addr", "must be host:port");
             v.check(
@@ -453,8 +496,7 @@ pub struct RuntimeSettings {
     pub pin: bool,
     /// Listen backlog of each core's listener.
     pub backlog: i32,
-    /// Threads of the mailbox's own runtime; 0 means one per Iggy partition (one for the other
-    /// backends). Leave CPUs for them: give `workers` fewer CPUs than the process may use.
+    /// Accepted for older configs. Delivery no longer starts storage runtime threads.
     pub storage_threads: usize,
 }
 
@@ -477,20 +519,6 @@ impl RuntimeSettings {
             songbird_runtime::allowed_cpus().len().max(1)
         } else {
             self.workers
-        }
-    }
-}
-
-impl RuntimeSettings {
-    /// The mailbox runtime's thread count: `storage_threads`, or one per Iggy partition.
-    #[must_use]
-    pub fn storage_thread_count(&self, mailbox: &MailboxConfig) -> usize {
-        if self.storage_threads > 0 {
-            return self.storage_threads;
-        }
-        match (mailbox.backend, &mailbox.iggy) {
-            (MailboxBackend::Iggy, Some(i)) => usize::try_from(i.partitions).unwrap_or(1).max(1),
-            _ => 1,
         }
     }
 }
@@ -537,19 +565,51 @@ impl Validate for DeliverySettings {
         if let Some(i) = &self.internal {
             v.section("internal", i);
         }
+        if self.mailbox.backend == MailboxBackend::Foundationdb {
+            v.check(
+                self.router.backend == RouterBackend::Direct,
+                "router.backend",
+                "FoundationDB requires direct Compio routing",
+            );
+            v.check(
+                self.limits.max_control_bytes >= 3072,
+                "limits.max_control_bytes",
+                "reserve 3072 bytes for signed enrollment and rotation",
+            );
+            v.check(
+                self.limits.max_recipients <= 1024 && self.limits.max_send_bytes <= 1024 * 1024,
+                "limits",
+                "limit each FoundationDB send to 1024 recipients and 1 MiB",
+            );
+            v.check(
+                self.limits.max_envelope_bytes <= 89_000,
+                "limits",
+                "envelopes exceed the FoundationDB value budget",
+            );
+        }
         if let Some(c) = &self.cluster {
             v.section("cluster", c);
             v.check(
-                self.mailbox.backend == MailboxBackend::Iggy,
+                self.mailbox.backend != MailboxBackend::Memory,
                 "cluster",
-                "needs the iggy mailbox",
+                "needs a shared mailbox",
             );
             v.check(
-                self.router.backend == RouterBackend::Valkey,
+                self.router.valkey.is_some(),
                 "cluster",
-                "needs the valkey router (leases live there)",
+                "needs router.valkey",
+            );
+            v.check(
+                self.router.backend != RouterBackend::Local,
+                "cluster",
+                "needs a router that reaches the other nodes",
             );
         }
+        v.check(
+            self.router.backend != RouterBackend::Direct || self.cluster.is_some(),
+            "router.backend",
+            "direct needs cluster (this node's certificate and the services that send)",
+        );
     }
 }
 
@@ -581,8 +641,38 @@ pub enum MailboxBackend {
     Memory,
     /// SurrealDB with group commit (development).
     Surrealdb,
-    /// Apache Iggy log (deployments).
-    Iggy,
+    /// Device-locked storage on the Compio runtime.
+    Foundationdb,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoundationSettings {
+    /// Local path consumed by `libfdb_c`.
+    pub cluster_file: String,
+    /// Dedicated, versioned keyspace, ending in slash.
+    pub prefix: String,
+    /// Hex-encoded 32-byte storage secret.
+    pub master_key: SecretRef,
+    /// Cluster transport credentials. Enabling this also enforces healthy triple replication.
+    pub tls: Option<FoundationTls>,
+    /// Independent transactions in flight per server.
+    #[serde(default = "default_writers")]
+    pub writers: usize,
+}
+/// Dedicated client identity for the mailbox cluster.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoundationTls {
+    /// PEM cluster CA.
+    pub ca: String,
+    /// PEM client certificate.
+    pub cert: String,
+    /// PEM private key file.
+    pub key: String,
+}
+const fn default_writers() -> usize {
+    32
 }
 
 /// `[delivery.mailbox]`.
@@ -597,8 +687,8 @@ pub struct MailboxConfig {
     pub store_generation: u64,
     /// SurrealDB settings (required for that backend).
     pub surrealdb: Option<SurrealSettings>,
-    /// Iggy settings (required for that backend).
-    pub iggy: Option<IggySettings>,
+    /// Required for the `FoundationDB` backend.
+    pub foundationdb: Option<FoundationSettings>,
 }
 
 impl Default for MailboxConfig {
@@ -608,7 +698,7 @@ impl Default for MailboxConfig {
             max_per_device: 10_000,
             store_generation: 1,
             surrealdb: None,
-            iggy: None,
+            foundationdb: None,
         }
     }
 }
@@ -630,16 +720,61 @@ impl Validate for MailboxConfig {
             "surrealdb",
             "is required when backend = \"surrealdb\"",
         );
-        v.check(
-            self.backend != MailboxBackend::Iggy || self.iggy.is_some(),
-            "iggy",
-            "is required when backend = \"iggy\"",
-        );
+        if self.backend == MailboxBackend::Foundationdb {
+            v.check(
+                cfg!(feature = "foundationdb"),
+                "backend",
+                "build delivery with the foundationdb feature",
+            );
+            v.check(
+                self.foundationdb.is_some() && self.surrealdb.is_none(),
+                "foundationdb",
+                "requires only the FoundationDB settings",
+            );
+            v.check(
+                self.max_per_device <= 10000,
+                "max_per_device",
+                "at most 10000 entries for transactional deletion",
+            );
+        } else {
+            v.check(
+                self.foundationdb.is_none(),
+                "foundationdb",
+                "unexpected settings for this backend",
+            );
+        }
+        if let Some(f) = &self.foundationdb {
+            if let Some(tls) = &f.tls {
+                v.check(
+                    [&tls.ca, &tls.cert, &tls.key]
+                        .iter()
+                        .all(|p| std::path::Path::new(p).is_absolute()),
+                    "foundationdb.tls",
+                    "use absolute credential paths",
+                );
+            }
+            v.check(
+                std::path::Path::new(&f.cluster_file).is_absolute(),
+                "foundationdb.cluster_file",
+                "use an absolute path",
+            );
+            v.check(
+                (2..=128).contains(&f.prefix.len())
+                    && f.prefix.ends_with('/')
+                    && f.prefix
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/_-".contains(&c)),
+                "foundationdb.prefix",
+                "use a dedicated ASCII prefix ending in slash",
+            );
+            v.check(
+                (1..=128).contains(&f.writers),
+                "foundationdb.writers",
+                "must be in 1..=128",
+            );
+        }
         if let Some(s) = &self.surrealdb {
             v.section("surrealdb", s);
-        }
-        if let Some(s) = &self.iggy {
-            v.section("iggy", s);
         }
     }
 }
@@ -727,164 +862,6 @@ impl Validate for SurrealSettings {
             (100..=60_000).contains(&self.timeout_ms),
             "timeout_ms",
             "must be in 100..=60000",
-        );
-    }
-}
-
-/// `[delivery.mailbox.iggy]`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IggySettings {
-    /// `host:port` of the TCP endpoint.
-    pub addr: String,
-    /// TLS server name (required outside development).
-    #[serde(default)]
-    pub tls_domain: Option<String>,
-    /// PEM CA certificate for the server's TLS (required outside development).
-    #[serde(default)]
-    pub tls_ca: Option<PathBuf>,
-    /// User.
-    pub user: String,
-    /// Password.
-    pub pass: SecretRef,
-    /// Stream name.
-    #[serde(default = "default_ns")]
-    pub stream: String,
-    /// Topic name.
-    #[serde(default = "default_topic")]
-    pub topic: String,
-    /// Partitions, one writer each (fixed when the topic is created).
-    #[serde(default = "default_partitions")]
-    pub partitions: u32,
-    /// 64 hex characters keying idempotency records; the same on every node.
-    pub idempotency_secret: SecretRef,
-    /// Directory of the mailbox key stores (a directory per partition) on this host's persistent disk;
-    /// losing it loses the pending messages.
-    pub key_dir: PathBuf,
-    /// 64 hex characters: the master key sealing the key stores.
-    pub master_key: SecretRef,
-    /// A new key window is opened this often, in seconds.
-    #[serde(default = "default_key_window_secs")]
-    pub key_window_secs: u64,
-    /// The key store is written this often when it changed, in milliseconds: an acknowledged
-    /// message's key leaves the disk within about this long.
-    #[serde(default = "default_key_interval_ms")]
-    pub key_interval_ms: u64,
-    /// Most sends per append.
-    #[serde(default = "default_max_batch")]
-    pub max_batch: usize,
-    /// ACK checkpoints are written this often.
-    #[serde(default = "default_ack_interval_ms")]
-    pub ack_interval_ms: u64,
-    /// How long a send waits for its writers.
-    #[serde(default = "default_timeout_ms")]
-    pub timeout_ms: u64,
-    /// Pending entries older than this are copied forward so old segments can be deleted.
-    #[serde(default = "default_relocate_after_secs")]
-    pub relocate_after_secs: u64,
-    /// Sealed segments below the low-water offset are deleted after this (topic
-    /// `message_expiry`, applied when the topic is created).
-    #[serde(default = "default_segment_expiry_secs")]
-    pub segment_expiry_secs: u64,
-    /// Segment size in MiB (applied when the topic is created): smaller segments are deleted
-    /// sooner after delivery on a quiet node.
-    #[serde(default = "default_segment_mib")]
-    pub segment_mib: u64,
-    /// Most memory for undelivered log records kept for reads, over all partitions, in MiB.
-    #[serde(default = "default_cache_mib")]
-    pub cache_mib: usize,
-}
-
-fn default_topic() -> String {
-    "mailbox".into()
-}
-const fn default_partitions() -> u32 {
-    4
-}
-const fn default_relocate_after_secs() -> u64 {
-    900
-}
-const fn default_segment_expiry_secs() -> u64 {
-    600
-}
-const fn default_segment_mib() -> u64 {
-    16
-}
-const fn default_cache_mib() -> usize {
-    64
-}
-const fn default_key_window_secs() -> u64 {
-    600
-}
-const fn default_key_interval_ms() -> u64 {
-    1_000
-}
-
-impl Validate for IggySettings {
-    fn validate(&self, v: &mut Validator) {
-        v.check(!self.addr.is_empty(), "addr", "must be host:port");
-        if let Some(d) = &self.tls_domain {
-            v.check(
-                songbird_types::dns::is_valid_host(d.as_bytes()),
-                "tls_domain",
-                "must be a DNS host name",
-            );
-        }
-        v.check(
-            (1..=1024).contains(&self.partitions),
-            "partitions",
-            "must be in 1..=1024",
-        );
-        v.check(
-            (1..=4096).contains(&self.max_batch),
-            "max_batch",
-            "must be in 1..=4096",
-        );
-        v.check(
-            (1..=1_000).contains(&self.ack_interval_ms),
-            "ack_interval_ms",
-            "must be in 1..=1000",
-        );
-        v.check(
-            (100..=60_000).contains(&self.timeout_ms),
-            "timeout_ms",
-            "must be in 100..=60000",
-        );
-        v.check(
-            (60..=7 * 24 * 3600).contains(&self.relocate_after_secs),
-            "relocate_after_secs",
-            "must be in 60..=604800",
-        );
-        // The low-water offset protects what is still needed; the expiry only delays deletion.
-        v.check(
-            (60..=24 * 3600).contains(&self.segment_expiry_secs),
-            "segment_expiry_secs",
-            "must be in 60..=86400",
-        );
-        v.check(
-            (1..=1024).contains(&self.segment_mib),
-            "segment_mib",
-            "must be in 1..=1024",
-        );
-        v.check(
-            (1..=65_536).contains(&self.cache_mib),
-            "cache_mib",
-            "must be in 1..=65536",
-        );
-        v.check(
-            self.key_dir.is_absolute(),
-            "key_dir",
-            "must be an absolute path",
-        );
-        v.check(
-            (50..=10_000).contains(&self.key_interval_ms),
-            "key_interval_ms",
-            "must be in 50..=10000",
-        );
-        v.check(
-            (60..=3_600).contains(&self.key_window_secs),
-            "key_window_secs",
-            "must be in 60..=3600",
         );
     }
 }
@@ -1122,8 +1099,7 @@ mod tests {
             cert_chain: "chain.pem".into(),
             key: SecretRef::Env("KEY".into()),
             ca: "ca.pem".into(),
-            lease_ttl_ms: 3_000,
-            zone: String::new(),
+
             senders: senders.iter().map(|s| (*s).to_owned()).collect(),
         };
         let violations = |c: &ClusterSettings| {
@@ -1167,6 +1143,83 @@ mod tests {
         assert!(e.contains("delivery.directory.file"), "{e}");
         assert!(e.contains("delivery.cluster"), "{e}");
         assert!(e.contains("delivery.router.backend"), "{e}");
+    }
+
+    #[test]
+    fn the_direct_router_needs_its_listener_valkey_and_an_identity() {
+        let direct = "[delivery.router]\nbackend = \"direct\"\n";
+        let e = load(&(DEV.to_owned() + direct)).unwrap_err();
+        assert!(e.contains("delivery.router.valkey"), "{e}");
+        assert!(e.contains("delivery.router.direct"), "{e}");
+        assert!(e.contains("direct needs cluster"), "{e}");
+        let listener = "[delivery.router.direct]\nlisten = \"0.0.0.0:9213\"\n";
+        let public = direct.to_owned() + listener + "advertise = \"203.0.113.1:9213\"\n";
+        let e = load(&(DEV.to_owned() + &public)).unwrap_err();
+        assert!(e.contains("delivery.router.direct.advertise"), "{e}");
+        // A listener nobody would use is a mistake, not a default.
+        let unused = listener.to_owned() + "advertise = \"10.0.0.1:9213\"\n";
+        let e = load(&(DEV.to_owned() + &unused)).unwrap_err();
+        assert!(e.contains("goes with the direct backend"), "{e}");
+    }
+
+    #[test]
+    fn shared_surreal_direct_is_development_only() {
+        let config = DEV.to_owned()
+            + r#"
+        [delivery.router]
+        backend = "direct"
+        [delivery.router.direct]
+        listen = "127.0.0.1:9213"
+        advertise = "127.0.0.1:9213"
+        [delivery.router.valkey]
+        addr = "127.0.0.1:6379"
+        cluster_secret = {env="CLUSTER_SECRET"}
+        pass = {env="VK_PASS"}
+        [delivery.cluster]
+        node_name = "delivery.a.songbird.internal"
+        link_listen = "127.0.0.1:9211"
+        link_advertise = "127.0.0.1:9211"
+        cert_chain = "chain.pem"
+        ca = "ca.pem"
+        key = {env="KEY"}
+        [delivery.mailbox]
+        backend = "surrealdb"
+        [delivery.mailbox.surrealdb]
+        addr = "127.0.0.1:8000"
+        host = "localhost"
+        user = "db:mail"
+        pass = {env="DB_PASS"}
+        idempotency_secret = {env="IDEM"}
+        "#;
+        load(&config).unwrap();
+        assert!(load(&config.replace(r#""surrealdb""#, r#""memory""#)).is_err());
+        for deployed in ["production", "staging"] {
+            let err = load(&config.replace(r#""dev""#, &format!(r#""{deployed}""#))).unwrap_err();
+            assert!(
+                err.contains("production requires the foundationdb mailbox"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn foundationdb_refuses_an_undersized_auth_frame_or_oversized_send() {
+        let text = DEV.to_owned()
+            + r#"
+        [delivery.mailbox]
+        backend="foundationdb"
+        [delivery.mailbox.foundationdb]
+        cluster_file="/db/fdb.cluster"
+        prefix="test/"
+        master_key={env="MASTER"}
+        [delivery.limits]
+        max_control_bytes=256
+        max_recipients=4096
+        "#;
+        let err = load(&text).unwrap_err();
+        assert!(err.contains("signed enrollment"), "{err}");
+        assert!(err.contains("1024 recipients"), "{err}");
+        assert!(err.contains("direct Compio"), "{err}");
     }
 
     #[test]

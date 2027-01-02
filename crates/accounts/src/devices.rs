@@ -161,7 +161,8 @@ impl Registry {
         confirm: &[u8; 32],
         max: u32,
     ) -> Result<AccountId, RegistryError> {
-        let sql = "BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
              LET $tok = (DELETE ONLY ltoken:[$t] RETURN BEFORE);
              IF $tok = NONE OR $tok.expires <= time::now() OR $tok.device != $d
                OR $tok.kind != NONE { THROW 'songbird:token' };
@@ -171,9 +172,10 @@ impl Registry {
              IF count(SELECT id FROM device WHERE account = $a AND disabled = false) >= $max
                { THROW 'songbird:limit' };
              CREATE device:[$d] SET account = $a, key = $k, ik = $ik, lconf = $c, prim = false,
-               pending = true, disabled = false, at = time::now() RETURN NONE;
-             UPDATE directory:v SET version += 1 RETURN NONE;
-             COMMIT TRANSACTION;";
+               pending = true, disabled = false, at = time::now() RETURN NONE;",
+            directory_changed!("[$a]"),
+            "COMMIT TRANSACTION;"
+        );
         self.retry(
             sql,
             || {
@@ -195,7 +197,8 @@ impl Registry {
             },
             |_| Ok(()),
         )
-        .await?;
+        .await
+        .inspect(|()| self.note_directory_change())?;
         self.device(device)
             .await?
             .map(|r| r.account)
@@ -259,7 +262,8 @@ impl Registry {
         encoded: &[u8],
         job: &Job,
     ) -> Result<ListChange, RegistryError> {
-        let sql = "BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
              IF account:[$a].deleting != false { THROW 'songbird:mismatch' };
              UPDATE account:[$a] SET dgen = (dgen ?? 0) + 1 RETURN NONE;
              IF (account:[$a].dlist_v ?? -1) >= $v { THROW 'songbird:rollback' };
@@ -279,10 +283,11 @@ impl Registry {
                RETURN NONE;
              IF array::len($removed) > 0 {
                UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-             };
-             UPDATE directory:v SET version += 1 RETURN NONE;
-             RETURN $removed;
-             COMMIT TRANSACTION;";
+             };",
+            directory_changed!("[$a]"),
+            "RETURN $removed;
+             COMMIT TRANSACTION;"
+        );
         let list: Vec<Value> = entries
             .iter()
             .map(|e| {
@@ -333,7 +338,8 @@ impl Registry {
                         .collect::<Result<Vec<_>, _>>()
                 },
             )
-            .await?;
+            .await
+            .inspect(|_| self.note_directory_change())?;
         let remaining = self
             .devices_of(account)
             .await?
@@ -383,14 +389,16 @@ impl Registry {
         let Some(row) = self.device(device).await? else {
             return Err(RegistryError::Shape);
         };
-        let sql = "BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
              LET $row = (SELECT account, disabled, prim FROM ONLY device:[$d]);
              IF $row = NONE OR $row.disabled OR $row.prim != false { THROW 'songbird:primary' };
              UPDATE account:[$row.account] SET dgen = (dgen ?? 0) + 1 RETURN NONE;
              UPDATE device:[$d] SET disabled = true, pending = NONE, lconf = NONE RETURN NONE;
-             UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-             UPDATE directory:v SET version += 1 RETURN NONE;
-             COMMIT TRANSACTION;";
+             UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;",
+            directory_changed!("[$row.account]"),
+            "COMMIT TRANSACTION;"
+        );
         self.retry(
             sql,
             || {
@@ -403,7 +411,8 @@ impl Registry {
             |k| (k == "Thrown:primary").then_some(RegistryError::NotPrimary),
             |_| Ok(()),
         )
-        .await?;
+        .await
+        .inspect(|()| self.note_directory_change())?;
         let remaining = self
             .devices_of(&row.account)
             .await?
@@ -476,18 +485,21 @@ impl Registry {
         // whole table.
         self.db
             .query(
-                "BEGIN TRANSACTION;
+                concat!(
+                    "BEGIN TRANSACTION;
                  LET $gone = array::filter($ds, |$d| device:[$d].disabled = true);
                  DELETE otpk WHERE device INSIDE $gone RETURN NONE;
                  DELETE otkem WHERE device INSIDE $gone RETURN NONE;
                  DELETE mlskp WHERE device INSIDE $gone RETURN NONE;
                  DELETE mlskp_used WHERE device INSIDE $gone RETURN NONE;
-                 FOR $d IN $gone { DELETE device:[$d] RETURN NONE; };
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 FOR $d IN $gone { DELETE device:[$d] RETURN NONE; };",
+                    directory_changed!("[]"),
+                    "COMMIT TRANSACTION;"
+                ),
                 vec![var("ds", Value::Array(ds))],
             )
-            .await?;
+            .await
+            .inspect(|_| self.note_directory_change())?;
         Ok(())
     }
 

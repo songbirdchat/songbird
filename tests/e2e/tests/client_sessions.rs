@@ -662,7 +662,6 @@ async fn stack3() -> Option<(Arc<App>, Person, Person, Person, watch::Sender<boo
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(50),
         stop_rx.clone(),
     ));
@@ -3569,13 +3568,9 @@ async fn presence_and_nudges_reach_contacts_sealed() {
         .ephemeral(devices[0], sealed)
         .await
         .unwrap();
-    assert_eq!(
-        next_ephemeral(&mut bob).await,
-        Received::Presence {
-            account: alice.account,
-            presence: p
-        }
-    );
+    assert!(matches!(next_ephemeral(&mut bob).await,
+        Received::Presence {account,device,presence,..}
+            if account==alice.account && device==alice.core.local().device && presence==p));
     // A nudge goes in the attention class and is taken only from there.
     assert_eq!(alice.core.nudge(&bob.account).await.unwrap(), 1);
     let payload = loop {

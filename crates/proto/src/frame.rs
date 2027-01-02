@@ -47,6 +47,8 @@ pub mod ty {
     pub const AUTH: u8 = 0x10;
     /// Server → client: one stored envelope.
     pub const DELIVER: u8 = 0x81;
+    /// X-Wing start followed by a device lock and optional shared ciphertext.
+    pub const LOCKED_DELIVER: u8 = 0x85;
     /// Server → client: outcome of a `Send`.
     pub const SEND_RESULT: u8 = 0x82;
     /// Server → client: ephemeral event.
@@ -64,6 +66,7 @@ pub mod ty {
 
 /// Bytes in a `Deliver` frame before the envelope.
 pub const DELIVER_HEADER_LEN: usize = 1 + 8;
+const LOCK_OVERHEAD: usize = 1120 + 1 + 16 + 4 + 16 + 32 + 16;
 /// Bytes in a `Send` frame before the first recipient (no MLS block).
 pub const SEND_HEADER_LEN: usize = 1 + 4 + IDEMPOTENCY_KEY_LEN + 1 + 2;
 /// Reserved flag. Group commits use the private log.
@@ -131,7 +134,9 @@ impl Limits {
     /// WebSocket layer to refuse anything larger before buffering it.
     #[must_use]
     pub fn max_message_bytes(&self) -> usize {
-        let deliver = DELIVER_HEADER_LEN.saturating_add(self.max_envelope_bytes);
+        let deliver = DELIVER_HEADER_LEN
+            .saturating_add(LOCK_OVERHEAD)
+            .saturating_add(self.max_envelope_bytes);
         let ephemeral = (1 + ID_LEN).saturating_add(self.max_ephemeral_bytes);
         let control = 1usize.saturating_add(self.max_control_bytes);
         self.max_send_bytes.max(deliver).max(ephemeral).max(control)
@@ -480,6 +485,13 @@ pub enum ServerFrame {
     AuthOk(control::AuthOk),
     /// Error, followed by a close.
     Error(control::Error),
+    /// Offline delivery that requires the enrolled mailbox key.
+    LockedDeliver {
+        /// Authenticated by the device lock.
+        seq: u64,
+        /// Chain start and device-locked message.
+        packet: Bytes,
+    },
     /// One stored envelope.
     Deliver {
         /// Per-device sequence number: strictly increasing, no gaps.
@@ -887,6 +899,23 @@ impl ServerFrame {
     /// [`FrameError`] for anything malformed or over `limits`.
     pub fn decode(msg: &Bytes, limits: &Limits) -> Result<Self, FrameError> {
         match frame_type(msg, limits)? {
+            ty::LOCKED_DELIVER => {
+                let mut c = Cursor::new(msg, 1);
+                let seq = c.u64()?;
+                let r = c.rest();
+                check_len(
+                    "locked envelope",
+                    r.len(),
+                    limits.max_envelope_bytes.saturating_add(LOCK_OVERHEAD),
+                )?;
+                if r.len() <= 1120 + 37 {
+                    return Err(FrameError::EmptyPayload);
+                }
+                Ok(Self::LockedDeliver {
+                    seq,
+                    packet: msg.slice(r),
+                })
+            }
             ty::DELIVER => {
                 let mut c = Cursor::new(msg, 1);
                 let seq = c.u64()?;
@@ -953,6 +982,11 @@ impl ServerFrame {
             Self::Hello(h) => encode_control(out, ty::HELLO, h),
             Self::AuthOk(a) => encode_control(out, ty::AUTH_OK, a),
             Self::Error(e) => encode_control(out, ty::ERROR, e),
+            Self::LockedDeliver { seq, packet } => {
+                out.put_u8(ty::LOCKED_DELIVER);
+                out.put_u64(*seq);
+                out.extend_from_slice(packet);
+            }
             Self::Deliver { seq, envelope } => encode_deliver(out, *seq, envelope),
             Self::SendResult { req_id, status } => match status {
                 SendStatus::Accepted => encode_send_accepted(out, *req_id),
@@ -1083,6 +1117,8 @@ mod tests {
                         signature: s.to_vec(),
                         last_acked_seq,
                         client_version,
+                        mailbox_key: vec![],
+                        next_mailbox_key: vec![],
                         protocol_version: crate::PROTOCOL_VERSION,
                     })
                 }),
@@ -1119,6 +1155,7 @@ mod tests {
             }),
             (any::<u64>(), any::<u64>()).prop_map(|(g, s)| ServerFrame::AuthOk(control::AuthOk {
                 store_generation: g,
+                mailbox_rotated: false,
                 resume_after_seq: s
             })),
             (any::<u32>(), any::<u32>()).prop_map(|(code, retry_after_ms)| ServerFrame::Error(

@@ -2715,6 +2715,13 @@ impl SongbirdCore {
             .await
     }
 
+    /// Prioritize a visible direct conversation at the next sealed refresh.
+    pub fn set_contact_visible(&self, account: Vec<u8>, visible: bool) -> Result<(), CoreFailure> {
+        self.core()?
+            .set_contact_visible(id16(&account, "the account")?, visible);
+        Ok(())
+    }
+
     /// The contacts' presence now, as their apps last said.
     pub fn contact_presence(&self) -> PresenceList {
         self.core()

@@ -1,4 +1,10 @@
+> **FoundationDB delivery is opt-in.** The [deployment guide](docs/RUNBOOKS/delivery.md#foundationdb-delivery)
+> covers Compio routing, protocol v2, device enrollment and rollout checks.
+> Keep existing fleets on their current release until clients and storage are prepared.
+> No migration runs on startup. Earlier reports describe their original builds.
+
 <p align="center">
+
   <img src="design/icon/songbird-512.png" width="92" height="92" alt="">
 </p>
 
@@ -49,7 +55,7 @@ cargo xtask server-fields
 ```
 
 For integration tests, install Docker with Compose or Podman with a Compose provider.
-The local stack includes SurrealDB, Iggy, Valkey, RustFS, and LiveKit.
+The local stack includes SurrealDB, Valkey, RustFS, and LiveKit.
 
 ```sh
 cargo xtask compose up
