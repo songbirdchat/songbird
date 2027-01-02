@@ -1,8 +1,8 @@
 # cargo-audit (`cargo xtask ci`, `--deny warnings`). cargo-audit reads every entry of Cargo.lock,
 # which records the optional dependencies of every dependency whether or not a feature enables
 # them; cargo-deny (deny.toml) follows the real feature graph instead. Every ignore below is for
-# a crate that no Songbird service builds, with its reason. Review by 2027-02-16, or at
-# the next OpenMLS upgrade, whichever comes first.
+# a crate that no Songbird service builds unless its reason says otherwise. Review by
+# 2027-02-16, or at the next OpenMLS upgrade, whichever comes first.
 [advisories]
 ignore = [
     # crypto-bigint 0.5.5, timing in constant-time arithmetic: built only in the test harness
@@ -24,4 +24,9 @@ ignore = [
     # build enables (a nightly-only cfg in 4.x, the `avx512` cfg or target features in 5.x).
     # 4.x has no fixed release. Also in deny.toml, with the full reasoning.
     "RUSTSEC-2026-0620",
+    # chrono 0.4.46, unmaintained, no vulnerability reported: built by songbird-calls. LiveKit's
+    # server SDK (livekit-api, livekit-protocol) needs it through pbjson-types for protobuf
+    # timestamps, and livekit-api 0.12.3, the latest, still does. Our code never uses it. Remove
+    # when LiveKit drops it.
+    "RUSTSEC-2026-0543",
 ]
