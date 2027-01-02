@@ -1274,6 +1274,30 @@ pub struct SafetyNumber {
     pub verified: bool,
 }
 
+/// What reporting someone could send.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reportable {
+    /// They wrote as a stranger, in the last 30 days: they can be reported.
+    pub provable: bool,
+    /// Their newest messages that can be shown with it, oldest first.
+    pub messages: Vec<ReportableMessage>,
+}
+
+/// A message that can be shown with a report.
+#[data]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportableMessage {
+    /// Its id (16 bytes).
+    pub id: Vec<u8>,
+    /// When it was sent (ms since 1970).
+    pub at_ms: u64,
+    /// All its words, as they'd be sent.
+    pub text: String,
+    /// Photos, videos and files it carries: whoever reads the report can open them.
+    pub files: u32,
+}
+
 // ---------------------------------------------------------------------- groups
 
 /// A member's role.
@@ -3554,16 +3578,44 @@ impl SongbirdCore {
             .map(|v| v.into_iter().map(|a| a.to_vec()).collect())
     }
 
-    /// Reports an account's last messages: how many went.
-    pub async fn report(
+    /// What reporting an account could send.
+    pub async fn reportable(&self, account: Vec<u8>) -> Result<Reportable, CoreFailure> {
+        let account = id16(&account, "the account")?;
+        self.on_core(move |core| async move { core.reportable(account).await })
+            .await
+            .map(|r| Reportable {
+                provable: r.provable,
+                messages: r
+                    .messages
+                    .into_iter()
+                    .map(|m| ReportableMessage {
+                        id: m.id.to_vec(),
+                        at_ms: m.at_ms,
+                        text: m.text,
+                        files: m.files,
+                    })
+                    .collect(),
+            })
+    }
+
+    /// Blocks an account, then reports it: only that it wrote, or with the messages picked from
+    /// `reportable` (their ids) and why. Answers whether the report went; the block stands
+    /// either way.
+    pub async fn report_and_block(
         &self,
         account: Vec<u8>,
         reason: u8,
-        messages: u32,
-    ) -> Result<u32, CoreFailure> {
+        messages: Vec<Vec<u8>>,
+    ) -> Result<bool, CoreFailure> {
         let account = id16(&account, "the account")?;
-        self.on_core(move |core| async move { core.report(account, reason, messages).await })
-            .await
+        let messages = messages
+            .iter()
+            .map(|m| id16(m, "a message"))
+            .collect::<Result<_, _>>()?;
+        self.on_core(
+            move |core| async move { core.report_and_block(account, reason, messages).await },
+        )
+        .await
     }
 
     /// The safety number with an account.
@@ -3879,18 +3931,6 @@ impl SongbirdCore {
                     })
                     .collect()
             })
-    }
-
-    /// Reports a group: how many messages went.
-    pub async fn report_group(
-        &self,
-        group: Vec<u8>,
-        reason: u8,
-        messages: u32,
-    ) -> Result<u32, CoreFailure> {
-        let g = id16(&group, "the group")?;
-        self.on_core(move |core| async move { core.report_group(g, reason, messages).await })
-            .await
     }
 
     // ---------------------------------------------------------------- settings

@@ -4,8 +4,9 @@
 //! - `decide` opens one queued report with the moderation key (offline), shows it, and applies
 //!   one decision: `dismiss`; `limit` (the reported sender's new conversations slowed for
 //!   `--days`); `suspend` (it cannot send or call, for `--days` or until lifted). The report is
-//!   then deleted (short retention: a decision ends it). A report whose sender the server could
-//!   not attest (a sealed send) can only be dismissed.
+//!   then deleted (short retention: a decision ends it). Only reports people chose to show a
+//!   message in are here; the server attests every one's sender. One in an earlier format may
+//!   not be, and can only be dismissed.
 //! - `lift` removes an account's standing (after an appeal through support).
 //! - `show` prints an account's standing.
 //!
@@ -155,7 +156,7 @@ pub(crate) fn run(cmd: ModerationCmd) -> Result<()> {
                 let plain = open_with(Domain::Report, &k, &sealed)
                     .map_err(|_| anyhow!("the report does not open with this key"))?;
                 let v: serde_json::Value = serde_json::from_slice(&plain).context("report body")?;
-                let attested = v.get("sender_attested").and_then(serde_json::Value::as_bool) == Some(true);
+                let attested = v.get("version").and_then(serde_json::Value::as_u64) == Some(2);
                 let sender = v
                     .get("sender")
                     .and_then(serde_json::Value::as_str)
@@ -163,7 +164,7 @@ pub(crate) fn run(cmd: ModerationCmd) -> Result<()> {
                     .transpose()?;
                 let set = standing_of(action, days, songbird_entitlements::today())?;
                 if set.is_some() && !attested {
-                    bail!("the server could not attest this report's sender (a sealed send): dismiss it");
+                    bail!("this report is in an earlier format, which may name a sender the server never saw: dismiss it");
                 }
                 if set.is_some() && reason.is_none() {
                     bail!("--reason is required to limit or suspend");

@@ -10,24 +10,63 @@
 //! - **Blocks after requests:** a block by someone the account sent a message request to in the
 //!   last week (the gate marks the pair), weighed against how many requests it sent.
 //!
-//! Over a threshold the account is **limited** for [`LIMIT_DAYS`]: a request budget of a couple
-//! an hour and no new group invite links. A new signal while limited extends it; quiet, it lifts
-//! by itself. Only a moderator suspends.
+//! Over a threshold ([`AbuseLimits`]) the account is **limited** for some days: a request budget
+//! of a couple an hour and no new group invite links. A new signal while limited extends it;
+//! quiet, it lifts by itself. Only a moderator suspends.
 
+use serde::Deserialize;
 use songbird_accounts::Registry;
 use songbird_accounts::standing::Signal;
 use songbird_send::GateKeys;
 use songbird_types::AccountId;
+use songbird_types::config::{Validate, Validator};
 use songbird_valkey::ValkeyConn;
 
-/// Distinct direct messages reported in 30 days that limit an account.
-pub const REPORTS_30D: u64 = 5;
-/// Blocks after requests in 7 days that may limit an account…
-pub const BLOCKS_7D: u64 = 5;
-/// …when they are at least this share of its requests in those 7 days (percent).
-pub const BLOCK_SHARE_PCT: u64 = 20;
-/// Days a limit lasts from its latest signal.
-pub const LIMIT_DAYS: u32 = 7;
+/// `[api.abuse]`: when signals limit an account by themselves, and for how long. The defaults are
+/// public like the rest of this repository; a deployment sets its own in its private settings.
+/// The windows are not settings: they follow how long the signals are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AbuseLimits {
+    /// People whose reports of direct messages, in 30 days, limit an account.
+    pub reports: u32,
+    /// Blocks after requests in 7 days that may limit an account…
+    pub blocks: u32,
+    /// …when they are at least this share of its requests in those 7 days (percent).
+    pub block_share_pct: u32,
+    /// Days a limit lasts from its latest signal.
+    pub limit_days: u32,
+}
+
+impl Default for AbuseLimits {
+    fn default() -> Self {
+        Self {
+            reports: 5,
+            blocks: 5,
+            block_share_pct: 20,
+            limit_days: 7,
+        }
+    }
+}
+
+impl Validate for AbuseLimits {
+    fn validate(&self, v: &mut Validator) {
+        // At least two: one person can never limit another.
+        for (field, n) in [("reports", self.reports), ("blocks", self.blocks)] {
+            v.check((2..=1_000).contains(&n), field, "must be in 2..=1000");
+        }
+        v.check(
+            (1..=100).contains(&self.block_share_pct),
+            "block_share_pct",
+            "must be in 1..=100",
+        );
+        v.check(
+            (1..=30).contains(&self.limit_days),
+            "limit_days",
+            "must be in 1..=30",
+        );
+    }
+}
 
 /// What a signal led to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +77,14 @@ pub enum Verdict {
     Limited(u32),
 }
 
-async fn limit(registry: &Registry, account: &AccountId, reason: &str, today: u32) -> Verdict {
-    let until = today + LIMIT_DAYS;
+async fn limit(
+    registry: &Registry,
+    account: &AccountId,
+    reason: &str,
+    today: u32,
+    days: u32,
+) -> Verdict {
+    let until = today.saturating_add(days);
     match registry
         .set_standing(account, "limited", Some(until), reason, "auto")
         .await
@@ -54,13 +99,14 @@ async fn limit(registry: &Registry, account: &AccountId, reason: &str, today: u3
 
 /// A verified report of a direct message `sender` sent, by `reporter`. Each reporter counts
 /// once per sender in the window (a keyed pair mark in `valkey-hot`): one person
-/// reporting five messages is one signal, so five distinct people are needed.
+/// reporting five messages is one signal, so [`AbuseLimits::reports`] counts people.
 pub async fn on_report(
     registry: &Registry,
     hot: &ValkeyConn,
     keys: &GateKeys,
     reporter: &AccountId,
     sender: &AccountId,
+    limits: &AbuseLimits,
     today: u32,
 ) -> Verdict {
     let pair = keys.tag("rpr", &[reporter.as_bytes(), sender.as_bytes()]);
@@ -84,7 +130,9 @@ pub async fn on_report(
     }
     let tag = keys.tag("rsig", &[sender.as_bytes()]);
     match registry.count_signal(Signal::Report, &tag, today, 30).await {
-        Ok(n) if n >= REPORTS_30D => limit(registry, sender, "reports", today).await,
+        Ok(n) if n >= u64::from(limits.reports) => {
+            limit(registry, sender, "reports", today, limits.limit_days).await
+        }
         Ok(_) => Verdict::Fine,
         Err(e) => {
             tracing::warn!(error = %e, "report signal not counted");
@@ -103,6 +151,7 @@ pub async fn on_block(
     keys: &GateKeys,
     by: &AccountId,
     blocked: &AccountId,
+    limits: &AbuseLimits,
     today: u32,
 ) -> Verdict {
     let mark = songbird_send::gate::request_mark(keys, blocked, by);
@@ -121,7 +170,7 @@ pub async fn on_block(
             return Verdict::Fine;
         }
     };
-    if blocks < BLOCKS_7D {
+    if blocks < u64::from(limits.blocks) {
         return Verdict::Fine;
     }
     let mut requests = 0u64;
@@ -136,8 +185,8 @@ pub async fn on_block(
             .unwrap_or(0);
         requests += n;
     }
-    if blocks * 100 >= requests.max(1) * BLOCK_SHARE_PCT {
-        limit(registry, blocked, "blocks", today).await
+    if blocks * 100 >= requests.max(1) * u64::from(limits.block_share_pct) {
+        limit(registry, blocked, "blocks", today, limits.limit_days).await
     } else {
         Verdict::Fine
     }

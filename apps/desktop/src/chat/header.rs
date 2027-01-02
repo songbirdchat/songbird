@@ -376,48 +376,10 @@ impl Conversation {
         );
     }
 
-    /// Asks why, then reports the chat with its last five messages.
-    pub(super) fn ask_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = self.chat;
-        let group = self.is_group(cx);
-        let reasons = [
-            (1u8, "Spam or scam"),
-            (2, "Harassment or threats"),
-            (3, "Content that may be illegal"),
-            (4, "Pretending to be someone else"),
-            (5, "Something else"),
-        ];
-        let choices = reasons
-            .into_iter()
-            .map(|(reason, label)| {
-                choice(label, move |_, cx| {
-                    send(
-                        cx,
-                        move |core| async move {
-                            if group {
-                                core.report_group(chat, reason, 5).await
-                            } else {
-                                core.report(chat, reason, 5).await
-                            }
-                        },
-                        |reported: Result<u32, CoreError>, cx| match reported {
-                            Ok(_) => toast::show("Reported. Thank you.", cx),
-                            Err(e) => {
-                                log::warn!("reporting failed: {e}");
-                                toast::show("Couldn't send the report", cx);
-                            }
-                        },
-                    );
-                })
-            })
-            .collect();
-        choose(
-            "Report this chat?",
-            "The last five messages are sent to Songbird so we can look into it. Nobody in the chat is told. Why are you reporting it?",
-            choices,
-            window,
-            cx,
-        );
+    /// Reports whoever wrote this request, and blocks them.
+    pub(super) fn report_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.author_name(self.chat, cx);
+        crate::chats::report(self.chat, name, false, window, cx);
     }
 
     /// The disappearing-messages timer: off, or how long messages last for everyone here.
@@ -1120,13 +1082,5 @@ fn more_items(
             );
         }
     }
-    items.push(
-        item(
-            "Report",
-            on(view, |this, window, cx| this.ask_report(window, cx)),
-        )
-        .icon(Icon::Flag)
-        .danger(),
-    );
     items
 }

@@ -163,7 +163,7 @@ impl Registry {
         Ok(first_int(&v).and_then(|d| u32::try_from(d).ok()))
     }
 
-    /// Counts one signal (`rsig`: a distinct reported message; `bsig`: a block received) for the
+    /// Counts one signal (`rsig`: a person who reported it; `bsig`: a block received) for the
     /// keyed tag of an account on `day`, kept 31 days; returns the sum over the last `window`
     /// days.
     ///

@@ -35,6 +35,7 @@ use songbird_content::schema::{
 use songbird_proto::control::DeviceMismatch;
 use songbird_proto::envelope::Stamp;
 use songbird_proto::frame::{RejectReason, SendHints, SendStatus};
+use songbird_proto::report::{Reason, Report, Shown};
 use zeroize::Zeroizing;
 
 use crate::crypto::pqxdh::Bundle;
@@ -64,6 +65,8 @@ pub const GROUP_TYPING_DEVICES: usize = 64;
 pub const ONE_TIME_TARGET: usize = 100;
 /// Refill when fewer than this many one-time keys of a kind are left.
 pub const REFILL_BELOW: usize = 10;
+/// How old a message may be and still be reported: the server's longest window.
+const REPORT_WINDOW_MS: u64 = 30 * 86_400_000;
 const LIST_CONTEXT: &[u8] = b"songbird.v1/device-list\0";
 
 /// Told how many bytes of an upload have gone, as they go.
@@ -2185,48 +2188,71 @@ impl<N: Net> Messenger<N> {
         self.store.set_blocked(account, false)
     }
 
-    /// Reports the newest `n` messages from `author` (PROTOCOL §5.14), each with its proof: the
-    /// server learns those messages and who sent them, nothing else. Answers how many it took.
-    pub async fn report(&mut self, author: &[u8; 16], reason: u8, n: u32) -> Result<usize> {
-        let franks = self.store.franks(author, n)?;
-        self.send_reports(franks.into_iter().map(|f| (*author, f)), reason)
-            .await
+    /// What proves that `author` wrote to this account while they were a stranger, oldest first:
+    /// the messages a report can name (PROTOCOL §5.14). Empty when none is recent enough for the
+    /// server, or they were always a contact: their messages came sealed, and prove nothing.
+    pub fn proofs(&self, author: &[u8; 16]) -> Result<Vec<crate::store::Proof>> {
+        let since = now_ms().saturating_sub(REPORT_WINDOW_MS);
+        let mut proofs = self.store.proofs(author)?;
+        proofs.retain(|p| p.stamp.stamped_at_ms > since);
+        Ok(proofs)
     }
 
-    /// Reports a group or channel: the newest `n` franked messages other members sent in it,
-    /// each against its own sender (PROTOCOL §5.14: a group's shared body may be reported by any
-    /// member). Answers how many were accepted.
-    pub async fn report_group(&mut self, gid: &[u8; 16], reason: u8, n: u32) -> Result<usize> {
-        let me = self.local.account;
-        let franks = self.store.franks_in(gid, &me, n)?;
-        self.send_reports(franks, reason).await
-    }
-
-    async fn send_reports(
+    /// Reports `author` (PROTOCOL §5.14). With no `messages`, the server learns only that they
+    /// wrote to this account and when: no word of it is sent. Each message in `messages` is sent
+    /// whole, with `reason`, for a moderator to read.
+    ///
+    /// # Errors
+    /// Nothing proves they wrote, or a message named has no proof or was deleted
+    /// ([`Error::Malformed`], before anything is sent); the server refused or can't be reached.
+    /// Sending again is safe: it counts once.
+    pub async fn report(
         &mut self,
-        franks: impl IntoIterator<Item = ([u8; 16], crate::store::Frank)>,
-        reason: u8,
-    ) -> Result<usize> {
-        let mut sent = 0;
-        for (author, (stamp, fk, content)) in franks {
-            let author = &author;
-            let mut body = vec![1, reason];
-            body.extend_from_slice(&stamp);
-            body.extend_from_slice(author);
-            body.extend_from_slice(&fk);
-            body.extend_from_slice(
-                &u32::try_from(content.len())
-                    .map_err(|_| Error::Malformed)?
-                    .to_be_bytes(),
-            );
-            body.extend_from_slice(&content);
-            let (status, _) = self.net.api("POST", "/v1/reports", body).await?;
-            match status {
-                204 | 409 => sent += 1,
-                s => return Err(Error::Server(s)),
+        author: &[u8; 16],
+        reason: Reason,
+        messages: &[[u8; 16]],
+    ) -> Result<()> {
+        let proofs = self.proofs(author)?;
+        let encode = |p: &crate::store::Proof, shown| {
+            let report = Report {
+                stamp: p.stamp,
+                sender: *author,
+                shown,
+            };
+            report.encode()
+        };
+        let bodies = if messages.is_empty() {
+            // Their first message surely came before they could have written as a contact.
+            vec![encode(proofs.first().ok_or(Error::Malformed)?, None)]
+        } else {
+            messages
+                .iter()
+                .map(|id| {
+                    let p = proofs
+                        .iter()
+                        .find(|p| p.id == *id && !p.content.is_empty())
+                        .ok_or(Error::Malformed)?;
+                    let shown = Shown {
+                        reason,
+                        franking_key: p
+                            .franking_key
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| Error::Malformed)?,
+                        content: p.content.clone(),
+                    };
+                    Ok(encode(p, Some(shown)))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        for body in bodies {
+            match self.net.api("POST", "/v1/reports", body).await?.0 {
+                // 409: the server has it already.
+                204 | 409 => {}
+                status => return Err(Error::Server(status)),
             }
         }
-        Ok(sent)
+        Ok(())
     }
 
     /// Tells a 1:1 chat's devices this account started or stopped typing (ephemeral, §5.7).
@@ -4486,19 +4512,16 @@ impl<N: Net> Messenger<N> {
                     return Ok(r);
                 }
                 let row = data_row(&content, data, account, account, Status::Delivered)?;
+                let stranger = self.is_request(&account)?;
                 if !self.store.insert_message(&row, true)? {
                     dropped!("a message this device has already");
                     return Ok(Received::Nothing);
                 }
-                // What reporting it needs, exactly as received (§5.14).
-                if let (Some(st), Some(fk)) = (stamp, opened.franking_key) {
-                    self.store.put_frank(
-                        &account,
-                        &row.id,
-                        &stamp_bytes(&st),
-                        &fk,
-                        &opened.content_bytes,
-                    )?;
+                // What reporting a stranger needs, exactly as received (§5.14). A contact's
+                // message comes sealed: its stamp names nobody, so nothing is kept.
+                if stranger && let (Some(st), Some(fk)) = (stamp, opened.franking_key) {
+                    self.store
+                        .put_frank(&account, &row.id, &st, &fk, &opened.content_bytes)?;
                 }
                 // Sent by the host right after, with any others waiting: kept in the
                 // store with the message, it goes even if this device is suspended first.
@@ -4806,16 +4829,6 @@ impl<N: Net> Messenger<N> {
         }
         Ok(Received::System)
     }
-}
-
-/// A franking stamp as a report carries it: key ID, commitment, time, tag (§5.14).
-pub(crate) fn stamp_bytes(st: &Stamp) -> Vec<u8> {
-    let mut b = Vec::with_capacity(80);
-    b.extend_from_slice(&st.key_id);
-    b.extend_from_slice(&st.commitment);
-    b.extend_from_slice(&st.stamped_at_ms.to_be_bytes());
-    b.extend_from_slice(&st.tag);
-    b
 }
 
 /// The files a message carries, numbered as the store and the screens number them: its

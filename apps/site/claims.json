@@ -363,17 +363,21 @@
   },
   {
    "id": "r-report",
-   "says": "If you report a message, you choose to show it. The report holds that message and who wrote it, sealed for the moderators, and not who reported it.",
+   "says": "If you report a stranger, Songbird learns who wrote to you and when, but none of their words. You can add their messages. Then the moderators get those, sealed, with who wrote them and not who reported them.",
    "source": [
     {
      "file": "docs/THREAT_MODEL.md",
      "has": "no reporter"
+    },
+    {
+     "file": "docs/THREAT_MODEL.md",
+     "has": "A report without a message stores no row"
     }
    ]
   },
   {
    "id": "r-time",
-   "says": "It is deleted after 30 days, or 90 at most.",
+   "says": "Added messages are deleted after 30 days, or 90 at most.",
    "source": [
     {
      "file": "docs/THREAT_MODEL.md",

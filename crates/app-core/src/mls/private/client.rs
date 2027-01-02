@@ -563,10 +563,8 @@ impl<N: Net> Messenger<N> {
         };
         match &data.kind {
             Some(Kind::Message(_)) => {
-                let (Some(proof), Some(key)) = (stamp, opened.franking_key) else {
-                    return Ok(Received::Nothing);
-                };
-                if !opened.franking_matches(&proof.commitment) {
+                // No proof is kept: a group's stamp names no sender, so it can't be reported.
+                if !stamp.is_some_and(|s| opened.franking_matches(&s.commitment)) {
                     return Ok(Received::Nothing);
                 }
                 let mine = self.local.account == author;
@@ -582,13 +580,6 @@ impl<N: Net> Messenger<N> {
                     if mine && let Some(accounts) = self.group_accounts(&g)? {
                         self.store.set_audience(&author, &id, &accounts)?;
                     }
-                    self.store.put_frank(
-                        &author,
-                        &id,
-                        &crate::messenger::stamp_bytes(&proof),
-                        &key,
-                        &opened.content_bytes,
-                    )?;
                     self.queue_group_receipt(
                         &g,
                         &author,

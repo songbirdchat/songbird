@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use songbird_proto::envelope::Stamp;
 use zeroize::Zeroizing;
 
 use crate::crypto::X25519Pair;
@@ -95,7 +96,7 @@ pub struct MapTileRow {
 /// The schema version this code writes. Step 20 brings stickers, emoji and reactions
 /// and repeats steps 16 to 18, so a store from either line of work
 /// ends up whole.
-pub const SCHEMA: i64 = 23;
+pub const SCHEMA: i64 = 24;
 
 /// Outgoing message status, as the UI shows it (`crates/content`'s levels, plus the local ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -439,8 +440,28 @@ pub struct LocationReplyRow {
     pub at_ms: u64,
 }
 
-/// A kept franking proof: the stamp, the franking key, the content as received.
-pub type Frank = (Vec<u8>, Vec<u8>, Vec<u8>);
+/// What proves that someone wrote to this account (PROTOCOL §5.14), kept for a stranger's
+/// messages.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Proof {
+    /// The message.
+    pub id: [u8; 16],
+    /// The server's stamp.
+    pub stamp: Stamp,
+    /// The franking key and the content as received; both empty once the message is deleted for
+    /// everyone.
+    pub franking_key: Vec<u8>,
+    pub content: Vec<u8>,
+}
+
+impl std::fmt::Debug for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proof")
+            .field("content_len", &self.content.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// An installed pack as kept: (id, pack key, the manifest's encoding).
 pub type StoredPack = ([u8; 16], Zeroizing<[u8; 32]>, Vec<u8>);
 /// A file kept on this device (decrypted, in this store).
@@ -727,6 +748,13 @@ impl Store {
             // Keep the device keys, prekeys, history and MLS state intact.
             let tx = db(self.db.transaction())?;
             db(tx.execute_batch("DELETE FROM sessions; PRAGMA user_version=23;"))?;
+            db(tx.commit())?;
+        }
+        if v < 24 {
+            // Only a stranger's messages can be reported (PROTOCOL §5.14): the copies kept of
+            // contacts' and groups' messages go.
+            let tx = db(self.db.transaction())?;
+            db(tx.execute_batch("DELETE FROM franks; PRAGMA user_version=24;"))?;
             db(tx.commit())?;
         }
         Ok(())
@@ -1564,10 +1592,12 @@ impl Store {
     }
 
     /// Contacts this account shares its profile key with: accounts whose profile key it holds,
-    /// not blocked.
+    /// not blocked. A stranger's request brings their key too: until it is accepted they are
+    /// no contact, and get neither the key nor any sign of life.
     pub fn contacts(&self) -> Result<Vec<[u8; 16]>> {
         let mut st = db(self.db.prepare(
-            "SELECT account FROM accounts WHERE profile_key IS NOT NULL AND blocked = 0",
+            "SELECT account FROM accounts
+             WHERE profile_key IS NOT NULL AND blocked = 0 AND accepted = 1",
         ))?;
         let rows = db(st.query_map([], |r| r.get::<_, Vec<u8>>(0)))?;
         rows.map(|r| arr16(&db(r)?)).collect()
@@ -1578,58 +1608,44 @@ impl Store {
         &self,
         author: &[u8; 16],
         id: &[u8; 16],
-        stamp: &[u8],
+        stamp: &Stamp,
         franking_key: &[u8; 32],
         content: &[u8],
     ) -> Result<()> {
         db(self.db.execute(
             "INSERT OR IGNORE INTO franks (author, id, stamp, franking_key, content) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![&author[..], &id[..], stamp, &franking_key[..], content],
+            params![
+                &author[..],
+                &id[..],
+                &stamp.to_bytes()[..],
+                &franking_key[..],
+                content
+            ],
         ))
         .map(|_| ())
     }
 
-    /// The newest `n` reportable messages from `author`: (stamp, franking key, content).
-    pub fn franks(&self, author: &[u8; 16], n: u32) -> Result<Vec<Frank>> {
+    /// The proofs kept of `author`'s messages, oldest first.
+    pub fn proofs(&self, author: &[u8; 16]) -> Result<Vec<Proof>> {
         let mut st = db(self.db.prepare(
-            "SELECT stamp, franking_key, content FROM franks WHERE author = ?1 ORDER BY rowid DESC LIMIT ?2",
+            "SELECT id, stamp, franking_key, content FROM franks WHERE author = ?1 ORDER BY rowid",
         ))?;
-        let rows = db(st.query_map(params![&author[..], i64::from(n)], |r| {
+        let rows = db(st.query_map([&author[..]], |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
                 r.get::<_, Vec<u8>>(1)?,
                 r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
             ))
         }))?;
-        rows.map(db).collect()
-    }
-
-    /// The report proofs of the newest `n` messages in `chat` not sent by `me`, with their
-    /// senders (a group's reports, §5.14).
-    pub fn franks_in(
-        &self,
-        chat: &[u8; 16],
-        me: &[u8; 16],
-        n: u32,
-    ) -> Result<Vec<([u8; 16], Frank)>> {
-        let mut st = db(self.db.prepare(
-            "SELECT f.author, f.stamp, f.franking_key, f.content FROM franks f
-             JOIN messages m ON m.author = f.author AND m.id = f.id
-             WHERE m.chat = ?1 AND f.author != ?2 ORDER BY f.rowid DESC LIMIT ?3",
-        ))?;
-        let rows = db(
-            st.query_map(params![&chat[..], &me[..], i64::from(n)], |r| {
-                Ok((
-                    r.get::<_, Vec<u8>>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
-                ))
-            }),
-        )?;
         rows.map(|r| {
-            let (a, stamp, fk, content) = db(r)?;
-            Ok((arr16(&a)?, (stamp, fk, content)))
+            let (id, stamp, franking_key, content) = db(r)?;
+            Ok(Proof {
+                id: arr16(&id)?,
+                stamp: Stamp::from_bytes(stamp.as_slice().try_into().map_err(|_| Error::Storage)?),
+                franking_key,
+                content,
+            })
         })
         .collect()
     }
@@ -1832,6 +1848,11 @@ impl Store {
     /// Deletes a message's content for everyone: the row stays as "deleted", with no text, no
     /// content, no files and no reactions.
     pub fn mark_deleted(&self, author: &[u8; 16], id: &[u8; 16]) -> Result<()> {
+        // The words go; that they wrote stays provable, so unsending doesn't escape a report.
+        db(self.db.execute(
+            "UPDATE franks SET franking_key = x'', content = x'' WHERE author = ?1 AND id = ?2",
+            params![&author[..], &id[..]],
+        ))?;
         db(self.db.execute(
             "DELETE FROM files WHERE author = ?1 AND id = ?2",
             params![&author[..], &id[..]],
@@ -4213,6 +4234,36 @@ mod tests {
     }
 
     #[test]
+    fn a_stranger_not_answered_yet_is_no_contact() {
+        let s = Store::memory(&[1; 32]).unwrap();
+        let (stranger, friend) = ([5; 16], [6; 16]);
+        for who in [&stranger, &friend] {
+            s.pin_account(who, &[9; 32]).unwrap();
+            // Their first message brings their profile key.
+            assert!(s.set_profile_key(who, &[1; 32]).unwrap());
+        }
+        s.set_accepted(&friend).unwrap();
+        assert_eq!(s.contacts().unwrap(), [friend]);
+        s.set_accepted(&stranger).unwrap();
+        s.set_blocked(&friend, true).unwrap();
+        assert_eq!(s.contacts().unwrap(), [stranger]);
+    }
+
+    #[test]
+    fn a_message_deleted_for_everyone_leaves_its_proof_but_no_words() {
+        let mut s = Store::memory(&[1; 32]).unwrap();
+        let m = msg(1, 2, 3, 10, "gone soon");
+        s.insert_message(&m, true).unwrap();
+        let stamp = Stamp::from_bytes(&[7; 80]);
+        s.put_frank(&m.author, &m.id, &stamp, &[8; 32], b"gone soon")
+            .unwrap();
+        s.mark_deleted(&m.author, &m.id).unwrap();
+        let [proof] = s.proofs(&m.author).unwrap().try_into().ok().unwrap();
+        assert_eq!((proof.id, proof.stamp), (m.id, stamp));
+        assert!(proof.content.is_empty() && proof.franking_key.is_empty());
+    }
+
+    #[test]
     fn upgrading_to_libsignal_discards_only_pairwise_chains() {
         let mut store = Store::memory(&[1; 32]).unwrap();
         let local = Local {
@@ -4238,7 +4289,17 @@ mod tests {
             PRAGMA user_version=22;",
             )
             .unwrap();
+        store
+            .put_frank(
+                &saved.author,
+                &saved.id,
+                &Stamp::from_bytes(&[7; 80]),
+                &[8; 32],
+                b"a copy",
+            )
+            .unwrap();
         store.migrate().unwrap();
+        assert_eq!(store.proofs(&saved.author).unwrap(), []);
         assert_eq!(store.sessions().unwrap().addresses().count(), 0);
         assert_eq!(
             store.local().unwrap().unwrap().identity.public(),

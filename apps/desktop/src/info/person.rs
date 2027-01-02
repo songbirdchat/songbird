@@ -28,6 +28,8 @@ use crate::shell::page::page;
 struct Read {
     known: Known,
     blocked: bool,
+    /// They wrote as a stranger lately: only then can they be reported.
+    reportable: bool,
     nudges: bool,
     shelf: Shelf,
     /// The groups both are in: id, title, how many members.
@@ -123,6 +125,7 @@ impl Person {
             move |core| async move {
                 let known = core.known(account).await.unwrap_or_default();
                 let blocked = core.is_blocked(account).await.unwrap_or(false);
+                let reportable = core.reportable(account).await.is_ok_and(|r| r.provable);
                 let nudges = !core
                     .nudges_off()
                     .await
@@ -155,6 +158,7 @@ impl Person {
                 Read {
                     known,
                     blocked,
+                    reportable,
                     nudges,
                     shelf,
                     common,
@@ -628,35 +632,18 @@ impl Render for Person {
                         .into_any_element(),
                 );
             }
-            rows.push(
-                row("info-report", format!("Report {first}"))
-                    .tile(Icon::Flag)
-                    .danger()
-                    .on_click(move |_, window, cx| {
-                        overlay::confirm(
-                            "Report this contact?",
-                            "The last five messages are sent to Songbird so we can look into it. They won't be told.",
-                            "Report",
-                            window,
-                            cx,
-                            move |_, cx| {
-                                send(
-                                    cx,
-                                    // Reason 0: other (the report says what the messages show).
-                                    move |core| async move { core.report(account, 0, 5).await },
-                                    |done, cx| match done {
-                                        Ok(_) => toast::show("Reported. Thank you.", cx),
-                                        Err(_) => toast::show(
-                                            "The report couldn't be sent. Try again in a while.",
-                                            cx,
-                                        ),
-                                    },
-                                );
-                            },
-                        );
-                    })
-                    .into_any_element(),
-            );
+            if self.read.as_ref().is_some_and(|r| r.reportable) {
+                let name = name.clone();
+                rows.push(
+                    row("info-report", format!("Report {first}"))
+                        .tile(Icon::Flag)
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            crate::chats::report(account, name.clone(), blocked, window, cx);
+                        })
+                        .into_any_element(),
+                );
+            }
             rows.push(
                 row("info-delete", "Delete chat")
                     .tile(Icon::Trash)

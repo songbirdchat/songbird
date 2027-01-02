@@ -74,18 +74,7 @@ struct RequestBar: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("They won't be able to message or call you. This request will be deleted from your devices.") }
-        .confirmationDialog("Report \(chat.displayTitle)?", isPresented: $report, titleVisibility: .visible) {
-            ForEach(ReportReason.allCases) { reason in
-                Button(reason.label, role: .destructive) {
-                    Task {
-                        if await AppModel.shared.run({
-                            _ = try await $0.report(account: chat.id, reason: reason.rawValue, messages: 10)
-                            try await $0.block(account: chat.id)
-                        }) { toast("Reported and blocked") }
-                    }
-                }
-            }
-        } message: { Text("Their messages in this request are sent to Songbird for review, and they're blocked. They won't be told.") }
+        .sheet(isPresented: $report) { ReportSheet(chat: chat) }
     }
 }
 
@@ -124,30 +113,6 @@ struct BlockButton: View {
                     Task { if await AppModel.shared.run({ try await $0.block(account: account) }) { toast("Blocked") } }
                 }
             } message: { Text("Blocked contacts can't call you or send you messages. They won't be told you blocked them.") }
-    }
-}
-
-/// Report a chat: the last five messages go to Songbird for review.
-struct ReportButton: View {
-    let chat: ChatEntry
-    @State private var asking = false
-
-    var body: some View {
-        Button(role: .destructive) { asking = true } label: { Label("Report", image: Icon.flag.rawValue) }
-            .confirmationDialog("Report this chat?", isPresented: $asking, titleVisibility: .visible) {
-                ForEach(ReportReason.allCases) { reason in
-                    Button(reason.label, role: .destructive) {
-                        Task {
-                            let n = await AppModel.shared.ask { core in
-                                chat.isGroup
-                                    ? try await core.reportGroup(group: chat.id, reason: reason.rawValue, messages: 5)
-                                    : try await core.report(account: chat.id, reason: reason.rawValue, messages: 5)
-                            }
-                            if n != nil { toast("Reported. Thank you.") }
-                        }
-                    }
-                }
-            } message: { Text("The last five messages are sent to Songbird so we can look into it. Nobody in the chat is told.") }
     }
 }
 

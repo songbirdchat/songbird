@@ -605,44 +605,23 @@ impl Render for Group {
 
         // The ways out.
         if item.is_some() && info.is_some() {
-            let (for_leave, for_report) = (title.clone(), title.clone());
+            let for_leave = title.clone();
             body = body.child(
                 group(
-                    [
-                        row("info-exit", if channel { "Unfollow channel" } else { "Exit group" })
-                            .tile(Icon::LogOut)
-                            .danger()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.leave(&for_leave, window, cx);
-                            }))
-                            .into_any_element(),
-                        row("info-report", if channel { "Report channel" } else { "Report group" })
-                            .tile(Icon::Flag)
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                overlay::confirm(
-                                    &format!("Report \u{201C}{for_report}\u{201D}?"),
-                                    "The last five messages in this chat are sent to Songbird so we can review them. Nobody in the group is told.",
-                                    "Report",
-                                    window,
-                                    cx,
-                                    move |_, cx| {
-                                        send(
-                                            cx,
-                                            move |core| async move { core.report_group(chat, 0, 5).await },
-                                            |done, cx| match done {
-                                                Ok(_) => toast::show("Reported. Thank you.", cx),
-                                                Err(_) => toast::show(
-                                                    "The report couldn't be sent. Try again in a while.",
-                                                    cx,
-                                                ),
-                                            },
-                                        );
-                                    },
-                                );
-                            })
-                            .into_any_element(),
-                    ],
+                    [row(
+                        "info-exit",
+                        if channel {
+                            "Unfollow channel"
+                        } else {
+                            "Exit group"
+                        },
+                    )
+                    .tile(Icon::LogOut)
+                    .danger()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.leave(&for_leave, window, cx);
+                    }))
+                    .into_any_element()],
                     INSET_TILE,
                     l,
                 )

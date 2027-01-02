@@ -1178,7 +1178,7 @@ commitment = HMAC-SHA256(franking_key, "songbird.v1/franking\0" || content)
 (`content` = the encoded `Content` bytes, exactly as carried) in the `Send` frame's `FRANKED`
 block (§1.2). The server stamps it (§5.13); the recipient checks that the stamped commitment
 opens to the content it decrypted, and **drops a franked message whose commitment does not
-open**, so every message it shows can be reported (§5.14). Visible messages (`DataMessage`) to
+open**, so every stranger's message it shows can be reported (§5.14). Visible messages (`DataMessage`) to
 another account must be franked; receipts, typing and sync messages need not be.
 
 **Private Stories**. Content body tag 20 carries one Story, with up to 1024
@@ -1612,7 +1612,7 @@ tag = HMAC-SHA256(franking key, "songbird.v1/franking-stamp\0" || key_id || comm
   §1).
 - A recipient app splits off the stamp (`songbird_proto::envelope::Stamp::split`), decrypts, and
   **drops the message unless the stamped commitment opens to the content** (§5.3). It keeps the
-  stamp with the message: a report needs it (§5.14). `stamped_at_ms` is the server's time, used
+  stamp of a stranger's message: a report needs it (§5.14). `stamped_at_ms` is the server's time, used
   for the edit and delete windows (§5.4).
 - User envelopes beginning with `F5 53 42` are refused (reason 9), so no client can forge a stamp
   or a system frame.
@@ -1631,19 +1631,35 @@ tag = HMAC-SHA256(franking key, "songbird.v1/franking-stamp\0" || key_id || comm
 
 ### 5.14 Reporting
 
-A recipient shows the server one message it received; nothing else about
-the conversation is revealed.
+Someone who gets messages from a stranger can report them. The server's own stamp (§5.13) proves
+that the stranger wrote, so a report carries **none of their words** unless the reporter chooses
+to show a message.
 
 ```
-POST /v1/reports (a listed device, signed body, at most 61,602 bytes):
-version u8 (1) | reason u8 (1 spam, 2 harassment, 3 illegal, 4 impersonation, 5 other)
-  | key_id [8] | commitment [32] | stamped_at_ms u64 | tag [32]     (the stamp, §5.13)
-  | sender [16] | franking_key [32] | content_len u32 | content       (1 to 61,440 bytes)
+POST /v1/reports (a listed device, signed body, at most 61,575 bytes):
+version u8 (2) | kind u8 | key_id [8] | commitment [32] | stamped_at_ms u64 | tag [32]
+  | sender [16]                                                     (the stamp, §5.13)
+kind 0 (no message): nothing more, 98 bytes
+kind 1 (a message):  | reason u8 (1 spam, 2 harassment, 3 illegal, 4 impersonation, 5 other)
+  | franking_key [32] | content_len u32 | content                   (1 to 61,440 bytes)
 ```
 
-The app keeps each franked message's stamp and franking key, and its encoded `Content` exactly
-as received. To report, it sends them with the sender it decrypted. The server then checks, in
-order:
+**What can be reported.** Only a direct message whose sender the server saw: a message request, or
+a message to an open account. A contact's sealed send and a group's message carry a stamp that names no sender. They prove
+nothing about who wrote, so they can't be reported: the person blocks the sender or leaves the
+group, and nothing is sent to anyone.
+
+**What an app keeps.** For a message that arrives while its sender is still a request (§5.10): the
+stamp, the franking key and the encoded `Content` as received. When the sender deletes it for
+everyone, the franking key and the content go; the stamp stays, so taking a message back does not
+escape a report. Nothing is kept for contacts' or groups' messages.
+
+**What an app sends.** By default kind 0, once, for the first message still inside the window.
+The reporter may instead show messages: the app displays every word and file of each, and sends
+one kind 1 report per message, with the reason the reporter picks. It blocks the sender first (§5.11);
+a report that fails can be sent again.
+
+The server checks, in order:
 
 1. **The reporter's budget:** 20 reports an hour, burst 10, keyed in `valkey-hot`. It is spent
    before anything else, so reports cannot probe stamps. Over it: 429.
@@ -1651,19 +1667,19 @@ order:
    previous_franking_keys`). Otherwise 403 `key`.
 3. **The window:** the stamp is at most 30 days old (`window_days`) and not from the future.
    Otherwise 403 `expired`.
-4. **The stamp,** which binds the sender and the recipient. The MAC must verify for the named
-   sender (attested), else for no sender (a sealed send: the sender is only the reporter's claim);
-   and for the reporter's account, else for no recipient (a group's shared body, which any member
-   may report). Otherwise 403 `stamp`. So a message can be reported only by a recipient, and
-   only against the sender who sent it.
-5. **The commitment:** it must open to the content under the franking key (constant time).
-   Otherwise 403 `commitment`.
+4. **The stamp:** its MAC must verify for the named sender and the reporter's account, neither of
+   them zero. Otherwise 403 `stamp`. So a message can be reported only by its recipient, and only
+   against the account the server saw send it.
+5. **The commitment** (kind 1): it must open to the content under the franking key (constant
+   time). Otherwise 403 `commitment`.
 
-Then the server seals a **minimal report** to the moderation key and queues it (204):
+A verified report counts as a signal against the sender (§14.7) and answers 204. For kind 0 that is
+all: **no report is stored**, and sending it again answers 204 and counts nothing. For kind 1 the
+server first seals a **minimal report** to the moderation key and queues it:
 
 ```json
-{"version": 1, "reason": "harassment", "sender": hex, "sender_attested": true,
- "conversation": "direct" | "group", "stamped_at_ms": …, "reported_at_ms": …, "content": hex}
+{"version": 2, "reason": "harassment", "sender": hex,
+ "stamped_at_ms": …, "reported_at_ms": …, "content": hex}
 ```
 
 - **Sealing:** X25519 with a fresh ephemeral key, HKDF-SHA256 under the domain
@@ -1671,15 +1687,14 @@ Then the server seals a **minimal report** to the moderation key and queues it (
   (`songbird_keys::provisioning::seal_with(Domain::Report, …)`), to
   `[api.reports] moderation_key`. The private half stays offline with the moderators
   (`songbird-admin reports keygen`).
-- **What the report leaves out:** the reporter, any other message, the conversation's members.
+- **What the report leaves out:** the reporter and any message they did not choose.
 - **Storage:** the row is named by a keyed hash of the stamp's tag, so the same message is
-  reported once (409 `duplicate`). Rows are kept `retention_days` (30 by default, at most 90),
+  queued once (409 `duplicate`). Rows are kept `retention_days` (30 by default, at most 90),
   then swept by the worker.
 - **Moderators** list, open (decrypt, and decode the content with `songbird-content`) and
   delete reports with `songbird-admin reports`.
-- **In memory only:** `api` holds the content in memory while it verifies a report; it never
+- **In memory only:** `api` holds a shown message in memory while it verifies the report; it never
   decodes it, and never stores it unsealed.
-- **A report does not block:** an app that reports usually also blocks the sender (§5.11).
 
 ## 6. Private groups v1
 
@@ -3531,9 +3546,9 @@ lifted), a reason category and its source (`auto` or `moderator`). Changes bump 
 
 **Signals** (keyed tags, evaluated on arrival; thresholds in `docs/RUNBOOKS/abuse.md`):
 
-- `rsig`: a verified report of a direct message the server attests (`sender_attested`, not a
-  group's shared body), per keyed tag of the sender and day, 31 days; each reporter counts once
-  per sender in that time (a keyed pair mark, `ab:r:`), so a limit needs five people.
+- `rsig`: a verified report (§5.14), with or without a message shown, per keyed tag of the sender and day, 31 days; each reporter counts once
+  per sender in that time (a keyed pair mark, `ab:r:`), so a limit needs five people by default,
+  and never fewer than two (`[api.abuse]`).
 - `bsig`: a new block of an account that sent the blocker a message request in the last week
   (the gate's keyed pair mark `rp`, seven days, **consumed** by the block it counts: unblocking
   and blocking again counts nothing), per keyed tag and day; weighed against the account's
