@@ -2254,6 +2254,20 @@ mod private_log {
             assert!(owed(&r).await.is_empty());
         }
 
+        /// Registers as a phone does: one told that the registry is busy comes back later.
+        async fn register_until_taken(r: &Registry, address: &[u8]) {
+            const TRIES: usize = 10;
+            for _ in 0..TRIES {
+                match r.private_wake(&GROUP, 0, &[1; 16], address).await {
+                    Err(RegistryError::Busy) => {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    done => return done.unwrap(),
+                }
+            }
+            panic!("still busy after {TRIES} tries");
+        }
+
         /// Every member's phone reads a change within the same half minute.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_crowd_registers_while_people_write() {
@@ -2264,7 +2278,7 @@ mod private_log {
                 let (r, a) = (std::sync::Arc::clone(&r), p.address(0, phone));
                 tasks.spawn(async move {
                     tokio::time::sleep(Duration::from_millis(u64::from(phone) * 25)).await;
-                    r.private_wake(&GROUP, 0, &[1; 16], &a).await
+                    register_until_taken(&r, &a).await;
                 });
             }
             for seq in 0..20u64 {
@@ -2280,7 +2294,7 @@ mod private_log {
                 r.private_post(&GROUP, pos, &body, &signed).await.unwrap();
             }
             while let Some(done) = tasks.join_next().await {
-                done.unwrap().unwrap();
+                done.unwrap();
             }
             let set = r.private_wakes(&GROUP).await.unwrap().unwrap();
             assert_eq!(p.opened(&set).len(), 120);
