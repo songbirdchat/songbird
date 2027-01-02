@@ -168,18 +168,6 @@ impl Render for Archived {
 
 // ---------------------------------------------------------------- requests
 
-/// Why someone is reported (the protocol's `report::Reason`).
-const REASONS: [(u8, &str); 5] = [
-    (1, "Spam or scam"),
-    (2, "Harassment or threats"),
-    (3, "Content that may be illegal"),
-    (4, "Pretending to be someone else"),
-    (5, "Something else"),
-];
-
-/// How many of a request's last messages a report sends.
-const REPORTED: u32 = 10;
-
 /// A key lookup cannot release a held message.
 #[derive(Clone, Copy)]
 enum Decision {
@@ -489,17 +477,8 @@ impl Requests {
                     button(("request-report", k), "Report")
                         .small()
                         .spoken(format!("Report {who}"))
-                        .on_click(move |event: &ClickEvent, window, cx| {
-                            let items = REASONS
-                                .iter()
-                                .map(|&(reason, label)| {
-                                    let who = report_who.clone();
-                                    item(label, move |window, cx| {
-                                        confirm_report(id, &who, reason, window, cx);
-                                    })
-                                })
-                                .collect();
-                            overlay::menu_at_click(event, items, window, cx);
+                        .on_click(move |_, window, cx| {
+                            super::report(id, report_who.clone(), false, window, cx);
                         }),
                 )
                 .child(
@@ -524,30 +503,6 @@ impl Requests {
         );
         div().px_4().pb_3().child(plate).into_any_element()
     }
-}
-
-/// Asks, then reports the person's messages in the request and blocks them.
-fn confirm_report(id: [u8; 16], who: &str, reason: u8, window: &mut Window, cx: &mut App) {
-    overlay::confirm(
-        &format!("Report {who}?"),
-        "Their messages in this request are sent to Songbird for review, and they're blocked. They won't be told.",
-        "Report and block",
-        window,
-        cx,
-        move |_, cx| {
-            send(
-                cx,
-                move |core| async move {
-                    core.report(id, reason, REPORTED).await?;
-                    core.block(id).await
-                },
-                |answer: Result<(), CoreError>, cx| match answer {
-                    Ok(()) => toast::show("Reported and blocked", cx),
-                    Err(e) => toast::show(sentence(&e.to_string()), cx),
-                },
-            );
-        },
-    );
 }
 
 impl Render for Requests {

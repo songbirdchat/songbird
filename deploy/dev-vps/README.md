@@ -28,6 +28,9 @@ SONGBIRD_GIPHY_KEY=~/.songbird-secrets/giphy-key \
   deploy/dev-vps/deploy.sh root@<server> <domain> <ipv4>
 ```
 
+The deployment's own [abuse limits](../../docs/RUNBOOKS/abuse.md) are passed the same way, with
+`SONGBIRD_ABUSE_LIMITS=<file>`. Without them the public defaults hold.
+
 Billing takes TestFlight's App Store purchases with no credentials: it checks each signed
 transaction against Apple Root CA - G3 (`apple-root-ca-g3.cer` here, its hash checked on the
 server). With `SONGBIRD_APPLE_IAP_KEY=<.p8> SONGBIRD_APPLE_IAP_KEY_ID=… SONGBIRD_APPLE_IAP_ISSUER_ID=…`

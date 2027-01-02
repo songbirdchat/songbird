@@ -1137,28 +1137,6 @@ mod native {
     pub(super) fn franker() -> songbird_send::Franker {
         songbird_send::Franker::from_secret(&[42; 32]).unwrap()
     }
-    fn check_report(body: &[u8]) {
-        use songbird_api::reports::{Verdict, verify};
-        use songbird_proto::report::Report;
-        let keys = songbird_send::Frankers {
-            current: franker(),
-            previous: vec![],
-        };
-        let mut report = Report::decode(body).unwrap();
-        assert_eq!(report.sender, 1u128.to_be_bytes());
-        assert_eq!(report.stamp.stamped_at_ms, STAMP_MS);
-        let check =
-            |r: &Report| verify(&keys, r, &2u128.to_be_bytes(), STAMP_MS + 1000, 86_400_000);
-        let expected = Verdict {
-            sender_attested: false,
-            group: true,
-        };
-        assert_eq!(check(&report).unwrap(), expected);
-        report.sender = [6; 16];
-        assert_eq!(check(&report).unwrap(), expected);
-        report.content[0] ^= 1;
-        assert!(check(&report).is_err());
-    }
     #[derive(Copy, Clone, Default, PartialEq, Eq)]
     enum Outage {
         #[default]
@@ -1252,13 +1230,9 @@ mod native {
             }
             private::transport::Exchange::exchange(&Transport(self.reg), bytes).await
         }
-        async fn api(&self, method: &str, path: &str, body: Vec<u8>) -> Result<(u16, Vec<u8>)> {
+        async fn api(&self, method: &str, path: &str, _: Vec<u8>) -> Result<(u16, Vec<u8>)> {
             assert_eq!(method, "POST");
             match path {
-                "/v1/reports" => {
-                    check_report(&body);
-                    Ok((204, vec![]))
-                }
                 "/v1/keypackages/fetch" => Ok((200, self.packages.clone())),
                 "/v1/devices/list/fetch" => Ok((200, self.list.clone())),
                 _ => panic!("unexpected signed operation"),
@@ -1515,12 +1489,6 @@ mod native {
         bob.sync_private_group(G).await.unwrap();
         let row = bob.store.message(&a.local.account, &id).unwrap().unwrap();
         assert_eq!(row.text, "hello");
-        assert_eq!(
-            bob.report_group(&G, songbird_proto::report::Reason::Spam.code(), 1)
-                .await
-                .unwrap(),
-            1
-        );
         assert_eq!(row.chat, G);
         assert_eq!(bob.store.chats().unwrap()[0].unread, 1);
         let reply = bob.send_group_text(&G, "back").await.unwrap();
@@ -1626,13 +1594,6 @@ mod native {
             assert!(store.message(&author, &id).unwrap().is_none());
             assert_ne!(store.chats().unwrap()[0].preview, "temporary");
         }
-        assert_eq!(
-            bob.store
-                .franks_in(&G, &2u128.to_be_bytes(), 20)
-                .unwrap()
-                .len(),
-            1
-        );
         for action in 0..4 {
             outage.set(if action == 3 {
                 Outage::AfterPost

@@ -54,7 +54,7 @@ val ChatEntry.displayTitle: String get() = title.ifEmpty { if (isGroup) "Group" 
 /** The photo its avatar shows: a person's profile photo, or the group's. */
 val ChatEntry.avatarPhoto: Bitmap? get() = if (isGroup) GroupPhotos.image(id) else AppModel.photoOf(id)
 
-/** Why a chat or a person is reported. */
+/** Why someone is reported, for the moderator who reads the messages. */
 enum class ReportReason(val code: UByte, val label: String) {
     Spam(1u, "Spam or scam"),
     Harassment(2u, "Harassment or threats"),

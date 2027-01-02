@@ -20,6 +20,7 @@ use songbird_send::GateKeys;
 use songbird_service::telemetry::sharded::ShardedCounter as Counter;
 use songbird_types::AccountId;
 
+use crate::abuse::AbuseLimits;
 use crate::devices::Outcome;
 
 /// Counters (aggregate only).
@@ -53,6 +54,7 @@ impl RequestsMetrics {
 #[derive(Debug, Clone)]
 pub struct Requests {
     keys: GateKeys,
+    limits: AbuseLimits,
     metrics: RequestsMetrics,
 }
 
@@ -74,10 +76,15 @@ fn account_of(body: &[u8]) -> Option<AccountId> {
 }
 
 impl Requests {
-    /// The endpoints over the gate's keys (the same secret as every delivery node's gate).
+    /// The endpoints over the gate's keys (the same secret as every delivery node's gate), and
+    /// when blocks limit an account.
     #[must_use]
-    pub const fn new(keys: GateKeys, metrics: RequestsMetrics) -> Self {
-        Self { keys, metrics }
+    pub const fn new(keys: GateKeys, limits: AbuseLimits, metrics: RequestsMetrics) -> Self {
+        Self {
+            keys,
+            limits,
+            metrics,
+        }
     }
 
     /// `PUT /v1/blocks`: a listed device blocks an account. A new block of someone who sent
@@ -109,6 +116,7 @@ impl Requests {
                         &self.keys,
                         &row.account,
                         &blocked,
+                        &self.limits,
                         songbird_entitlements::today(),
                     )
                     .await;

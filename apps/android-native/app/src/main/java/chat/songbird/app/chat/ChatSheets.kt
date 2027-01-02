@@ -64,7 +64,6 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
 import chat.songbird.app.core.RadioMark
-import chat.songbird.app.core.ReportReason
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.avatarPhoto
 import chat.songbird.app.core.displayTitle
@@ -221,19 +220,7 @@ fun RequestBar(chat: ChatEntry) {
             }),
         ) { block = false }
     }
-    if (report) {
-        ConvChoiceDialog(
-            "Report ${chat.displayTitle}?",
-            "Their messages in this request are sent to Songbird for review, and they're blocked. They won't be told.",
-            ReportReason.entries.map { reason ->
-                ConvChoice(reason.label) {
-                    scope.launch {
-                        if (AppModel.run { it.report(chat.id, reason.code, 10u); it.block(chat.id) }) toast("Reported and blocked")
-                    }
-                }
-            },
-        ) { report = false }
-    }
+    if (report) ReportSheet(chat) { report = false }
 }
 
 // MARK: - Forwarding

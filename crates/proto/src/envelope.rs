@@ -23,7 +23,7 @@
 //! This crate stays free of cryptography: the MAC is computed by `songbird-send`
 //! (`franking::Franker`) over [`stamp_input`].
 
-use bytes::{BufMut as _, Bytes, BytesMut};
+use bytes::{Buf as _, BufMut as _, Bytes, BytesMut};
 
 /// Every format the server writes into an envelope begins with these bytes; user envelopes may
 /// not (`0xF5` never starts UTF-8, and no session-layer format begins with it).
@@ -111,17 +111,47 @@ pub fn stamp_input(
     out
 }
 
+/// A stamp on its own ([`Stamp::to_bytes`]).
+pub const STAMP_LEN: usize = KEY_ID_LEN + MAC_LEN + 8 + MAC_LEN;
+
 impl Stamp {
+    /// The stamp's fields in order: key ID, commitment, time, tag. What a report carries and
+    /// an app keeps.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; STAMP_LEN] {
+        let mut b = [0; STAMP_LEN];
+        let mut out = &mut b[..];
+        out.put_slice(&self.key_id);
+        out.put_slice(&self.commitment);
+        out.put_u64(self.stamped_at_ms);
+        out.put_slice(&self.tag);
+        b
+    }
+
+    /// The stamp [`Self::to_bytes`] wrote.
+    #[must_use]
+    pub fn from_bytes(b: &[u8; STAMP_LEN]) -> Self {
+        let mut r = &b[..];
+        let mut s = Self {
+            key_id: [0; KEY_ID_LEN],
+            commitment: [0; MAC_LEN],
+            stamped_at_ms: 0,
+            tag: [0; MAC_LEN],
+        };
+        r.copy_to_slice(&mut s.key_id);
+        r.copy_to_slice(&mut s.commitment);
+        s.stamped_at_ms = r.get_u64();
+        r.copy_to_slice(&mut s.tag);
+        s
+    }
+
     /// The stamp followed by `envelope`, in one allocation.
     #[must_use]
     pub fn prepend(&self, envelope: &[u8]) -> Bytes {
         let mut b = BytesMut::with_capacity(FRANKED_HEADER_LEN + envelope.len());
         b.put_slice(&FRANKED_MAGIC);
         b.put_u8(FRANKED_VERSION);
-        b.put_slice(&self.key_id);
-        b.put_slice(&self.commitment);
-        b.put_u64(self.stamped_at_ms);
-        b.put_slice(&self.tag);
+        b.put_slice(&self.to_bytes());
         b.put_slice(envelope);
         b.freeze()
     }
@@ -138,28 +168,15 @@ impl Stamp {
             return Err(StampError::Truncated);
         }
         let (head, envelope) = franked.split_at(FRANKED_HEADER_LEN);
-        let mut r = head.get(FRANKED_MAGIC.len()..).unwrap_or_default();
-        let mut take = |n: usize| {
-            let (a, rest) = r.split_at(n.min(r.len()));
-            r = rest;
-            a
-        };
-        if take(1) != [FRANKED_VERSION] {
+        let (version, stamp) = head
+            .get(FRANKED_MAGIC.len()..)
+            .and_then(<[u8]>::split_first)
+            .ok_or(StampError::Truncated)?;
+        if *version != FRANKED_VERSION {
             return Err(StampError::Version);
         }
-        let mut s = Self {
-            key_id: [0; KEY_ID_LEN],
-            commitment: [0; MAC_LEN],
-            stamped_at_ms: 0,
-            tag: [0; MAC_LEN],
-        };
-        s.key_id.copy_from_slice(take(KEY_ID_LEN));
-        s.commitment.copy_from_slice(take(MAC_LEN));
-        let mut t = [0u8; 8];
-        t.copy_from_slice(take(8));
-        s.stamped_at_ms = u64::from_be_bytes(t);
-        s.tag.copy_from_slice(take(MAC_LEN));
-        Ok((s, envelope))
+        let stamp = stamp.try_into().map_err(|_| StampError::Truncated)?;
+        Ok((Self::from_bytes(stamp), envelope))
     }
 }
 

@@ -1,8 +1,8 @@
 # Abuse controls, moderation and appeals
 
 Trust and safety staff triage abuse using the [signals in §14.7](../PROTOCOL.md#14-plans-entitlements-and-abuse).
-Automated controls use metadata. Moderators can read only content a recipient
-explicitly reported and sealed to the offline moderation key.
+Automated controls use metadata. A report carries no message by default. Moderators can read
+only the messages a recipient chose to show, sealed to the offline moderation key.
 
 ## Layers
 
@@ -20,17 +20,35 @@ explicitly reported and sealed to the offline moderation key.
 
 | Signal | Counted | Threshold | Effect |
 | --- | --- | --- | --- |
-| A verified report of a **direct** message the account sent (franking proves receipt; one report per message) | per keyed tag of the sender per day, 30 days | **5** distinct messages in 30 days | limited 7 days (reason `reports`) |
-| A block by someone the account sent a **message request** in the last week | per keyed tag per day, 7 days | **5** such blocks in 7 days **and** at least **20 %** of its requests in those days | limited 7 days (reason `blocks`) |
+| A verified report by someone the account wrote to as a stranger (the server's stamp proves it, with or without a message shown; each reporter counts once per sender) | per keyed tag of the sender per day, 30 days | **5** different people in 30 days (`reports`) | limited 7 days (`limit_days`; reason `reports`) |
+| A block by someone the account sent a **message request** in the last week | per keyed tag per day, 7 days | **5** such blocks in 7 days (`blocks`) **and** at least **20 %** of its requests in those days (`block_share_pct`) | limited 7 days (`limit_days`; reason `blocks`) |
 
-- Group messages reported go to moderators only: a group of brigaders cannot trigger anything.
+- Contacts' and groups' messages can't be reported: the server never knew who sent them. A group of
+  brigaders cannot trigger anything.
 - Blocks by people the account never sent a request to count for nothing: a brigade of
   strangers cannot trigger anything.
-- A new signal while limited extends the limit; quiet for a week, it lifts by itself.
+- A new signal while limited extends the limit; once quiet for `limit_days`, it lifts by itself.
 - An automatic limit never overrides or shortens a moderator's decision.
 
-The thresholds are constants in `services/api/src/abuse.rs`; change them there with a test, and
-record the change in the pull request.
+The numbers above are the public defaults, in `services/api/src/abuse.rs`. A deployment sets its
+own in `[api.abuse]`, any or all of the four names in the table:
+
+```toml
+reports = 5
+blocks = 5
+block_share_pct = 20
+limit_days = 7
+```
+
+- Anyone can read the defaults, so choose different numbers before a public launch. Keep them out of
+  the repository, pull requests and tickets.
+- `reports` and `blocks` must be at least 2: one person can never limit another. A misspelt name or a
+  number out of range stops `api` from starting (`--check-config` finds it first).
+- The 30 and 7 day windows are not settings: they follow how long the signals are kept.
+- On the test server, put those lines in a file outside the repository and pass it once:
+  `SONGBIRD_ABUSE_LIMITS=<file> deploy/dev-vps/deploy.sh …`. With Ansible, set `abuse_limits` (the
+  same four names) in the environment's SOPS file. `api` reads them when it starts.
+- People can still find some limits by trying: private numbers slow a spammer down, no more.
 
 ## Moderating
 
@@ -45,7 +63,9 @@ songbird-admin moderation decide --key moderation.key --report <id> --action sus
 - Decisions: `dismiss`, `limit --days N`, `suspend [--days N]` (without `--days`, until lifted).
 - Reasons are categories (`spam`, `abuse`, `fraud`, `impersonation`, `illegal`): the account
   sees the category, never a moderator's words.
-- A report whose sender the server could not attest (a sealed send) can only be dismissed.
+- Only reports with a message are listed. The others count as signals and leave nothing to read.
+- A report queued in the earlier format may name a sender the server never saw: it can only be
+  dismissed.
 - A decision deletes the report. Undecided reports go after `retention_days` (30).
 - Every decision is in the audit log with the report, the account, the action and the reason.
 

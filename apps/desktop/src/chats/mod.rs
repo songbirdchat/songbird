@@ -54,4 +54,6 @@ mod list;
 mod model;
 pub use model::{first_name, typing_words};
 mod pages;
+mod report;
+pub use report::report;
 mod row;

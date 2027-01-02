@@ -1,31 +1,37 @@
-//! A report with message franking (`docs/PROTOCOL.md` §5.14): what a
-//! recipient sends to show the server one message it received.
+//! A report (`docs/PROTOCOL.md` §5.14): what a recipient sends to show the server that someone
+//! wrote to it, and, only if they choose to, what they wrote.
 //!
 //! ```text
 //! POST /v1/reports:
-//! version u8 (1) | reason u8 | key_id [8] | commitment [32] | stamped_at_ms u64 | tag [32]
-//!   | sender [16] | franking_key [32] | content_len u32 | content [content_len]
+//! version u8 (2) | kind u8 | key_id [8] | commitment [32] | stamped_at_ms u64 | tag [32]
+//!   | sender [16]
+//! kind 0: nothing more
+//! kind 1: | reason u8 | franking_key [32] | content_len u32 | content [content_len]
 //! ```
 //!
 //! The stamp fields are the ones the reporter's app kept from the franked envelope
-//! ([`crate::envelope::Stamp`]); `sender` is the account the app decrypted the message from;
-//! `content` is the encoded `Content` exactly as received (1 to 61,440 bytes) and `franking_key`
-//! the key from its plaintext. The server checks that its own stamp binds the commitment, the time,
-//! the sender (or none, for a sealed send) and the reporter's account (or none, for a group's
-//! shared body), and that the commitment opens to the content under the key.
+//! ([`crate::envelope::Stamp`]); `sender` is the account the app decrypted the message from. The
+//! server's own stamp binds the time, the sender and the reporter, so kind 0 proves the message
+//! without its content. Kind 1 adds the encoded `Content` exactly as received (1 to 61,440 bytes)
+//! and the key from its plaintext, which open the stamp's commitment: the words a moderator reads.
 
 use bytes::{BufMut as _, BytesMut};
 
-use crate::envelope::{KEY_ID_LEN, MAC_LEN, Stamp};
+use crate::envelope::{STAMP_LEN, Stamp};
 
 /// The format version.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// Largest reported content (the content limit of `songbird_content`).
 pub const MAX_CONTENT: usize = 61_440;
-/// Bytes before the content.
-pub const HEADER_LEN: usize = 1 + 1 + KEY_ID_LEN + MAC_LEN + 8 + MAC_LEN + 16 + 32 + 4;
+/// A report that shows no message.
+pub const PROOF_LEN: usize = 1 + 1 + STAMP_LEN + 16;
+/// Bytes before the content of a report that shows one.
+pub const HEADER_LEN: usize = PROOF_LEN + 1 + 32 + 4;
 /// Largest report.
 pub const MAX_LEN: usize = HEADER_LEN + MAX_CONTENT;
+
+const PROOF: u8 = 0;
+const SHOWN: u8 = 1;
 
 /// Why the message is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,26 +87,41 @@ impl Reason {
     }
 }
 
-/// A decoded report. `Debug` shows only the reason and sizes.
+/// The message itself, shown because the reporter chose to.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Report {
-    /// Why.
+pub struct Shown {
+    /// Why it is reported, for the moderator who reads it.
     pub reason: Reason,
-    /// The stamp from the franked envelope.
-    pub stamp: Stamp,
-    /// The account the message came from, as the reporter's app saw it.
-    pub sender: [u8; 16],
     /// The franking key from the message's plaintext.
     pub franking_key: [u8; 32],
     /// The encoded content, exactly as received.
     pub content: Vec<u8>,
 }
 
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shown")
+            .field("reason", &self.reason)
+            .field("content_len", &self.content.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A decoded report. `Debug` shows only the reason and sizes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The stamp from the franked envelope.
+    pub stamp: Stamp,
+    /// The account the message came from, as the reporter's app saw it.
+    pub sender: [u8; 16],
+    /// The message, if the reporter chose to show it.
+    pub shown: Option<Shown>,
+}
+
 impl std::fmt::Debug for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Report")
-            .field("reason", &self.reason)
-            .field("content_len", &self.content.len())
+            .field("shown", &self.shown)
             .finish_non_exhaustive()
     }
 }
@@ -119,21 +140,29 @@ pub enum ReportError {
     Reason,
 }
 
+fn split<const N: usize>(b: &mut &[u8]) -> Result<[u8; N], ReportError> {
+    let (head, rest) = b.split_first_chunk().ok_or(ReportError::Malformed)?;
+    *b = rest;
+    Ok(*head)
+}
+
 impl Report {
     /// Encodes the report.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut b = BytesMut::with_capacity(HEADER_LEN + self.content.len());
+        let shown = self.shown.as_ref();
+        let mut b =
+            BytesMut::with_capacity(shown.map_or(PROOF_LEN, |m| HEADER_LEN + m.content.len()));
         b.put_u8(VERSION);
-        b.put_u8(self.reason.code());
-        b.put_slice(&self.stamp.key_id);
-        b.put_slice(&self.stamp.commitment);
-        b.put_u64(self.stamp.stamped_at_ms);
-        b.put_slice(&self.stamp.tag);
+        b.put_u8(if shown.is_some() { SHOWN } else { PROOF });
+        b.put_slice(&self.stamp.to_bytes());
         b.put_slice(&self.sender);
-        b.put_slice(&self.franking_key);
-        b.put_u32(u32::try_from(self.content.len()).unwrap_or(u32::MAX));
-        b.put_slice(&self.content);
+        if let Some(m) = shown {
+            b.put_u8(m.reason.code());
+            b.put_slice(&m.franking_key);
+            b.put_u32(u32::try_from(m.content.len()).unwrap_or(u32::MAX));
+            b.put_slice(&m.content);
+        }
         b.to_vec()
     }
 
@@ -143,50 +172,38 @@ impl Report {
     /// # Errors
     /// [`ReportError`].
     pub fn decode(b: &[u8]) -> Result<Self, ReportError> {
-        if b.len() <= HEADER_LEN || b.len() > MAX_LEN {
+        if b.len() < PROOF_LEN || b.len() > MAX_LEN {
             return Err(ReportError::Malformed);
         }
-        let (head, content) = b.split_at(HEADER_LEN);
-        let mut r = head;
-        let mut take = |n: usize| {
-            let (a, rest) = r.split_at(n.min(r.len()));
-            r = rest;
-            a
-        };
-        if take(1) != [VERSION] {
+        let mut r = b;
+        if split(&mut r)? != [VERSION] {
             return Err(ReportError::Version);
         }
-        let reason = take(1)
-            .first()
-            .and_then(|c| Reason::from_code(*c))
-            .ok_or(ReportError::Reason)?;
-        let mut stamp = Stamp {
-            key_id: [0; KEY_ID_LEN],
-            commitment: [0; MAC_LEN],
-            stamped_at_ms: 0,
-            tag: [0; MAC_LEN],
+        let [kind] = split(&mut r)?;
+        let stamp = Stamp::from_bytes(&split(&mut r)?);
+        let sender = split(&mut r)?;
+        let shown = match kind {
+            PROOF if r.is_empty() => None,
+            SHOWN => {
+                let [reason] = split(&mut r)?;
+                let reason = Reason::from_code(reason).ok_or(ReportError::Reason)?;
+                let franking_key = split(&mut r)?;
+                let len = u32::from_be_bytes(split(&mut r)?);
+                if r.is_empty() || usize::try_from(len).ok() != Some(r.len()) {
+                    return Err(ReportError::Malformed);
+                }
+                Some(Shown {
+                    reason,
+                    franking_key,
+                    content: r.to_vec(),
+                })
+            }
+            _ => return Err(ReportError::Malformed),
         };
-        stamp.key_id.copy_from_slice(take(KEY_ID_LEN));
-        stamp.commitment.copy_from_slice(take(MAC_LEN));
-        let mut t = [0u8; 8];
-        t.copy_from_slice(take(8));
-        stamp.stamped_at_ms = u64::from_be_bytes(t);
-        stamp.tag.copy_from_slice(take(MAC_LEN));
-        let mut sender = [0u8; 16];
-        sender.copy_from_slice(take(16));
-        let mut franking_key = [0u8; 32];
-        franking_key.copy_from_slice(take(32));
-        let mut n = [0u8; 4];
-        n.copy_from_slice(take(4));
-        if usize::try_from(u32::from_be_bytes(n)).ok() != Some(content.len()) {
-            return Err(ReportError::Malformed);
-        }
         Ok(Self {
-            reason,
             stamp,
             sender,
-            franking_key,
-            content: content.to_vec(),
+            shown,
         })
     }
 }
@@ -196,9 +213,8 @@ impl Report {
 mod tests {
     use super::*;
 
-    fn report() -> Report {
+    fn proof() -> Report {
         Report {
-            reason: Reason::Harassment,
             stamp: Stamp {
                 key_id: [1; 8],
                 commitment: [2; 32],
@@ -206,32 +222,65 @@ mod tests {
                 tag: [3; 32],
             },
             sender: [4; 16],
-            franking_key: [5; 32],
-            content: b"content".to_vec(),
+            shown: None,
+        }
+    }
+
+    fn shown() -> Report {
+        Report {
+            shown: Some(Shown {
+                reason: Reason::Harassment,
+                franking_key: [5; 32],
+                content: b"content".to_vec(),
+            }),
+            ..proof()
         }
     }
 
     #[test]
     fn reports_round_trip_and_decode_strictly() {
-        let r = report();
-        let b = r.encode();
-        assert_eq!(b.len(), HEADER_LEN + 7);
-        assert_eq!(Report::decode(&b).unwrap(), r);
-        for cut in 0..b.len() {
-            assert!(Report::decode(&b[..cut]).is_err(), "cut {cut}");
+        for (r, len) in [(proof(), PROOF_LEN), (shown(), HEADER_LEN + 7)] {
+            let b = r.encode();
+            assert_eq!(b.len(), len);
+            assert_eq!(Report::decode(&b).unwrap(), r);
+            for cut in 0..b.len() {
+                assert!(Report::decode(&b[..cut]).is_err(), "cut {cut}");
+            }
+            let mut long = b.clone();
+            long.push(0);
+            assert_eq!(Report::decode(&long), Err(ReportError::Malformed));
+            for version in [0, 1, 3] {
+                let mut v = b.clone();
+                v[0] = version;
+                assert_eq!(Report::decode(&v), Err(ReportError::Version));
+            }
+            // Neither kind passes for the other, nor does one this version doesn't know.
+            for kind in (0..=u8::MAX).filter(|k| *k != b[1]) {
+                let mut v = b.clone();
+                v[1] = kind;
+                assert_eq!(Report::decode(&v), Err(ReportError::Malformed), "{kind}");
+            }
         }
-        let mut long = b.clone();
-        long.push(0);
-        assert_eq!(Report::decode(&long), Err(ReportError::Malformed));
-        let mut v = b.clone();
-        v[0] = 2;
-        assert_eq!(Report::decode(&v), Err(ReportError::Version));
-        let mut v = b.clone();
-        v[1] = 9;
+        let mut v = shown().encode();
+        v[PROOF_LEN] = 9;
         assert_eq!(Report::decode(&v), Err(ReportError::Reason));
-        let mut big = report();
-        big.content = vec![0; MAX_CONTENT + 1];
-        assert_eq!(Report::decode(&big.encode()), Err(ReportError::Malformed));
-        assert!(!format!("{r:?}").contains("content\""));
+        for size in [0, MAX_CONTENT + 1] {
+            let mut bad = shown();
+            bad.shown.as_mut().unwrap().content = vec![0; size];
+            assert_eq!(Report::decode(&bad.encode()), Err(ReportError::Malformed));
+        }
+        assert!(!format!("{:?}", shown()).contains("content\""));
+    }
+
+    #[test]
+    fn a_proof_holds_the_stamp_and_the_sender_only() {
+        let b = proof().encode();
+        let mut want = vec![2, 0];
+        want.extend([1; 8]);
+        want.extend([2; 32]);
+        want.extend(1_800_000_000_000u64.to_be_bytes());
+        want.extend([3; 32]);
+        want.extend([4; 16]);
+        assert_eq!(b, want);
     }
 }

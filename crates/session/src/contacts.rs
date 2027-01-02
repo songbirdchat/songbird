@@ -301,25 +301,6 @@ impl Core {
         Ok(s.actor.with(|m| m.store.blocked_accounts()).await??)
     }
 
-    /// Reports `account`'s last `messages` messages (franked) for `reason` (app-core's codes);
-    /// the answer is how many went.
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn report(
-        &self,
-        account: [u8; 16],
-        reason: u8,
-        messages: u32,
-    ) -> Result<u32, CoreError> {
-        let s = self.session()?;
-        let n = s
-            .actor
-            .run(move |m| Box::pin(async move { m.report(&account, reason, messages).await }))
-            .await??;
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
-    }
-
     /// The safety number with `account`.
     ///
     /// # Errors

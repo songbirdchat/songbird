@@ -22,6 +22,7 @@ use std::time::Duration;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use bytes::Bytes;
 use songbird_accounts::{Db, Registry};
+use songbird_api::abuse::AbuseLimits;
 use songbird_api::client::ApiClient;
 use songbird_api::messages::{Messages, SendStack};
 use songbird_api::{ApiMetrics, App};
@@ -108,6 +109,10 @@ struct Stack {
 }
 
 async fn stack(limits: RequestLimits) -> Option<Stack> {
+    stack_with(limits, AbuseLimits::default()).await
+}
+
+async fn stack_with(limits: RequestLimits, abuse: AbuseLimits) -> Option<Stack> {
     let surreal = env("SONGBIRD_TEST_SURREALDB")?;
     let hot = env("SONGBIRD_TEST_VALKEY")?;
     let jobs = env("SONGBIRD_TEST_VALKEY_JOBS")?;
@@ -231,10 +236,12 @@ async fn stack(limits: RequestLimits) -> Option<Stack> {
             keys.clone(),
             moderation.public(),
             report_settings,
+            abuse,
             songbird_api::reports::ReportMetrics::default(),
         )),
         requests: Some(songbird_api::requests::Requests::new(
             keys.clone(),
+            abuse,
             songbird_api::requests::RequestsMetrics::default(),
         )),
         server_name: API.into(),
@@ -603,7 +610,7 @@ async fn request_spam_is_slowed_then_limited_and_normal_users_are_not() {
     );
     assert_eq!(
         st.until,
-        Some(songbird_entitlements::today() + songbird_api::abuse::LIMIT_DAYS)
+        Some(songbird_entitlements::today() + AbuseLimits::default().limit_days)
     );
     // Blocking again changes nothing (a block is counted once).
     assert_eq!(block(&s, &strangers[4], &spammer).await, 204);
@@ -720,6 +727,153 @@ async fn a_report_brigade_changes_nothing_without_messages() {
     }
 }
 
+/// The bytes of a report that shows no message (PROTOCOL §5.14), written out by hand: the version,
+/// kind 0, the stamp as the app kept it and the sender.
+fn proof_bytes(stamp: &Stamp, sender: &Person) -> Vec<u8> {
+    let mut b = vec![2, 0];
+    b.extend_from_slice(&stamp.key_id);
+    b.extend_from_slice(&stamp.commitment);
+    b.extend_from_slice(&stamp.stamped_at_ms.to_be_bytes());
+    b.extend_from_slice(&stamp.tag);
+    b.extend_from_slice(sender.account.as_bytes());
+    b
+}
+
+/// Reports without a word of the messages: the server checks its own stamp, nothing is queued for
+/// a moderator, and five people's proofs still limit the sender. One person counts once, and a
+/// message whose sender the server never knew (a contact's sealed send, a group) proves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_report_proves_a_message_without_showing_it() {
+    let Some(s) = stack(RequestLimits::default()).await else {
+        return;
+    };
+    let target = person(&s, 1).await;
+    let mut people = Vec::new();
+    for _ in 0..7 {
+        people.push(person(&s, 1).await);
+    }
+    let mut all: Vec<&Person> = people.iter().collect();
+    all.push(&target);
+    followed(&s, &all).await;
+    let (tc, _tev) = connect(&s, &target.devices[0]).await;
+    let send = async |p: &Person, body: Vec<u8>| {
+        let (st, why) = p.devices[0]
+            .api(&s)
+            .send("POST", "/v1/reports", Some(&body))
+            .await
+            .unwrap();
+        (st, String::from_utf8(why.to_vec()).unwrap())
+    };
+    let done = (204, String::new());
+    let refused = (403, r#"{"error":"stamp"}"#.to_owned());
+    for (i, p) in people[..5].iter().enumerate() {
+        let held = s.registry.standing_of(&target.account).await.unwrap();
+        assert!(held.is_none(), "after {i} people");
+        let (_c, mut ev) = connect(&s, &p.devices[0]).await;
+        let (stamp, _) = franked_request(&s, &tc, p, &mut ev, b"never shown").await;
+        let proof = proof_bytes(&stamp, &target);
+        // Someone who didn't receive it, or another name on it: refused.
+        assert_eq!(send(&people[5], proof.clone()).await, refused);
+        assert_eq!(send(p, proof_bytes(&stamp, &people[5])).await, refused);
+        assert_eq!(send(p, proof.clone()).await, done);
+        // Again: the same answer (a retry after a lost one), and counted once.
+        assert_eq!(send(p, proof).await, done);
+    }
+    let held = s.registry.standing_of(&target.account).await.unwrap();
+    let held = held.expect("five people limit it");
+    assert_eq!(
+        (held.kind.as_str(), held.reason.as_str()),
+        ("limited", "reports")
+    );
+    assert_eq!(s.registry.report_count().await.unwrap(), 0, "nothing kept");
+    // Stamps the server made without knowing the sender, or for a group.
+    let (to, from, none) = (
+        *people[6].account.as_bytes(),
+        *target.account.as_bytes(),
+        [0; 16],
+    );
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    for (sender, recipient) in [(none, to), (none, none), (from, none)] {
+        let stamp = s.franker.stamp(&[1; 32], now, &sender, &recipient);
+        assert_eq!(
+            send(&people[6], proof_bytes(&stamp, &target)).await,
+            refused
+        );
+    }
+}
+
+/// A deployment's own `[api.abuse]` decides, for reports and for blocks: here two people limit an
+/// account for three days, and only if nearly everyone it wrote to blocks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deployments_own_limits_decide() {
+    let limits = AbuseLimits {
+        reports: 2,
+        blocks: 2,
+        block_share_pct: 60,
+        limit_days: 3,
+    };
+    let Some(s) = stack_with(RequestLimits::default(), limits).await else {
+        return;
+    };
+    let (reported, blocked) = (person(&s, 1).await, person(&s, 1).await);
+    let mut people = Vec::new();
+    for _ in 0..4 {
+        people.push(person(&s, 1).await);
+    }
+    let mut all: Vec<&Person> = people.iter().collect();
+    all.extend([&reported, &blocked]);
+    followed(&s, &all).await;
+    let three_days = Some(songbird_entitlements::today() + 3);
+    let standing = async |p: &Person| {
+        s.registry
+            .standing_of(&p.account)
+            .await
+            .unwrap()
+            .map(|st| (st.kind, st.reason, st.until))
+    };
+    // One report: nothing. A second person's: limited.
+    let (rc, _rev) = connect(&s, &reported.devices[0]).await;
+    for (i, p) in people[..2].iter().enumerate() {
+        assert_eq!(standing(&reported).await, None, "{i} reports");
+        let (_c, mut ev) = connect(&s, &p.devices[0]).await;
+        let words = format!("message {i}").into_bytes();
+        let (stamp, fk) = franked_request(&s, &rc, p, &mut ev, &words).await;
+        let body = report_of(stamp, &reported, fk, &words);
+        let sent = p.devices[0]
+            .api(&s)
+            .send("POST", "/v1/reports", Some(&body))
+            .await
+            .unwrap();
+        assert_eq!(sent.0, 204);
+    }
+    assert_eq!(
+        standing(&reported).await,
+        Some(("limited".into(), "reports".into(), three_days))
+    );
+    // Two blocks of four requests are half: under the share. A third is over it.
+    let (bc, _bev) = connect(&s, &blocked.devices[0]).await;
+    let sent = requests_to(&bc, &people, 0).await;
+    assert!(
+        sent.iter().all(|st| *st == SendStatus::Accepted),
+        "{sent:?}"
+    );
+    for p in &people[..2] {
+        assert_eq!(block(&s, p, &blocked).await, 204);
+    }
+    assert_eq!(standing(&blocked).await, None);
+    assert_eq!(block(&s, &people[2], &blocked).await, 204);
+    assert_eq!(
+        standing(&blocked).await,
+        Some(("limited".into(), "blocks".into(), three_days))
+    );
+}
+
 /// A suspension (a moderator's): the account cannot send or get a sender certificate; it still
 /// receives, exports its data and deletes itself. Lifting it restores everything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -824,11 +978,13 @@ async fn franked_request(
 
 fn report_of(stamp: Stamp, sender: &Person, fk: [u8; 32], content: &[u8]) -> Vec<u8> {
     songbird_proto::report::Report {
-        reason: songbird_proto::report::Reason::Harassment,
         stamp,
         sender: *sender.account.as_bytes(),
-        franking_key: fk,
-        content: content.to_vec(),
+        shown: Some(songbird_proto::report::Shown {
+            reason: songbird_proto::report::Reason::Harassment,
+            franking_key: fk,
+            content: content.to_vec(),
+        }),
     }
     .encode()
 }

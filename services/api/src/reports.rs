@@ -1,22 +1,27 @@
-//! Reporting with message franking (`docs/PROTOCOL.md` §5.14).
+//! Reporting (`docs/PROTOCOL.md` §5.14).
 //!
-//! `POST /v1/reports`, from a listed device, carries one message the device received: the
-//! franking stamp it kept, the sender it decrypted, the franking key and the encoded content
-//! ([`songbird_proto::report`]). The server:
+//! `POST /v1/reports`, from a listed device, carries the franking stamp of one message the device
+//! received and the sender it decrypted, and the message itself only if the person chose to show
+//! it ([`songbird_proto::report`]). The server:
 //!
 //! 1. spends the reporter's budget (keyed, in `valkey-hot`), before anything else, so reports
 //!    cannot be used to probe stamps;
 //! 2. checks its own stamp ([`verify`]): a franking key it holds, a time inside the report window,
-//!    and a MAC binding the commitment and time to the sender (or none: a sealed send) and to the
-//!    reporter's account (or none: a group's shared body). A stamp for another recipient fails,
-//!    so only a recipient can report a message;
-//! 3. checks that the commitment opens to the content under the franking key (constant time):
+//!    and a MAC binding the time to the sender and to the reporter's account. So only a recipient
+//!    can report a message, and only against the account the server saw send it. A contact's sealed
+//!    send and a group's message name nobody: they prove nothing and are refused;
+//! 3. counts the report ([`crate::abuse::on_report`]). Without a message that is all: nothing is
+//!    queued, and the server never saw a word of it.
+//!
+//! With a message, before counting, the server also:
+//!
+//! 4. checks that the commitment opens to the content under the franking key (constant time):
 //!    the sender cannot have stamped other words than these;
-//! 4. seals a **minimal report** to the moderation key, which the servers never hold: the reason,
-//!    the sender and whether the server attests it, direct or group, the stamp's time, the
-//!    content. Nothing names the reporter, and nothing else about the conversation is sent;
-//! 5. queues it under a keyed hash of the stamp's tag (one report per message), kept for the
-//!    retention period.
+//! 5. seals a **minimal report** to the moderation key, which the servers never hold: the reason,
+//!    the sender, the stamp's time, the content. Nothing names the reporter, and nothing else
+//!    about the conversation is sent;
+//! 6. queues it under a keyed hash of the stamp's tag (one per message), kept for the retention
+//!    period.
 //!
 //! The content is never decoded here (the server does not link `songbird-content`); moderators
 //! decode it with `songbird-admin reports open`, which holds the moderation key.
@@ -25,12 +30,13 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::hmac;
 use songbird_accounts::{DeviceRow, Registry, RegistryError};
 use songbird_keys::provisioning::Domain;
-use songbird_proto::report::Report;
+use songbird_proto::report::{Report, Shown};
 use songbird_send::{Frankers, GateKeys};
 use songbird_service::telemetry::sharded::ShardedCounter as Counter;
 use songbird_types::AccountId;
 use songbird_valkey::ValkeyConn;
 
+use crate::abuse::AbuseLimits;
 use crate::config::ReportSettings;
 use crate::devices::Outcome;
 
@@ -45,7 +51,9 @@ pub const MAX_AHEAD_MS: u64 = 5 * 60 * 1000;
 /// Counters (aggregate only).
 #[derive(Debug, Clone, Default)]
 pub struct ReportMetrics {
-    /// Reports verified and queued.
+    /// Reports verified that showed no message.
+    pub proved: Counter,
+    /// Reports verified and queued for a moderator, with their message.
     pub queued: Counter,
     /// Reports refused (stamp, commitment, window, malformed).
     pub refused: Counter,
@@ -66,8 +74,13 @@ impl ReportMetrics {
     ) -> Result<(), songbird_service::telemetry::TelemetryError> {
         for (name, help, c) in [
             (
+                "api_reports_proved",
+                "Reports verified that showed no message",
+                &self.proved,
+            ),
+            (
                 "api_reports_queued",
-                "Reports verified and queued",
+                "Reports verified and queued with their message",
                 &self.queued,
             ),
             ("api_reports_refused", "Reports refused", &self.refused),
@@ -88,16 +101,6 @@ impl ReportMetrics {
     }
 }
 
-/// What the server could establish about a reported message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Verdict {
-    /// The stamp names the reported sender: the server attests who sent it. False for a sealed
-    /// send (the sender is only the reporter's claim).
-    pub sender_attested: bool,
-    /// A group's shared body (the stamp names no recipient).
-    pub group: bool,
-}
-
 /// Why a report was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -105,7 +108,7 @@ pub enum Refused {
     Key,
     /// The stamp is older than the report window, or from the future.
     Expired,
-    /// The stamp's MAC does not verify for this reporter (and any sender).
+    /// The stamp's MAC does not verify for this sender and this reporter.
     Stamp,
     /// The commitment does not open to the content under the franking key.
     Commitment,
@@ -134,7 +137,8 @@ pub fn commitment(franking_key: &[u8; 32], content: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Verifies a report for `reporter` at `now_ms` (pure; known-answer tested).
+/// Verifies a report for `reporter` at `now_ms` (pure; known-answer tested): the sender it names
+/// sent this reporter a message then, and the message, if shown, is that one.
 ///
 /// # Errors
 /// [`Refused`]: the first check that fails, in this order: key, window, stamp, commitment.
@@ -144,34 +148,27 @@ pub fn verify(
     reporter: &[u8; 16],
     now_ms: u64,
     window_ms: u64,
-) -> Result<Verdict, Refused> {
+) -> Result<(), Refused> {
     let f = frankers.by_id(&r.stamp.key_id).ok_or(Refused::Key)?;
     let at = r.stamp.stamped_at_ms;
     if at > now_ms.saturating_add(MAX_AHEAD_MS) || now_ms.saturating_sub(at) > window_ms {
         return Err(Refused::Expired);
     }
-    let none = [0u8; 16];
-    // The sender the reporter names (attested), else none (a sealed send); this reporter (a
-    // direct message), else none (a group's shared body).
-    let mut senders = vec![(&none, false)];
-    if r.sender != none {
-        senders.insert(0, (&r.sender, true));
+    // All zeros is how a stamp says "unknown": never an account to report, or to report as.
+    let known = |a: &[u8; 16]| *a != [0; 16];
+    if !(known(&r.sender) && known(reporter) && f.verify(&r.stamp, &r.sender, reporter)) {
+        return Err(Refused::Stamp);
     }
-    let verdict = senders
-        .into_iter()
-        .flat_map(|s| [(s, reporter, false), (s, &none, true)])
-        .find(|((sender, _), recipient, _)| f.verify(&r.stamp, sender, recipient))
-        .map(|((_, attested), _, group)| Verdict {
-            sender_attested: attested,
-            group,
-        })
-        .ok_or(Refused::Stamp)?;
-    verify_slices_are_equal(
-        &commitment(&r.franking_key, &r.content),
-        &r.stamp.commitment,
-    )
-    .map_err(|_| Refused::Commitment)?;
-    Ok(verdict)
+    if let Some(Shown {
+        franking_key,
+        content,
+        ..
+    }) = &r.shown
+    {
+        verify_slices_are_equal(&commitment(franking_key, content), &r.stamp.commitment)
+            .map_err(|_| Refused::Commitment)?;
+    }
+    Ok(())
 }
 
 /// The report endpoint.
@@ -181,18 +178,21 @@ pub struct Reports {
     keys: GateKeys,
     moderation: [u8; 32],
     settings: ReportSettings,
+    limits: AbuseLimits,
     metrics: ReportMetrics,
 }
 
 impl Reports {
     /// The endpoint, with the franking keys it verifies against, the gate's keys (budgets and
-    /// report IDs) and the moderation public key reports are sealed to.
+    /// report IDs), the moderation public key reports are sealed to, and when reports limit an
+    /// account.
     #[must_use]
     pub fn new(
         frankers: Frankers,
         keys: GateKeys,
         moderation: [u8; 32],
         settings: ReportSettings,
+        limits: AbuseLimits,
         metrics: ReportMetrics,
     ) -> Self {
         Self {
@@ -200,6 +200,7 @@ impl Reports {
             keys,
             moderation,
             settings,
+            limits,
             metrics,
         }
     }
@@ -246,58 +247,61 @@ impl Reports {
             return Outcome::Malformed("report");
         };
         let window_ms = u64::from(self.settings.window_days) * 86_400_000;
-        let verdict = match verify(&self.frankers, &report, &reporter, now_ms, window_ms) {
-            Ok(v) => v,
-            Err(e) => {
-                self.metrics.refused.inc();
-                return Outcome::Forbidden(e.reason());
+        if let Err(e) = verify(&self.frankers, &report, &reporter, now_ms, window_ms) {
+            self.metrics.refused.inc();
+            return Outcome::Forbidden(e.reason());
+        }
+        if let Some(shown) = &report.shown {
+            if let Err(outcome) = self.queue(registry, &report, shown, now_ms).await {
+                return outcome;
             }
-        };
+            self.metrics.queued.inc();
+        } else {
+            self.metrics.proved.inc();
+        }
+        crate::abuse::on_report(
+            registry,
+            hot,
+            &self.keys,
+            &AccountId::from_bytes(reporter),
+            &AccountId::from_bytes(report.sender),
+            &self.limits,
+            songbird_entitlements::today(),
+        )
+        .await;
+        Outcome::Done
+    }
+
+    /// Seals the shown message to the moderation key and queues it.
+    async fn queue(
+        &self,
+        registry: &Registry,
+        report: &Report,
+        shown: &Shown,
+        now_ms: u64,
+    ) -> Result<(), Outcome> {
         let minimal = serde_json::json!({
-            "version": 1,
-            "reason": report.reason.name(),
+            "version": 2,
+            "reason": shown.reason.name(),
             "sender": hex::encode(report.sender),
-            "sender_attested": verdict.sender_attested,
-            "conversation": if verdict.group { "group" } else { "direct" },
             "stamped_at_ms": report.stamp.stamped_at_ms,
             "reported_at_ms": now_ms,
-            "content": hex::encode(&report.content),
+            "content": hex::encode(&shown.content),
         });
-        let Ok(plain) = serde_json::to_vec(&minimal) else {
-            return Outcome::Unavailable;
-        };
-        let Ok(sealed) =
-            songbird_keys::provisioning::seal_with(SEAL_DOMAIN, &self.moderation, &plain)
-        else {
-            return Outcome::Unavailable;
-        };
+        let plain = serde_json::to_vec(&minimal).map_err(|_| Outcome::Unavailable)?;
+        let sealed = songbird_keys::provisioning::seal_with(SEAL_DOMAIN, &self.moderation, &plain)
+            .map_err(|_| Outcome::Unavailable)?;
         let id = self.keys.tag("report", &[&report.stamp.tag]);
         match registry
             .queue_report(&id, &sealed, self.settings.retention_days)
             .await
         {
-            Ok(()) => {
-                self.metrics.queued.inc();
-                // A direct message the server attests: a signal. Group messages go to
-                // moderators only.
-                if verdict.sender_attested && !verdict.group {
-                    crate::abuse::on_report(
-                        registry,
-                        hot,
-                        &self.keys,
-                        &AccountId::from_bytes(reporter),
-                        &AccountId::from_bytes(report.sender),
-                        songbird_entitlements::today(),
-                    )
-                    .await;
-                }
-                Outcome::Done
-            }
+            Ok(()) => Ok(()),
             Err(RegistryError::Duplicate) => {
                 self.metrics.duplicates.inc();
-                Outcome::Conflict("duplicate")
+                Err(Outcome::Conflict("duplicate"))
             }
-            Err(_) => Outcome::Unavailable,
+            Err(_) => Err(Outcome::Unavailable),
         }
     }
 }
@@ -334,7 +338,6 @@ mod tests {
         let content = b"the reported words".to_vec();
         let fk = [7; 32];
         Report {
-            reason: Reason::Harassment,
             stamp: f.stamp(
                 &commitment(&fk, &content),
                 NOW - DAY,
@@ -342,8 +345,18 @@ mod tests {
                 &recipient,
             ),
             sender,
-            franking_key: fk,
-            content,
+            shown: Some(Shown {
+                reason: Reason::Harassment,
+                franking_key: fk,
+                content,
+            }),
+        }
+    }
+
+    fn proof(r: &Report) -> Report {
+        Report {
+            shown: None,
+            ..r.clone()
         }
     }
 
@@ -357,60 +370,41 @@ mod tests {
     }
 
     #[test]
-    fn a_recipients_report_of_an_identified_send_attests_the_sender() {
+    fn only_its_recipient_reports_a_message_and_only_against_its_sender() {
         let (fs, f) = keys();
         let r = report(&f, [0xA; 16], [0xA; 16], [0xB; 16]);
-        assert_eq!(
-            verify(&fs, &r, &[0xB; 16], NOW, 30 * DAY),
-            Ok(Verdict {
-                sender_attested: true,
-                group: false
-            })
-        );
-        // Anyone else reporting it (a forwarded opening) is refused.
-        assert_eq!(
-            verify(&fs, &r, &[0xC; 16], NOW, 30 * DAY),
-            Err(Refused::Stamp)
-        );
-        // Naming another sender is refused.
         let mut other = r.clone();
         other.sender = [0xD; 16];
-        assert_eq!(
-            verify(&fs, &other, &[0xB; 16], NOW, 30 * DAY),
-            Err(Refused::Stamp)
-        );
+        // The same with the message shown or not.
+        for (r, other) in [(r.clone(), other.clone()), (proof(&r), proof(&other))] {
+            assert_eq!(verify(&fs, &r, &[0xB; 16], NOW, 30 * DAY), Ok(()));
+            // Anyone else reporting it (a forwarded opening) is refused, and naming another sender.
+            let stranger = verify(&fs, &r, &[0xC; 16], NOW, 30 * DAY);
+            assert_eq!(stranger, Err(Refused::Stamp));
+            let blamed = verify(&fs, &other, &[0xB; 16], NOW, 30 * DAY);
+            assert_eq!(blamed, Err(Refused::Stamp));
+        }
     }
 
     #[test]
-    fn sealed_and_group_messages_verify_with_what_the_stamp_names() {
+    fn a_message_whose_sender_the_server_never_knew_proves_nothing() {
         let (fs, f) = keys();
-        // Sealed: the server never knew the sender; the claim is not attested.
-        let r = report(&f, [0xA; 16], [0; 16], [0xB; 16]);
-        assert_eq!(
-            verify(&fs, &r, &[0xB; 16], NOW, 30 * DAY),
-            Ok(Verdict {
-                sender_attested: false,
-                group: false
-            })
-        );
-        // A sealed group message: neither named; any member may report it, unattested.
-        let r = report(&f, [0xA; 16], [0; 16], [0; 16]);
-        assert_eq!(
-            verify(&fs, &r, &[0xE; 16], NOW, 30 * DAY),
-            Ok(Verdict {
-                sender_attested: false,
-                group: true
-            })
-        );
-        // A group's shared body: no recipient; any member may report it.
-        let r = report(&f, [0xA; 16], [0xA; 16], [0; 16]);
-        assert_eq!(
-            verify(&fs, &r, &[0xE; 16], NOW, 30 * DAY),
-            Ok(Verdict {
-                sender_attested: true,
-                group: true
-            })
-        );
+        // A contact's sealed send, a group's message, a group's message with its sender.
+        for (from, to) in [
+            ([0; 16], [0xB; 16]),
+            ([0; 16], [0; 16]),
+            ([0xA; 16], [0; 16]),
+        ] {
+            for sender in [[0xA; 16], [0; 16]] {
+                let r = report(&f, sender, from, to);
+                for reporter in [[0xB; 16], [0; 16]] {
+                    for r in [r.clone(), proof(&r)] {
+                        let got = verify(&fs, &r, &reporter, NOW, 30 * DAY);
+                        assert_eq!(got, Err(Refused::Stamp));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -419,14 +413,15 @@ mod tests {
         let good = report(&f, [0xA; 16], [0xA; 16], [0xB; 16]);
         let check = |r: &Report, now| verify(&fs, r, &[0xB; 16], now, 30 * DAY);
         let mut r = good.clone();
-        r.content[0] ^= 1;
+        r.shown.as_mut().unwrap().content[0] ^= 1;
         assert_eq!(check(&r, NOW), Err(Refused::Commitment), "other words");
         let mut r = good.clone();
-        r.franking_key[0] ^= 1;
+        r.shown.as_mut().unwrap().franking_key[0] ^= 1;
         assert_eq!(check(&r, NOW), Err(Refused::Commitment), "another key");
         let mut r = good.clone();
         r.stamp.commitment[0] ^= 1;
         assert_eq!(check(&r, NOW), Err(Refused::Stamp), "another commitment");
+        assert_eq!(check(&proof(&r), NOW), Err(Refused::Stamp), "unshown too");
         let mut r = good.clone();
         r.stamp.stamped_at_ms += 1;
         assert_eq!(check(&r, NOW), Err(Refused::Stamp), "another time");

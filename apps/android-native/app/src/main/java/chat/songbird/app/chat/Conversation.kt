@@ -60,7 +60,6 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.ChatActions
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
-import chat.songbird.app.core.ReportReason
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.Times
 import chat.songbird.app.core.avatarPhoto
@@ -566,7 +565,7 @@ private fun HeaderItem(title: String, icon: Icon?, danger: Boolean = false, chec
 }
 
 /** What a dialog the More menu opened asks. */
-private enum class Asking { Clear, Block, Report }
+private enum class Asking { Clear, Block }
 
 /** More: calls, search, info, select, mute, the timer, a nudge, and the danger zone. */
 @Composable
@@ -619,7 +618,6 @@ private fun HeaderMenu(
             HeaderItem("Block ${firstWord(chat.displayTitle)}", Icon.Ban, danger = true) { asking = Asking.Block }
         }
     }
-    HeaderItem("Report", Icon.Flag, danger = true) { asking = Asking.Report }
 
     when (asking) {
         Asking.Clear -> ConvChoiceDialog(
@@ -629,17 +627,6 @@ private fun HeaderMenu(
         Asking.Block -> ConvChoiceDialog(
             "Block ${chat.displayTitle}?", "Blocked contacts can't call you or send you messages. They won't be told you blocked them.",
             listOf(ConvChoice("Block") { AppModel.scope.launch { if (AppModel.run { it.block(chat.id) }) toast("Blocked") } }),
-        ) { asking = null; close() }
-        Asking.Report -> ConvChoiceDialog(
-            "Report this chat?", "The last five messages are sent to Songbird so we can look into it. Nobody in the chat is told.",
-            ReportReason.entries.map { reason ->
-                ConvChoice(reason.label) {
-                    AppModel.scope.launch {
-                        val n = AppModel.ask { core -> if (chat.isGroup) core.reportGroup(chat.id, reason.code, 5u) else core.report(chat.id, reason.code, 5u) }
-                        if (n != null) toast("Reported. Thank you.")
-                    }
-                }
-            },
         ) { asking = null; close() }
         null -> {}
     }

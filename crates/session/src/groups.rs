@@ -1187,25 +1187,6 @@ impl Core {
             })
             .await??)
     }
-
-    /// Reports a group (its last `messages` messages) for `reason`; the answer is how many
-    /// went.
-    ///
-    /// # Errors
-    /// [`CoreError`].
-    pub async fn report_group(
-        &self,
-        gid: [u8; 16],
-        reason: u8,
-        messages: u32,
-    ) -> Result<u32, CoreError> {
-        let s = self.session()?;
-        let n = s
-            .actor
-            .run(move |m| Box::pin(async move { m.report_group(&gid, reason, messages).await }))
-            .await??;
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
-    }
 }
 
 /// The policy change as app-core takes it.

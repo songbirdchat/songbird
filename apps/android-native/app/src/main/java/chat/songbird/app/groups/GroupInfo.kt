@@ -44,7 +44,6 @@ import chat.songbird.app.core.AppModel
 import chat.songbird.app.core.ChatActions
 import chat.songbird.app.core.Id
 import chat.songbird.app.core.Nav
-import chat.songbird.app.core.ReportReason
 import chat.songbird.app.core.Route
 import chat.songbird.app.core.SettingsPage
 import chat.songbird.app.core.Sheet
@@ -341,17 +340,6 @@ private fun GroupInfoRoot(chatId: ByteArray, details: GroupDetails?, requests: L
                                     toast(if (channel) "Unfollowed" else "You left the group")
                                     Nav.popToRoot()
                                 }
-                            }
-                        }
-                    }
-                    item {
-                        DangerRow(
-                            if (channel) "Report channel" else "Report group",
-                            Icon.Flag,
-                            Confirm("Report “${chat.displayTitle}”?", "The last five messages in this chat are sent to Songbird so we can review them. Nobody in the group is told.", "Report"),
-                        ) {
-                            AppModel.scope.launch {
-                                if (AppModel.ask { it.reportGroup(chatId, ReportReason.Other.code, 5u) } != null) toast("Reported. Thank you.")
                             }
                         }
                     }
