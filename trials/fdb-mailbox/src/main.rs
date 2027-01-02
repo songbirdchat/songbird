@@ -36,8 +36,7 @@ async fn main() {
             if trace {
                 timing::enable();
             }
-            let prefix =
-                format!("bench{}/", DeviceId::random().unwrap().to_hex_unredacted()).into_bytes();
+            let prefix = format!("bench{}/", started_ns()).into_bytes();
             let mut cfg = FdbConfig::new(env("FDB_CLUSTER_FILE"), prefix, random_secret());
             cfg.writers = setting("WRITERS", 32) as usize;
             cfg.max_batch = setting("MAX_BATCH", 256) as usize;
@@ -126,6 +125,14 @@ async fn give_keys(m: &Arc<FdbMailbox>, devices: &[DeviceId]) {
     );
 }
 
+/// Names what one run stores, so that runs never share it.
+fn started_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_nanos()
+}
+
 async fn surreal() {
     use songbird_mailbox::surreal::{SurrealConfig, SurrealMailbox};
     use std::{sync::atomic::Ordering::Relaxed, time::Duration};
@@ -138,7 +145,7 @@ async fn surreal() {
             user: "root".into(),
             pass: env("SURREAL_PASS"),
             namespace: "bench".into(),
-            database: format!("d{}", DeviceId::random().unwrap().to_hex_unredacted()),
+            database: format!("d{}", started_ns()),
             timeout: Duration::from_secs(30),
             max_message_bytes: 64 << 20,
         },
