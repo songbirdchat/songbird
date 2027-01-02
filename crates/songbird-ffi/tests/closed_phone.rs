@@ -11,68 +11,17 @@ use common::{
     phone::{Closed, Phone},
     push::PushService,
     random_key, servers, until,
+    way::Way,
 };
-use songbird_session::{CoreEvent, Endpoint, Link, Received, SendTarget};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use songbird_session::{
+    CallPhase, CallState, CoreEvent, Endpoint, Link, NoticeKind, Received, SendTarget,
+};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
 
 type Token = [u8; 32];
 
 /// The queue of the push service is one for the whole machine: one test at a time reads it.
 static QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The way from a phone to delivery. While it is `lost`, both ends take what is written to them,
-/// and none of it arrives: what an app sees and says as its phone freezes it.
-#[derive(Clone, Default)]
-struct Way {
-    lost: Arc<AtomicBool>,
-}
-
-impl Way {
-    async fn to(&self, address: &str) -> String {
-        let target: std::net::SocketAddr = address.parse().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let here = listener.local_addr().unwrap();
-        let lost = Arc::clone(&self.lost);
-        tokio::spawn(async move {
-            while let Ok((mut phone, _)) = listener.accept().await {
-                let lost = Arc::clone(&lost);
-                tokio::spawn(async move {
-                    let Ok(mut server) = TcpStream::connect(target).await else {
-                        return;
-                    };
-                    let (phone_says, to_phone) = phone.split();
-                    let (server_says, to_server) = server.split();
-                    // The first end to close closes the other.
-                    tokio::select! {
-                        () = carry(phone_says, to_server, &lost) => {}
-                        () = carry(server_says, to_phone, &lost) => {}
-                    }
-                });
-            }
-        });
-        here.to_string()
-    }
-}
-
-async fn carry(
-    mut from: tokio::net::tcp::ReadHalf<'_>,
-    mut to: tokio::net::tcp::WriteHalf<'_>,
-    lost: &AtomicBool,
-) {
-    let mut buffer = [0; 8192];
-    while let Ok(n @ 1..) = from.read(&mut buffer).await {
-        if lost.load(Ordering::SeqCst) {
-            continue;
-        }
-        if to.write_all(buffer.get(..n).unwrap()).await.is_err() {
-            return;
-        }
-    }
-}
 
 struct Pair {
     _stack: common::Servers,
@@ -83,6 +32,8 @@ struct Pair {
     b: [u8; 16],
     /// Where a push reaches Ben.
     token: Token,
+    /// And where a call does.
+    voip: Token,
     /// Ben's way to delivery.
     way: Way,
     /// Ben's endpoint, over `way`.
@@ -100,7 +51,7 @@ async fn pair() -> Option<Pair> {
     let way = Way::default();
     let mut endpoint = stack.endpoint.clone();
     endpoint.ws_addr = way.to(&endpoint.ws_addr).await;
-    let mut ana = Phone::start("ana", data.path().join("a"), &stack.endpoint).await;
+    let (mut ana, _) = Phone::with_media("ana", data.path().join("a"), &stack.endpoint).await;
     let mut ben = Phone::start("ben", data.path().join("b"), &endpoint).await;
     let suffix = format!(
         "{:x}",
@@ -109,9 +60,10 @@ async fn pair() -> Option<Pair> {
     let a = ana.register(&format!("anna{suffix}")).await.id;
     let b = ben.register(&format!("benn{suffix}")).await.id;
     let token = random_key();
-    for (p, token) in [(&ana, random_key()), (&ben, token)] {
+    let voip = random_key();
+    for (p, token, voip) in [(&ana, random_key(), random_key()), (&ben, token, voip)] {
         p.core
-            .set_apns_tokens(token.to_vec(), Some(random_key().to_vec()))
+            .set_apns_tokens(token.to_vec(), Some(voip.to_vec()))
             .await
             .unwrap();
         let name = p.name.to_owned();
@@ -131,6 +83,7 @@ async fn pair() -> Option<Pair> {
         a,
         b,
         token,
+        voip,
         way,
         endpoint,
         _data: data,
@@ -194,13 +147,13 @@ async fn a_reply_to_a_story_wakes_a_closed_phone_and_a_like_does_not() {
 async fn a_message_lost_with_the_closing_app_still_gives_a_notice() {
     let Some(p) = pair().await else { return };
     let before = p.push.count(p.token);
-    p.way.lost.store(true, Ordering::SeqCst);
+    p.way.loses(true);
     let text = "dinner at eight".to_owned();
     p.ana.core.send_text(p.b, text, None).await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(p.push.count(p.token), before, "the phone looked connected");
     let ben = p.ben.close().await;
-    p.way.lost.store(false, Ordering::SeqCst);
+    p.way.loses(false);
     p.push.wakes(p.token, before, 20).await;
     assert_eq!(shows(&ben, &p.endpoint).await, ["dinner at eight"]);
     p.push.settles().await;
@@ -214,17 +167,67 @@ async fn a_message_lost_with_the_closing_app_still_gives_a_notice() {
     .await;
     p.push.settles().await;
     let before = p.push.count(p.token);
-    p.way.lost.store(true, Ordering::SeqCst);
+    p.way.loses(true);
     let text = "or at nine".to_owned();
     p.ana.core.send_text(p.b, text, None).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     ben.core.go_offline().unwrap();
-    p.way.lost.store(false, Ordering::SeqCst);
+    p.way.loses(false);
     ben.core.reconnect().unwrap();
     ben.receives(p.a).await;
     tokio::time::sleep(Duration::from_secs(8)).await;
     p.push.settles().await;
     assert_eq!(p.push.count(p.token), before, "the app was there");
     p.ana.stop().await;
+    ben.stop().await;
+}
+
+fn rings(call: Option<&CallState>) -> bool {
+    call.is_some_and(|c| c.phase == CallPhase::Incoming)
+}
+
+/// A contact calls as the app closes: the offer is written to its connection and never read. The
+/// call rings on its own push, whatever the phone looked like to the server, and the offer waits
+/// in the mailbox. So the phone rings, both in the app that the push starts (iOS) and in a pass
+/// (Android).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_lost_with_the_closing_app_still_rings() {
+    let Some(p) = pair().await else { return };
+    let (ana, mut ben) = (p.ana, p.ben);
+    // Ben's profile key came with his answer: Ana is a contact, whose calls may wake him.
+    for pass in [false, true] {
+        let before = p.push.count(p.voip);
+        p.way.loses(true);
+        let call = ana.core.start_call(p.b, false).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            !rings(ben.core.call().get().as_ref()),
+            "the app never read it"
+        );
+        let closed = ben.close().await;
+        p.way.loses(false);
+        p.push.wakes(p.voip, before, 10).await;
+        if pass {
+            let found = closed.pass(&p.endpoint).await.unwrap().notices;
+            assert!(
+                matches!(found.as_slice(), [n] if n.notice.kind == NoticeKind::Call),
+                "{found:?}"
+            );
+        }
+        ben = closed.open(&p.endpoint).await;
+        if !pass {
+            until(&mut ben.core.call().changes(), 15, |c| {
+                (rings(c.as_ref()) && c.as_ref().is_some_and(|c| c.id == call)).then_some(())
+            })
+            .await;
+        }
+        ana.core.hang_up().unwrap();
+        until(&mut ben.core.call().changes(), 30, |c| {
+            (!rings(c.as_ref())).then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    ana.stop().await;
     ben.stop().await;
 }

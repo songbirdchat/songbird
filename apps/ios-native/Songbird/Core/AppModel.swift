@@ -484,12 +484,14 @@ final class AppModel {
 
     /// The app came to the front or left it (notices for the open chat go silent).
     func setFocused(_ focused: Bool) {
+        if focused { stay() }
         if focused, core == nil, parked { start() }
         try? core?.setAppFocused(focused: focused)
         if focused { try? core?.reconnect() }
     }
 
     @ObservationIgnored private var away: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var leaving: Task<Void, Never>?
     /// The core was stopped as the app was put away; the store is the notification
     /// extension's to take until the app comes back.
     @ObservationIgnored private(set) var parked = false
@@ -505,10 +507,24 @@ final class AppModel {
         away = UIApplication.shared.beginBackgroundTask(withName: "Hand over the store") { [weak self] in
             MainActor.assumeIsolated { self?.park() }
         }
-        Task { [weak self] in
+        leaving = Task { [weak self, core] in
+            // Two seconds, and longer (about eight at most) while this iPhone couldn't leave its
+            // groups the address they wake it at: without it, it would miss their messages.
+            async let left: Void? = try? core?.putAway()
             try? await Task.sleep(for: .seconds(2))
-            self?.park()
+            _ = await left
+            if !Task.isCancelled { self?.park() }
         }
+    }
+
+    /// Back in front before the core stopped: it goes on, and has all its time again when the app
+    /// is next put away.
+    private func stay() {
+        leaving?.cancel()
+        leaving = nil
+        guard away != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(away)
+        away = .invalid
     }
 
     /// `wentAway()` when the app is in the background: after a call or a live location that

@@ -2525,8 +2525,10 @@ device's mailbox. If mail is there that carries the server's stamp (people see i
 connection and wasn't confirmed, the device is woken as if it had been offline. A device that is
 connected again gets the envelope once more on its session, at most every 5 seconds for a minute.
 Mail from before the connection had its wake-up already, so a device that never confirms isn't woken
-over and over. A node that crashes forgets its waits, and unstamped mail (keys, transcripts, a call's
-offer) isn't covered. See [the rule](../crates/delivery-rules/src/handover.rs).
+over and over. A node that crashes forgets its waits, and unstamped mail (keys, transcripts) isn't
+covered. A call's offer isn't stamped either and doesn't need to be: a contact's call has a ring of
+its own, whatever the connection looks like, and the offer waits in the mailbox. See
+[the rule](../crates/delivery-rules/src/handover.rs).
 
 A service that stops still queues the wake-ups it was holding back, within its grace period.
 
@@ -2549,8 +2551,9 @@ address with it, on the anonymous connection of §6, for one group at one revisi
 - **When.** After each change the device has verified, at a random moment within 30 seconds, or 8 in
   a notification pass. An app that is being put away reads its groups once more and registers at
   once, before it sends what it still has to say to them: receipts can wait for the next wake-up,
-  and without an address there is none. A repeat of the same bytes changes nothing. An archived or left group registers
-  nothing. A muted one registers like any other: the device decides by itself to stay quiet for its
+  and without an address there is none. Meanwhile it waits at most 3 seconds for an answer, then asks
+  again, and it closes only when its addresses are left or 8 seconds are over. A repeat of the same
+  bytes changes nothing. An archived or left group registers nothing. A muted one registers like any other: the device decides by itself to stay quiet for its
   messages and to ring for its calls, and the server can't tell that it is muted.
 - **A new entry** with the notice byte queues one job for each address, spread over 2 seconds. A
   burst is one wake-up at once and one at its end. The debounce of §9.2 is per opened address, so a

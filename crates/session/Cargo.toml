@@ -71,7 +71,7 @@ songbird-proxy = { path = "../../services/proxy" }
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 rcgen.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util", "test-util"] }
 
 [lints]
 workspace = true

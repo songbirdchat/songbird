@@ -450,7 +450,7 @@ impl Engine {
 
     /// It hasn't left its address for the members the group has now, or long ago: the service may
     /// have dropped it since.
-    fn owes_address(&self, d: usize, g: usize) -> bool {
+    pub(crate) fn owes_address(&self, d: usize, g: usize) -> bool {
         let confirm = if self.devices[d].pass && !self.devices[d].looking {
             CONFIRM_WOKEN_MS
         } else {
@@ -611,8 +611,9 @@ impl Engine {
         if self.posts_waiting(d) {
             self.try_later(d, NETWORK_RETRY_MS);
         }
-        // The next poll looks again.
+        // The next poll looks again, or an app on its way out does.
         self.poll_later(d, s.group);
+        self.leave_again(d);
     }
 
     /// The label of what the device is writing to a log, for the trace.
@@ -836,6 +837,7 @@ impl Engine {
     /// Nothing after the cursor: a change of members goes, then the oldest post.
     fn at_the_end(&mut self, d: usize, s: &Sync, cause: u64) {
         let g = s.group;
+        self.devices[d].to_read.remove(&g);
         if s.written {
             self.sync_failed(d);
             self.pump(d, cause);

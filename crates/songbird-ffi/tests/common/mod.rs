@@ -15,6 +15,7 @@
 
 pub mod phone;
 pub mod push;
+pub mod way;
 
 use std::net::{SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
