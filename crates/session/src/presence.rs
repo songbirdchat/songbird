@@ -847,6 +847,6 @@ mod tests {
         assert_eq!(b.events.len(), 3);
         assert_eq!(key, [0xAA ^ 0x0F; 16]);
         assert!(b.encode().is_ok());
-        assert!(batches(&out, &peers, HashMap::new()).is_empty());
+        assert_eq!(batches(&out, &peers, HashMap::new()), []);
     }
 }

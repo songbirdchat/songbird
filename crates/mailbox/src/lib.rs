@@ -448,11 +448,12 @@ impl Mailbox for AnyMailbox {
         }
     }
     async fn enrollment_epoch(&self) -> Result<u64, MailboxError> {
-        #[cfg(feature = "foundationdb")]
-        if let Self::Fdb(m) = self {
-            return m.enrollment_epoch().await;
+        match self {
+            Self::Memory(m) => m.enrollment_epoch().await,
+            Self::Surreal(m) => m.enrollment_epoch().await,
+            #[cfg(feature = "foundationdb")]
+            Self::Fdb(m) => m.enrollment_epoch().await,
         }
-        Ok(0)
     }
     async fn enroll(
         &self,

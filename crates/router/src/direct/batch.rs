@@ -7,6 +7,10 @@ use std::collections::HashMap;
 type Events = Vec<(DeviceId, Bytes)>;
 
 impl Inner {
+    #[cfg_attr(
+        not(feature = "fdb-owners"),
+        expect(clippy::unused_self, reason = "only the FoundationDB build has one")
+    )]
     pub(super) fn has_directory(&self) -> bool {
         #[cfg(feature = "fdb-owners")]
         {
@@ -18,6 +22,14 @@ impl Inner {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "fdb-owners"),
+        expect(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "only the FoundationDB build has anything to wait for"
+        )
+    )]
     async fn lookup(&self, devices: &[DeviceId]) -> Option<Vec<Option<u64>>> {
         #[cfg(not(feature = "fdb-owners"))]
         let _ = devices;

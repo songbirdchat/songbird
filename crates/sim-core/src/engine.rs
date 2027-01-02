@@ -2106,7 +2106,6 @@ impl Engine {
             return;
         };
         match f {
-            ServerFrame::LockedDeliver { .. } => {} // v1-only simulation
             ServerFrame::Hello(h) => {
                 let up = self.devices[d].inbound.acked();
                 self.devices[d].inbound.ack_sent(up);
@@ -2188,7 +2187,9 @@ impl Engine {
                     },
                 );
             }
-            ServerFrame::SendResult { .. }
+            // `LockedDeliver` is of protocol 2; the simulation speaks 1.
+            ServerFrame::LockedDeliver { .. }
+            | ServerFrame::SendResult { .. }
             | ServerFrame::Ephemeral { .. }
             | ServerFrame::Attention { .. }
             | ServerFrame::Error(_) => {}
