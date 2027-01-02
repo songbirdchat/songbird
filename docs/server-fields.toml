@@ -384,7 +384,7 @@ exact = ["at"]
 [[table]]
 name = "idem"
 schema = "crates/mailbox/src/surreal.rs"
-rows = ["Keyed hash of the idempotency key and stored device/sequence pairs"]
+rows = ["Keyed hash (HMAC-SHA256, server secret) of a send's idempotency key"]
 fields = ["stored", "at"]
 exact = ["at"]
 
@@ -392,7 +392,7 @@ exact = ["at"]
 name = "mailbox"
 schema = "crates/mailbox/src/surreal.rs"
 rows = [
-    "Recipient device ID, sequence, envelope size and timestamp",
+    "Recipient device ID, `seq`, envelope size and store time per stored envelope",
     "Envelope ciphertext",
     "Per stored envelope of a send with the disappearing hint",
 ]
