@@ -5006,6 +5006,8 @@ dependencies = [
 name = "songbird-valkey"
 version = "0.1.0"
 dependencies = [
+ "compio",
+ "flume",
  "redis",
  "serde",
  "songbird-types",
