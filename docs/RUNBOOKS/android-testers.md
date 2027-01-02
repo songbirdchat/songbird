@@ -67,6 +67,9 @@ Personal developer account "Songbird Chat" (developer ID `8081002310854046566`),
 
 ### Each Play build
 
+`python3 scripts/release-testers.py android --notes notes.txt` does all of this, once its
+[setup](delivery.md#releasing-to-every-tester) is done. By hand:
+
 1. Raise `versionCode` (one counter for Play and Firebase) and commit it.
 2. The internal track uses the same server as TestFlight. Check the reviewed public
    keys against the deployment and supply them when compiling the Android core. Build the bundle with the upload key.

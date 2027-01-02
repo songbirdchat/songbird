@@ -247,7 +247,49 @@ For missing linked copies, check the delivery connection and whether the app was
 Sent transcripts are best effort and skip stale or removed messages. Check primary delivery
 separately before considering any resend.
 
+### Releasing to every tester
+
+One command builds both apps, checks their keys, uploads them and gives them to every tester:
+
+```bash
+python3 scripts/release-testers.py bump     # raise both build numbers, then commit them
+python3 scripts/release-testers.py all --notes notes.txt
+```
+
+`notes.txt` is what testers read, at most 500 characters. Say so there when a build can't talk to
+older ones. `ios` or `android` in place of `all` releases one app; `check` only reads, and says who
+has what.
+
+- **iPhone:** every TestFlight group gets the build, the public link's included. That group waits
+  for Apple's beta review, which the script asks for. Apple tells those testers once it's approved.
+- **Android:** the internal testing track. Google may take only a draft from the API until the
+  store page has passed its first review. The script then says so and ends with an error: publish
+  the draft in the Play Console.
+
+After a failure or a lost connection, run the same command again. It asks both stores what they
+have and does only the rest. Logs of the build steps are in `target/release-testers/`. The server
+is separate: deploy it first when the apps need it.
+
+One-time setup, by the owner. Both keys can publish to testers, so they stay out of the repository
+and of CI, readable only by you (`chmod 600`; the script refuses them otherwise):
+
+1. App Store Connect › **Users and Access › Integrations › App Store Connect API › Team Keys**:
+   generate a key named "Tester releases" with the role **App Manager**. Put the downloaded
+   `AuthKey_….p8` in `~/.songbird-secrets/appstore/`, and the Issuer ID shown above the list in
+   the file `issuer` beside it. Apple gives the key only once. Signing uses the account signed in
+   to Xcode, not this key.
+2. Google Cloud: enable the **Google Play Android Developer API** in a project, create a service
+   account without any project role, and save a JSON key as `~/.songbird-secrets/play-release.json`.
+   Play Console › **Users and permissions › Invite new users**: invite the service account's
+   address, for the app Songbird only, with the permission to release to testing tracks.
+3. `brew install xcodegen gradle cmake protobuf`, then `python3 scripts/release-testers.py check`.
+
+To take access away, revoke the key in App Store Connect, or remove the service account's user in
+the Play Console.
+
 ### TestFlight and rollback
+
+The release script does steps 1 to 3 below. They are here for a build by hand.
 
 Build the iOS core before archiving. The app and notification extension link the
 last generated iOS library. With `SONGBIRD_DEV_BACKEND` unset, `scripts/build-core.sh ios`
