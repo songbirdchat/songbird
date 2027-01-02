@@ -1,5 +1,5 @@
 //! Store generation and client resend (PROTOCOL.md §3.6): after a restore, users lose no
-//! message. Runs on the mailbox the invariant tests use (Iggy in CI's compose job).
+//! message. Runs on the mailbox the invariant tests use (SurrealDB in CI's compose job).
 //!
 //! - `a_lost_mailbox_is_refilled_by_senders`: the mailbox is lost entirely and replaced by an
 //!   empty one (as after a restore: the mailbox is never backed up); the generation grows; the

@@ -305,9 +305,7 @@ fn integration(args: &[String]) -> Result {
             ));
         }
     }
-    let durable = ["SONGBIRD_TEST_IGGY", "SONGBIRD_TEST_SURREALDB"]
-        .iter()
-        .find(|v| set(v));
+    let durable = ["SONGBIRD_TEST_SURREALDB"].iter().find(|v| set(v));
     println!(
         "mailbox: {}",
         durable.map_or(
@@ -342,10 +340,8 @@ fn integration(args: &[String]) -> Result {
             .map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&out.stdout);
         let (passed, failed, left) = tally(&text);
-        let note = match (*name, set(&"SONGBIRD_TEST_IGGY"), left) {
-            ("mailbox", false, _) => {
-                "The tests against Iggy had no Iggy to run against, and prove nothing here."
-            }
+        let note = match (*name, set(&"SONGBIRD_TEST_SURREALDB"), left) {
+            ("mailbox", false, _) => "The mailbox tests used an in-memory fixture.",
             (_, _, 0) => "",
             _ => "What wasn’t run is a measurement of speed, kept out of ordinary runs.",
         };

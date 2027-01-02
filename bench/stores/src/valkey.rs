@@ -312,6 +312,16 @@ impl Mailbox for ValkeyMailbox {
             .map_err(|_| MailboxError::Unavailable)
     }
 
+    /// Not part of this comparison: refused, so a workload that needs it cannot pass by accident.
+    async fn forget(&self, _devices: &[DeviceId]) -> Result<(), MailboxError> {
+        Err(MailboxError::Unavailable)
+    }
+
+    /// As `forget`.
+    async fn knows(&self, _device: &DeviceId) -> Result<bool, MailboxError> {
+        Err(MailboxError::Unavailable)
+    }
+
     async fn expire_older_than(&self, _age: Duration) -> Result<u64, MailboxError> {
         Ok(0)
     }

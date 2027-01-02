@@ -152,6 +152,26 @@ impl Vault {
         self.put_all(&[(name, value)])
     }
 
+    /// Reject a stale connection writing after account erasure or another rotation.
+    pub(crate) fn replace_device_item(
+        &self,
+        device: &[u8; 16],
+        name: &str,
+        previous: Option<&[u8]>,
+        value: &[u8],
+    ) -> Result<(), VaultError> {
+        let mut items = self.items();
+        if items.get(crate::core::item::DEVICE).map(|v| v.as_slice()) != Some(device)
+            || items.get(name).map(|v| v.as_slice()) != previous
+        {
+            return Err(VaultError::Damaged);
+        }
+        let mut next = items.clone();
+        next.insert(name.to_owned(), Zeroizing::new(value.to_vec()));
+        self.write(&next)?;
+        *items = next;
+        Ok(())
+    }
     fn write(&self, items: &Items) -> Result<(), VaultError> {
         let plain = encode(items)?;
         let nonce: [u8; NONCE_LEN] = crate::wire::random();

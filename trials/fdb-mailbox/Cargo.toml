@@ -1,0 +1,48 @@
+[package]
+name = "songbird-trial-fdb-mailbox"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "The mailbox on FoundationDB, for delivery benchmarks. Not part of the server."
+
+[workspace]
+
+[dependencies]
+compio = { version = "0.19.2", default-features = false, features = ["runtime","time","io-uring","polling"] }
+flume = {version = "0.12", default-features = false, features = ["async"]}
+futures-channel = "0.3"
+songbird-mailbox = { path = "../../crates/mailbox", features = ["fdb-trial"] }
+songbird-surreal = { path = "../../crates/surreal" }
+songbird-types = { path = "../../crates/types" }
+songbird-keys = { path = "../../crates/keys" }
+songbird-aws-lc-ext = { path = "../../crates/aws-lc-ext" }
+foundationdb = { version = "0.12.0", default-features = false, features = ["embedded-fdb-include", "fdb-7_3"] }
+aws-lc-rs = "1"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+zeroize = "1"
+
+[dev-dependencies]
+songbird-valkey = {path="../../crates/valkey",features=["compio-gate"]}
+songbird-mailbox-lock = {path="../../crates/mailbox-lock"}
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+songbird-link = { path = "../../crates/link" }
+rustls-pki-types = "1"
+tokio-rustls = {version = "0.26",default-features=false,features=["aws_lc_rs"]}
+songbird-delivery = {path = "../../services/delivery", features = ["jemalloc","foundationdb"]}
+songbird-client = {path = "../../crates/client"}
+songbird-runtime = {path = "../../crates/runtime"}
+songbird-router = {path = "../../crates/router", features = ["compio-links"]}
+songbird-proto = {path = "../../crates/proto"}
+tikv-jemallocator = "0.7"
+redis = {version = "1.8.1", default-features = false, features = ["tokio-comp","tokio-rustls-comp"]}
+rustls = {version = "0.23", default-features = false, features = ["aws_lc_rs","std","tls12","logging"]}
+# An independent X-Wing, to check ours against.
+x-wing = "0.1.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

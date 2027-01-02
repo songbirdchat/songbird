@@ -33,7 +33,7 @@ use songbird_send::{LiveDirectory, Pusher, SendMetrics, SendPath};
 use songbird_types::DeviceId;
 
 /// The send path, behind an object-safe call: `api` holds whichever store and router the
-/// deployment has (a send-only Iggy client and a publish-only Valkey router; in-process stores in
+/// deployment has (a store-only delivery link and a publish-only Valkey router; in-process stores in
 /// tests) without making the whole application generic. Not a hot path.
 pub trait Submit: Send + Sync + 'static {
     /// A shared report receipt carries neither sender nor recipient.
@@ -118,15 +118,16 @@ impl<M: StoreSend, R: Router> Submit for SendStack<M, R> {
         events: Vec<(DeviceId, bytes::Bytes)>,
     ) -> Pin<Box<dyn Future<Output = usize> + Send + 'a>> {
         Box::pin(async move {
-            let mut queued = 0;
-            for (d, p) in events {
-                let tagged = songbird_router::class::tag(songbird_router::class::EPHEMERAL, &p);
-                if self.router.route_ephemeral(&d, tagged).await == songbird_router::Routed::Queued
-                {
-                    queued += 1;
-                }
-            }
-            queued
+            let tagged = events
+                .into_iter()
+                .map(|(d, p)| {
+                    (
+                        d,
+                        songbird_router::class::tag(songbird_router::class::EPHEMERAL, &p),
+                    )
+                })
+                .collect();
+            self.router.route_batch(tagged).await
         })
     }
 

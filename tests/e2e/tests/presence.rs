@@ -165,7 +165,6 @@ async fn stack(limits: RequestLimits) -> Option<Stack> {
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(50),
         stop_rx.clone(),
     ));

@@ -43,7 +43,7 @@ allow = [
     "Unicode-3.0",
 ]
 confidence-threshold = 0.93
-# Per-crate exceptions, each recorded in the pull request (Iggy SDK dependencies;
+# Per-crate exceptions, each recorded in the pull request (transitive dependencies,
 # the Valkey client).
 exceptions = [
     # Signal Protocol and its sparse post-quantum ratchet.
@@ -53,6 +53,8 @@ exceptions = [
     { allow = ["AGPL-3.0-only"], crate = "signal-crypto" },
     { allow = ["AGPL-3.0-only"], crate = "spqr" },
     { allow = ["Zlib"], crate = "foldhash" },
+    # Task table of compio-executor, the Compio runtime in songbird-delivery.
+    { allow = ["Zlib"], crate = "slotmap" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },

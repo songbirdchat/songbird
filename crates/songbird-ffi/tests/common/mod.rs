@@ -1,6 +1,6 @@
 //! What every headless test against the compose stack shares: the real
 //! `songbird-api` and `songbird-delivery` binaries started on free ports, each run with a
-//! database and a stream of its own, and the waits the tests use.
+//! registry and mailbox database of its own, and the waits the tests use.
 //!
 //! Needs the stack (`cargo xtask compose up`) and its settings in the environment, as CI's
 //! core job sets them; skipped without them unless `SONGBIRD_REQUIRE_STACK` is set.
@@ -300,9 +300,6 @@ pub async fn bound_servers(
     let livekit = env("SONGBIRD_TEST_LIVEKIT")?;
     let livekit_key = env("SONGBIRD_TEST_LIVEKIT_KEY")?;
     let livekit_secret = env("SONGBIRD_TEST_LIVEKIT_SECRET")?;
-    let iggy = env("SONGBIRD_TEST_IGGY")?;
-    let iggy_user = env("SONGBIRD_TEST_IGGY_USER").unwrap_or_else(|| "iggy".into());
-    let iggy_pass = env("SONGBIRD_TEST_IGGY_PASS")?;
     let api_bin = binary("SONGBIRD_TEST_API_BIN", "songbird-api")?;
     let delivery_bin = binary("SONGBIRD_TEST_DELIVERY_BIN", "songbird-delivery")?;
     let billing_bin = binary("SONGBIRD_TEST_BILLING_BIN", "songbird-billing")?;
@@ -349,11 +346,10 @@ pub async fn bound_servers(
     let log = std::env::var("SONGBIRD_TEST_SERVER_LOG").unwrap_or_else(|_| "warn".into());
     let database = format!("it_{}", random_hex(8));
     let requests = secret(d, "requests");
-    // Delivery as a one-node cluster on Iggy, the deployed shape: the API's send path (which
-    // 1:1 calls need, for the contact check) links to it. A stream of its own per run.
+    // A one-node cluster with a separate mailbox database for this run.
     let (delivery_node, api_node) = ("delivery.it.songbird.internal", "api.it.songbird.internal");
     let ca = link_identities(d, &[delivery_node, api_node]);
-    let stream = format!("it_{}", &database[3..]);
+    let mailbox_database = format!("mb_{database}");
     let idempotency = secret(d, "idempotency");
     let cluster_secret = secret(d, "cluster");
     // One franking key for delivery and the api: sealed sends are franked by the api.
@@ -364,14 +360,6 @@ pub async fn bound_servers(
             .unwrap()
             .public(),
     );
-    let key_dir = d.join("mailbox-keys");
-    std::fs::DirBuilder::new().create(&key_dir).unwrap();
-    std::fs::set_permissions(
-        &key_dir,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    let key_dir = key_dir.display().to_string();
     let dd = d.display().to_string();
     let livekit_ws = livekit.replacen("http", "ws", 1);
     let jobs_secret = secret(d, "jobs");
@@ -444,10 +432,9 @@ secret = {{ file = "{requests}" }}
 [api.reports]
 moderation_key = "{moderation}"
 [api.send]
-stream = "{stream}"
-topic = "mailbox"
-partitions = 2
-idempotency_secret = {{ file = "{idempotency}" }}
+nodes = [{{ name = "{delivery_node}", addr = "127.0.0.1:{link_port}" }}]
+namespace = "songbird"
+database = "{mailbox_database}"
 franking_key = {{ file = "{franking}" }}
 cluster_secret = {{ file = "{cluster_secret}" }}
 node_name = "{api_node}"
@@ -499,17 +486,15 @@ listen = "{bind_ip}:{delivery_port}"
 server_name = "{delivery_name}"
 franking_key = {{ file = "{franking}" }}
 [delivery.mailbox]
-backend = "iggy"
-[delivery.mailbox.iggy]
-addr = "{iggy}"
-user = "{iggy_user}"
-pass = {{ env = "SB_TEST_IGGY_PASS" }}
-stream = "{stream}"
-topic = "mailbox"
-partitions = 2
+backend = "surrealdb"
+[delivery.mailbox.surrealdb]
+addr = "{surreal}"
+host = "localhost"
+user = "{surreal_user}"
+pass = {{ env = "SB_TEST_SURREAL_PASS" }}
+namespace = "songbird"
+database = "{mailbox_database}"
 idempotency_secret = {{ file = "{idempotency}" }}
-key_dir = "{key_dir}"
-master_key = {{ file = "{master}" }}
 [delivery.router]
 backend = "valkey"
 [delivery.router.valkey]
@@ -545,7 +530,6 @@ addr = "{jobs}"
 pass = {{ env = "SB_TEST_VALKEY_JOBS_PASS" }}
 "#,
         delivery_name = if tls { name.as_str() } else { "localhost" },
-        master = secret(d, "mailbox-master"),
     );
     // Billing with no payment provider configured: its proofs resolve to no subscription.
     let billing_toml = format!(
@@ -610,7 +594,6 @@ secret = {{ file = "{tokens}" }}
             .env("SB_TEST_S3_KEY", &s3_key)
             .env("SB_TEST_S3_SECRET", &s3_secret)
             .env("SB_TEST_LIVEKIT_SECRET", &livekit_secret)
-            .env("SB_TEST_IGGY_PASS", &iggy_pass)
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         command
@@ -775,7 +758,7 @@ impl Servers {
     }
 
     /// Only the ignored, loopback-only reset drill calls this. Keep endpoints,
-    /// signing keys, object store and the mailbox stream across the restart.
+    /// signing keys, object store and the mailbox database across the restart.
     pub async fn restore_lab(&mut self) {
         self.stop_lab();
         let restored = format!("restore_{}", random_hex(8));

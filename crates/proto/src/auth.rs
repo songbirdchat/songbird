@@ -7,8 +7,8 @@
 //!   || device_id[16] || protocol_version u32 (big-endian) || channel_binding[32]
 //! ```
 //!
-//! The only variable-length field (the server name) is length-prefixed; every other field has a
-//! fixed length, so the encoding is unambiguous.
+//! This is the v1 transcript. Version 2 appends the generation, ACK and device
+//! mailbox keys with [`bind_mailbox`] before signing and verifying.
 //!
 //! - The context string separates this signature from every other use of the key.
 //! - The server name binds the signature to one endpoint: a malicious server cannot replay it
@@ -87,12 +87,55 @@ pub fn transcript(
     Ok(out)
 }
 
+/// Extend the v2 transcript. Both keys have fixed length, the second is optional.
+pub fn bind_mailbox(bytes: &mut Vec<u8>, a: &crate::control::Auth, generation: u64) {
+    if a.protocol_version == crate::MAILBOX_VERSION {
+        bytes.extend_from_slice(&generation.to_be_bytes());
+        bytes.extend_from_slice(&a.last_acked_seq.to_be_bytes());
+        bytes.extend_from_slice(&a.mailbox_key);
+        bytes.extend_from_slice(&a.next_mailbox_key);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     // The fixed-nonce test vector is in `tests/vectors.rs` (published in PROTOCOL.md §13). These
     // tests do not depend on the nonce's value, so they use a fresh random one.
+    #[test]
+    fn v2_binds_both_keys_generation_and_ack() {
+        let a = crate::control::Auth {
+            protocol_version: crate::MAILBOX_VERSION,
+            mailbox_key: vec![1; 1216],
+            next_mailbox_key: vec![2; 1216],
+            device_id: vec![1; 16],
+            signature: vec![2; 64],
+            ..Default::default()
+        };
+        a.validate().unwrap();
+        let bound = |a: &crate::control::Auth, generation| {
+            let mut b = vec![];
+            bind_mailbox(&mut b, a, generation);
+            b
+        };
+        let expected = bound(&a, 1);
+        assert_ne!(expected, bound(&a, 2));
+        let mut b = a.clone();
+        b.last_acked_seq = 1;
+        assert_ne!(expected, bound(&b, 1));
+        let mut b = a.clone();
+        b.mailbox_key.fill(3);
+        assert_ne!(expected, bound(&b, 1));
+        let mut b = a.clone();
+        b.next_mailbox_key.fill(3);
+        assert_ne!(expected, bound(&b, 1));
+        b.next_mailbox_key.pop();
+        assert!(b.validate().is_err());
+        let mut legacy = a;
+        legacy.protocol_version = crate::PROTOCOL_VERSION;
+        assert!(legacy.validate().is_err());
+    }
     fn nonce() -> [u8; NONCE_LEN] {
         let mut n = [0u8; NONCE_LEN];
         getrandom::fill(&mut n).unwrap();

@@ -2,7 +2,7 @@
 //! service, the real client and the app's real `SQLCipher` store, compared by what happened, not
 //! by timing.
 //!
-//! The mailbox here is `MemoryMailbox` unless `SONGBIRD_TEST_IGGY` or `SONGBIRD_TEST_SURREALDB`
+//! The mailbox here is `MemoryMailbox` unless `SONGBIRD_TEST_SURREALDB`
 //! is set, as in `invariants.rs`: in memory, these tests say nothing about durability.
 #![allow(
     clippy::unwrap_used,
@@ -331,6 +331,8 @@ async fn an_older_connections_late_auth_does_not_replace_a_newer_one() {
         signature: k.sign(&t).to_vec(),
         last_acked_seq: 0,
         client_version: "raw-test".into(),
+        mailbox_key: vec![],
+        next_mailbox_key: vec![],
         protocol_version: 1,
     });
     poll_fn(|cx| Pin::new(&mut old).poll_ready(cx))

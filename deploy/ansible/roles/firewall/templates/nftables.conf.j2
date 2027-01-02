@@ -29,6 +29,9 @@ table inet songbird {
     tcp dport 443 accept comment "delivery (WSS), api (HTTPS)"
 {% for h in groups['edge'] %}
     ip saddr {{ hostvars[h].private_ip }} ip daddr {{ private_ip }} tcp dport 9211 accept comment "delivery links"
+{% if songbird_router == 'direct' %}
+    ip saddr {{ hostvars[h].private_ip }} ip daddr {{ private_ip }} tcp dport 9213 accept comment "delivery routes"
+{% endif %}
 {% endfor %}
 {% for h in groups.get('worker', []) %}
     ip saddr {{ hostvars[h].private_ip }} ip daddr {{ private_ip }} tcp dport 9212 accept comment "worker to delivery"

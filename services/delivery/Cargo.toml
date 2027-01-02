@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "songbird-delivery"
 path = "src/main.rs"
+required-features = ["compio-ws"]
 
 # WebSocket echo server with the delivery service's exact WebSocket configuration, for the
 # Autobahn conformance suite (`cargo xtask autobahn`). Not deployed.
@@ -33,7 +34,7 @@ songbird-mailbox.workspace = true
 songbird-surreal.workspace = true
 songbird-router.workspace = true
 songbird-runtime.workspace = true
-songbird-link.workspace = true
+songbird-link = { workspace=true, features=["compio-links"] }
 songbird-types.workspace = true
 songbird-accounts.workspace = true
 songbird-send.workspace = true
@@ -48,25 +49,39 @@ futures-sink.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 mimalloc.workspace = true
+tikv-jemallocator = { version = "0.7", optional = true }
 prometheus-client.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 sockudo-ws = { workspace = true, features = ["tokio-runtime"] }
+compio = { version = "0.19.2", default-features = false, features = ["net", "time", "io-uring", "polling", "rustls"], optional = true }
+futures-util = { workspace = true, features = ["async-await-macro", "io"] }
+http = "1"
+httparse = { version = "1", optional = true }
+flume = { version = "0.12", default-features = false, features = ["async"], optional = true }
+futures-rustls = { version = "0.26", default-features = false, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+songbird-mailbox-lock = {path="../../crates/mailbox-lock"}
+rcgen.workspace = true
+songbird-client.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-default = ["private-groups"]
+foundationdb = ["songbird-router/fdb-owners","songbird-mailbox/foundationdb", "compio-ws"]
+compio-ws = ["songbird-accounts/compio-rpc", "songbird-valkey/compio-gate", "songbird-mailbox/compio-rpc", "dep:compio", "dep:httparse", "dep:flume", "songbird-router/compio-links", "dep:futures-rustls", "sockudo-ws/compio-runtime"]
+default = ["private-groups", "compio-ws"]
 private-groups = ["songbird-accounts/private-groups"]
 # Benchmark only: the system allocator in place of mimalloc.
 system-allocator = []
+# Opt-in for the delivery binary and its direct_ws benchmark.
+jemalloc = ["dep:tikv-jemallocator"]
 
 [lints]
 workspace = true

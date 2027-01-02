@@ -42,4 +42,4 @@
   loop: >-
     {{ (songbird_secret_files.values() | list | flatten
         + ['push_public_key', 'moderation_public_key', 'support_public_key',
-           'livekit_api_key', 'iggy_user', 'backup_s3_bucket']) | unique }}
+           'livekit_api_key', 'backup_s3_bucket']) | unique }}

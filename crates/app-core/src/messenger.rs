@@ -424,6 +424,8 @@ pub enum Received {
     /// A contact's presence (online, away, busy, or offline with last seen; §10.5).
     Presence {
         account: [u8; 16],
+        device: [u8; 16],
+        sent_at_ms: u64,
         presence: songbird_content::presence::Presence,
     },
     /// A contact nudged this account (only from the attention class, [`Messenger::receive_attention`]).
@@ -4539,6 +4541,8 @@ impl<N: Net> Messenger<N> {
             }
             Some(Body::Presence(p)) if account != self.local.account => Ok(Received::Presence {
                 account,
+                device: dec.device,
+                sent_at_ms: content.sent_at_ms,
                 presence: p.clone(),
             }),
             Some(Body::Typing(t)) if account != self.local.account => {

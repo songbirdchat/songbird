@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Timed restore drill under load. One delivery node on the registry
-# (SurrealDB) and the Iggy mailbox of the compose stack; steady load with end-to-end delivery
+# (SurrealDB) and a separate development mailbox database of the compose stack; steady load with end-to-end delivery
 # receipts (`songbird-loadgen run --scenario restore`); mid-run the data host is "lost":
 #
 #   1. delivery killed (-9);
 #   2. the registry database removed;
-#   3. the mailbox lost: delivery comes back on a new, empty stream with a new key directory
-#      (from delivery's side indistinguishable from a wiped Iggy volume, without wiping the
+#   3. the mailbox lost: delivery comes back on a new, empty mailbox database
+#      (from delivery's side indistinguishable from a wiped mailbox, without wiping the
 #      shared dev stack);
 #
 # then the restore runbook: `songbird-admin backup restore` from the newest encrypted backup
@@ -33,7 +33,7 @@ OFFLINE=${OFFLINE:-$((DEVICES / 10))}
 EXTRA=(); [ -n "${NO_RESEND:-}" ] && EXTRA=(--no-resend)
 AGE=${AGEDIR:+$AGEDIR/}age; KEYGEN=${AGEDIR:+$AGEDIR/}age-keygen
 B=target/release
-NS=drill; DB=registry; SURREAL=127.0.0.1:47800; IGGY=127.0.0.1:${SB_PORT_IGGY:-47890}
+NS=drill; DB=registry; SURREAL=127.0.0.1:47800
 now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 sql() { curl -s -u "$SURREAL_USER:$SURREAL_PASS" -H "Surreal-NS: $NS" -H "Surreal-DB: $DB" -H "Accept: application/json" "http://$SURREAL/sql" -d "$1"; }
 C=(--addr "$SURREAL" --user "$SURREAL_USER" --namespace "$NS" --database "$DB")
@@ -41,14 +41,12 @@ G=(--confirm "$NS/$DB" --audit-log "$W/admin-audit.jsonl")
 
 rm -rf "$W"; mkdir -p "$W"; chmod 700 "$W"
 umask 077
-printf %s "$IGGY_ROOT_PASSWORD" > "$W/iggy-pass"
 printf %s "$SURREAL_PASS" > "$W/surreal-pass"
-openssl rand -hex 32 > "$W/master-key"; openssl rand -hex 32 > "$W/idem-secret"
+openssl rand -hex 32 > "$W/idem-secret"
 "$KEYGEN" -o "$W/owner.key" 2>/dev/null
 OWNER=$(grep -o 'age1[0-9a-z]*' "$W/owner.key")
 
-conf() { # stream key_dir
-  mkdir -p "$2"
+conf() { # mailbox database
   cat > "$W/delivery.toml" <<CONF
 [common]
 environment = "dev"
@@ -77,17 +75,15 @@ frame_burst = 1000000
 accepts_per_sec = 50000
 accept_burst = 100000
 [delivery.mailbox]
-backend = "iggy"
+backend = "surrealdb"
 max_per_device = 100000
-[delivery.mailbox.iggy]
-addr = "$IGGY"
-user = "$IGGY_ROOT_USERNAME"
-pass = { file = "$W/iggy-pass" }
-stream = "$1"
-partitions = 4
+[delivery.mailbox.surrealdb]
+addr = "127.0.0.1:${SB_PORT_SURREALDB:-47800}"
+host = "localhost"
+user = "$SURREAL_USER"
+pass = { file = "$W/surreal-pass" }
+database = "$1"
 idempotency_secret = { file = "$W/idem-secret" }
-key_dir = "$2"
-master_key = { file = "$W/master-key" }
 CONF
 }
 start() {
@@ -106,7 +102,7 @@ echo "== backup (the timer's job)"
 "$B/songbird-admin" backup run "${C[@]}" --dir "$W/store" --recipient "$OWNER" --age "$AGE" --state "$W/state"
 
 STREAM1="primary$RANDOM"; STREAM2="restore$RANDOM"
-conf "$STREAM1" "$W/keystore-1"; start
+conf "$STREAM1"; start
 echo "== load: $RATE/s for $SECS s over $DEVICES devices ($OFFLINE offline until sending stops); disaster at $AT s"
 "$B/songbird-loadgen" run --addr 127.0.0.1:9291 --seeds "$W/keys/seeds.txt" --scenario restore \
   --secs "$SECS" --rate "$RATE" --size 256 --threads 8 --connect-rate 5000 --settle-secs 60 --offline-recipients "$OFFLINE" ${EXTRA[@]+"${EXTRA[@]}"} \
@@ -121,7 +117,7 @@ echo "disaster at $(date +%T): delivery killed, registry removed, mailbox lost"
 echo "== restore runbook"
 T1=$(now)
 "$B/songbird-admin" backup restore "${C[@]}" "${G[@]}" --dir "$W/store" --identity "$W/owner.key" --age "$AGE" --max-age-hours 24
-conf "$STREAM2" "$W/keystore-2"; start
+conf "$STREAM2"; start
 T2=$(now)
 echo "restore took $(perl -e "printf '%.2f', $T2-$T1") s; outage (RTO measured) $(perl -e "printf '%.2f', $T2-$T0") s"
 

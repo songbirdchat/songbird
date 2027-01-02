@@ -7,7 +7,12 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+compio-gate = ["dep:compio", "dep:flume"]
+
 [dependencies]
+compio = {version="0.19.2",default-features=false,features=["runtime","time","io-uring","polling"], optional=true}
+flume = {version="0.12",default-features=false,features=["async"],optional=true}
 songbird-types.workspace = true
 redis.workspace = true
 serde.workspace = true

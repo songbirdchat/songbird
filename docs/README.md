@@ -5,6 +5,7 @@
 | Build and test a change | [Contributing](../CONTRIBUTING.md) · [Test suites](../tests/README.md) · [Mobile QA](qa/README.md) |
 | Implement a client | [Protocol](PROTOCOL.md) · [Wire codecs](../crates/proto/src/) · [Content schema](../crates/content/proto/content.proto) |
 | Review data exposure | [Threat model](THREAT_MODEL.md) · [Server field inventory](server-fields.toml) · [Security policy](../SECURITY.md) |
+| Judge server latency | [Directory, routing and mailbox measurements](reports/2026-12-30-server-latency.md) |
 | Simulate delivery | [Simulator, website engine and lab](simulation/README.md) · [Latest report](reports/2026-12-26-website-and-simulator.md) |
 | Run a deployment | [Infrastructure](../deploy/README.md) · [Runbooks](RUNBOOKS/README.md) · [Release checks](VERIFY.md) |
 

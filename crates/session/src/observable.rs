@@ -25,6 +25,11 @@ impl<T: Clone + Send + Sync + 'static> Observable<T> {
         self.tx.borrow().clone()
     }
 
+    /// Read a small projection without cloning a chat list or message window.
+    pub(crate) fn project<R>(&self, read: impl FnOnce(&T) -> R) -> R {
+        read(&self.tx.borrow())
+    }
+
     /// Replaces the value and wakes every reader.
     pub fn set(&self, value: T) {
         self.tx.send_replace(value);

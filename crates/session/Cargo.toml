@@ -18,6 +18,7 @@ testflight-kt = ["songbird-app-core/testflight-kt"]
 dev-tls = []
 
 [dependencies]
+songbird-mailbox-lock = { path = "../mailbox-lock" }
 # Decode user-selected files off the UI thread. Only bounded mono PCM leaves the importer.
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "wav", "pcm", "mp3"] }
 # What carries over unchanged: the store, the Messenger, MLS, the ratchets and the

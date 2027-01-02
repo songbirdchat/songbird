@@ -9,10 +9,13 @@
 //!   The client verifies the server's certificate for the owner's name.
 //! - **Framing.** `len u32 | kind u8 | id u64 | payload`, bounded by [`MAX_FRAME`] before any
 //!   allocation. Requests are multiplexed by id on one connection; the server answers each in
-//!   its own task, so a slow request does not hold the others.
+//!   its own task unless the answer is ready at once, so a request that waits does not hold the
+//!   others.
 //! - **No identifiers in logs** (invariant 6): errors are counted and logged without peers or
 //!   payloads.
 
+#[cfg(feature = "compio-links")]
+pub mod completion;
 pub mod devices;
 
 use std::collections::HashMap;
@@ -24,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::{Buf as _, BufMut as _, Bytes, BytesMut};
+use futures_util::FutureExt as _;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::WebPkiClientVerifier;
@@ -35,6 +39,9 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 /// Largest frame accepted (checked before allocating).
 pub const MAX_FRAME: usize = 32 << 20;
+
+/// Most bytes gathered for one write (one TLS record holds 16 KiB).
+const WRITE_BATCH: usize = 16 << 10;
 
 const KIND_HELLO: u8 = 0;
 const KIND_REQUEST: u8 = 1;
@@ -297,9 +304,22 @@ async fn serve_conn(
         if kind != KIND_REQUEST {
             break;
         }
-        let (handler, out, stats) = (Arc::clone(&handler), out_tx.clone(), Arc::clone(stats));
+        // Called here, awaited there: what a handler does before its future is polled happens in
+        // the order the requests came.
+        let mut answer = handler(payload);
+        // One that is ready needs no task.
+        if let Some(resp) = (&mut answer).now_or_never() {
+            stats.served.fetch_add(1, Ordering::Relaxed);
+            if let Some(f) = frame(KIND_RESPONSE, id, &resp)
+                && out_tx.send(f).await.is_err()
+            {
+                break;
+            }
+            continue;
+        }
+        let (out, stats) = (out_tx.clone(), Arc::clone(stats));
         tokio::spawn(async move {
-            let resp = handler(payload).await;
+            let resp = answer.await;
             stats.served.fetch_add(1, Ordering::Relaxed);
             if let Some(f) = frame(KIND_RESPONSE, id, &resp) {
                 let _ = out.send(f).await;
@@ -311,20 +331,33 @@ async fn serve_conn(
     true
 }
 
+/// Writes what is queued in as few writes as possible: each one costs a TLS record and a system
+/// call.
 async fn write_loop<W: AsyncWrite + Unpin>(mut wr: W, mut rx: mpsc::Receiver<Bytes>) {
-    while let Some(f) = rx.recv().await {
-        if wr.write_all(&f).await.is_err() {
-            return;
-        }
-        // Batch what is queued before flushing.
-        while let Ok(more) = rx.try_recv() {
-            if wr.write_all(&more).await.is_err() {
-                return;
+    let mut batch = BytesMut::with_capacity(WRITE_BATCH);
+    while let Some(first) = rx.recv().await {
+        let mut next = Some(first);
+        while let Some(f) = next {
+            if batch.len() + f.len() > WRITE_BATCH && !batch.is_empty() {
+                if wr.write_all(&batch).await.is_err() {
+                    return;
+                }
+                batch.clear();
             }
+            if f.len() > WRITE_BATCH {
+                // Not worth copying.
+                if wr.write_all(&f).await.is_err() {
+                    return;
+                }
+            } else {
+                batch.extend_from_slice(&f);
+            }
+            next = rx.try_recv().ok();
         }
-        if wr.flush().await.is_err() {
+        if wr.write_all(&batch).await.is_err() || wr.flush().await.is_err() {
             return;
         }
+        batch.clear();
     }
 }
 
@@ -425,6 +458,12 @@ impl LinkClient {
         let conn = self.connect().await?;
         *c = Some(Arc::clone(&conn));
         Ok(conn)
+    }
+
+    /// Drops the connection: the next request opens a new one. For a peer that stopped answering
+    /// on a connection that still looks open.
+    pub async fn disconnect(&self) {
+        *self.conn.lock().await = None;
     }
 
     /// Sends a request and waits up to `timeout` for its response.

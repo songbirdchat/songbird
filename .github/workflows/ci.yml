@@ -339,7 +339,7 @@ jobs:
         run: |
           python3 scripts/test_ci_compose_ports.py
           python3 scripts/ci_compose_ports.py >> "$GITHUB_ENV"
-      - name: start SurrealDB, Iggy, valkey-hot, valkey-jobs, RustFS, WebDAV, LiveKit and wait for health
+      - name: start SurrealDB, valkey-hot, valkey-jobs, RustFS, WebDAV, LiveKit and wait for health
         run: cargo xtask compose up
       - run: cargo xtask compose ps
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -358,10 +358,6 @@ jobs:
           export SONGBIRD_TEST_SURREALDB_USER="$SURREAL_USER"
           export SONGBIRD_TEST_SURREALDB_PASS="$SURREAL_PASS"
           export SONGBIRD_REQUIRE_SURREALDB=1
-          export SONGBIRD_TEST_IGGY="127.0.0.1:${SB_PORT_IGGY:-47890}"
-          export SONGBIRD_TEST_IGGY_USER="$IGGY_ROOT_USERNAME"
-          export SONGBIRD_TEST_IGGY_PASS="$IGGY_ROOT_PASSWORD"
-          export SONGBIRD_REQUIRE_IGGY=1
           # Routing and cluster leases use a Valkey without persistence: valkey-hot.
           export SONGBIRD_TEST_VALKEY="redis://:${VALKEY_HOT_PASSWORD}@127.0.0.1:${SB_PORT_VALKEY_HOT:-47379}/"
           export SONGBIRD_REQUIRE_VALKEY=1
@@ -447,7 +443,7 @@ jobs:
         run: |
           python3 scripts/test_ci_compose_ports.py
           python3 scripts/ci_compose_ports.py >> "$GITHUB_ENV"
-      - name: start SurrealDB, Iggy, valkey-hot, valkey-jobs, RustFS, LiveKit and wait for health
+      - name: start SurrealDB, valkey-hot, valkey-jobs, RustFS, LiveKit and wait for health
         run: cargo xtask compose up
       - name: the api and delivery servers the cores talk to
         run: |
@@ -462,9 +458,6 @@ jobs:
           export SONGBIRD_TEST_SURREALDB="127.0.0.1:${SB_PORT_SURREALDB:-47800}"
           export SONGBIRD_TEST_SURREALDB_USER="$SURREAL_USER"
           export SONGBIRD_TEST_SURREALDB_PASS="$SURREAL_PASS"
-          export SONGBIRD_TEST_IGGY="127.0.0.1:${SB_PORT_IGGY:-47890}"
-          export SONGBIRD_TEST_IGGY_USER="$IGGY_ROOT_USERNAME"
-          export SONGBIRD_TEST_IGGY_PASS="$IGGY_ROOT_PASSWORD"
           export SONGBIRD_TEST_VALKEY="redis://:${VALKEY_HOT_PASSWORD}@127.0.0.1:${SB_PORT_VALKEY_HOT:-47379}/"
           export SONGBIRD_TEST_VALKEY_JOBS="redis://:${VALKEY_JOBS_PASSWORD}@127.0.0.1:${SB_PORT_VALKEY_JOBS:-47380}/"
           export SONGBIRD_TEST_RUSTFS="127.0.0.1:${SB_PORT_RUSTFS:-47900}"

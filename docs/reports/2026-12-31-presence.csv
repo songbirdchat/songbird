@@ -1,0 +1,85 @@
+case,run,n,p50_us,p95_us,p99_us,max_us
+attach owners=false,1,96,48,75,216,216
+serial width=2 cold=false,1,800,63,98,119,188
+batch owners=false width=2 cold=false,1,800,37,65,78,139
+reconnect owners=false width=2 cold=false,1,162,39,53,62,92
+serial width=32 cold=false,1,800,931,1135,1297,1997
+batch owners=false width=32 cold=false,1,800,100,130,171,1049
+reconnect owners=false width=32 cold=false,1,162,47,66,81,87
+serial width=192 cold=false,1,800,5452,6355,7432,9599
+batch owners=false width=192 cold=false,1,800,545,686,779,933
+reconnect owners=false width=192 cold=false,1,162,56,74,99,138
+serial width=192 cold=true,1,800,5415,6225,6758,7861
+batch owners=false width=192 cold=true,1,800,542,674,761,973
+reconnect owners=false width=192 cold=true,1,162,56,83,104,108
+attach owners=true,1,96,36,75,129,129
+batch owners=true width=2 cold=false,1,800,35,68,95,124
+reconnect owners=true width=2 cold=false,1,162,36,60,77,82
+batch owners=true width=32 cold=false,1,800,68,89,115,155
+reconnect owners=true width=32 cold=false,1,162,33,50,70,73
+batch owners=true width=192 cold=false,1,800,152,188,232,300
+reconnect owners=true width=192 cold=false,1,162,37,51,63,74
+batch owners=true width=192 cold=true,1,800,936,1099,1437,4149
+reconnect owners=true width=192 cold=true,1,162,48,65,71,85
+shared=false size=256 logical_bytes_per_send=52154,1,64,5143,352675,574970,574970
+shared=true size=256 logical_bytes_per_send=35800,1,64,5607,331619,391690,391690
+shared=false size=4096 logical_bytes_per_send=543674,1,64,8241,327246,335702,335702
+shared=true size=4096 logical_bytes_per_send=39640,1,64,119325,325422,340122,340122
+shared=false size=16384 logical_bytes_per_send=2116538,1,64,15406,18130,22426,22426
+shared=true size=16384 logical_bytes_per_send=51928,1,64,8696,196638,222657,222657
+attach owners=true,2,96,40,175,331,331
+batch owners=true width=2 cold=false,2,800,39,75,102,120
+reconnect owners=true width=2 cold=false,2,162,38,64,80,101
+batch owners=true width=32 cold=false,2,800,82,124,148,221
+reconnect owners=true width=32 cold=false,2,162,40,58,78,92
+batch owners=true width=192 cold=false,2,800,172,219,243,284
+reconnect owners=true width=192 cold=false,2,162,44,67,78,84
+batch owners=true width=192 cold=true,2,800,960,1431,2615,4807
+reconnect owners=true width=192 cold=true,2,162,52,78,101,101
+attach owners=false,2,96,38,62,193,193
+serial width=2 cold=false,2,800,79,118,133,184
+batch owners=false width=2 cold=false,2,800,46,78,90,141
+reconnect owners=false width=2 cold=false,2,162,33,41,45,49
+serial width=32 cold=false,2,800,933,1127,1339,1931
+batch owners=false width=32 cold=false,2,800,101,140,168,315
+reconnect owners=false width=32 cold=false,2,162,48,68,88,93
+serial width=192 cold=false,2,800,5530,6709,7618,8392
+batch owners=false width=192 cold=false,2,800,557,714,924,1549
+reconnect owners=false width=192 cold=false,2,162,59,85,100,113
+serial width=192 cold=true,2,800,5480,6195,6714,7579
+batch owners=false width=192 cold=true,2,800,547,677,744,1123
+reconnect owners=false width=192 cold=true,2,162,58,84,101,109
+attach owners=false,3,96,29,53,130,130
+serial width=2 cold=false,3,800,73,115,130,179
+batch owners=false width=2 cold=false,3,800,43,71,91,185
+reconnect owners=false width=2 cold=false,3,162,37,62,88,110
+serial width=32 cold=false,3,800,935,1163,1363,1918
+batch owners=false width=32 cold=false,3,800,100,152,190,316
+reconnect owners=false width=32 cold=false,3,162,49,67,89,95
+serial width=192 cold=false,3,800,5535,6292,6661,7802
+batch owners=false width=192 cold=false,3,800,550,683,763,974
+reconnect owners=false width=192 cold=false,3,162,60,83,97,98
+serial width=192 cold=true,3,800,5684,6514,8020,11542
+batch owners=false width=192 cold=true,3,800,567,713,914,1372
+reconnect owners=false width=192 cold=true,3,162,61,78,88,89
+attach owners=true,3,96,39,113,210,210
+batch owners=true width=2 cold=false,3,800,37,71,91,133
+reconnect owners=true width=2 cold=false,3,162,37,59,78,83
+batch owners=true width=32 cold=false,3,800,83,115,130,166
+reconnect owners=true width=32 cold=false,3,162,40,66,89,92
+batch owners=true width=192 cold=false,3,800,173,217,241,317
+reconnect owners=true width=192 cold=false,3,162,45,63,79,83
+batch owners=true width=192 cold=true,3,800,939,1139,1384,4586
+reconnect owners=true width=192 cold=true,3,162,52,72,83,95
+shared=false size=256 logical_bytes_per_send=52154,2,64,10683,401554,728692,728692
+shared=true size=256 logical_bytes_per_send=35800,2,64,4442,324357,395026,395026
+shared=false size=4096 logical_bytes_per_send=543674,2,64,5857,303699,400418,400418
+shared=true size=4096 logical_bytes_per_send=39640,2,64,75435,398436,412226,412226
+shared=false size=16384 logical_bytes_per_send=2116538,2,64,15299,25084,297850,297850
+shared=true size=16384 logical_bytes_per_send=51928,2,64,8349,258466,424542,424542
+shared=false size=256 logical_bytes_per_send=52154,3,64,3461,3809,8006,8006
+shared=true size=256 logical_bytes_per_send=35800,3,64,4018,4585,12319,12319
+shared=false size=4096 logical_bytes_per_send=543674,3,64,5092,8963,13325,13325
+shared=true size=4096 logical_bytes_per_send=39640,3,64,4543,6134,240470,240470
+shared=false size=16384 logical_bytes_per_send=2116538,3,64,15762,22953,245399,245399
+shared=true size=16384 logical_bytes_per_send=51928,3,64,8321,156850,202695,202695

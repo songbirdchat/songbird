@@ -164,7 +164,8 @@ async fn stack(people: usize) -> Option<Stack> {
     cfg.listen = "127.0.0.1:0".parse().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
-        Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))).with_access(access),
+        Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account)))
+            .with_access(access),
         Arc::clone(&mailbox),
         Arc::clone(&router),
         DeliveryMetrics::default(),

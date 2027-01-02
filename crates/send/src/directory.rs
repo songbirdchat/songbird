@@ -1,24 +1,38 @@
 //! Device directory: which devices exist, which account each belongs to, and their
 //! authentication keys.
 //!
-//! Loaded from the account registry in SurrealDB and reloaded whenever its version
-//! changes ([`LiveDirectory`]: readers take no lock), or from a static file (development and CI
+//! Loaded from the account registry in SurrealDB and patched with what changed there
+//! ([`LiveDirectory`]: readers take no lock), or read from a static file (development and CI
 //! only; refused in staging and production by configuration validation).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use serde::Deserialize;
+use songbird_accounts::blocks::AccessRow;
+use songbird_accounts::{DirectoryRow, DirectoryStep, Registry, RegistryError};
 use songbird_proto::PUBLIC_KEY_LEN;
 use songbird_types::{AccountId, DeviceId};
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
+
+use crate::shards::Shards;
 
 /// Largest directory file accepted (checked before reading).
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Above this many recipients the device-list check uses hash sets instead of linear scans.
 const LINEAR_MAX: usize = 32;
+
+/// Shortest time between two registry reads prompted by notices: a burst of changes is read
+/// together, and a flood of notices cannot become a flood of queries. A lone change waits for
+/// nothing.
+const NOTICE_GAP: Duration = Duration::from_millis(5);
 
 /// Directory loading errors. Never echo file contents.
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +72,24 @@ struct Entry {
 struct Device {
     key: [u8; PUBLIC_KEY_LEN],
     account: AccountId,
+    listing: Listing,
+}
+
+/// Whether an account's signed list names a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    /// Senders encrypt to it.
+    Listed,
+    /// Linked, not in the list yet: it authenticates, but no sender is asked to encrypt to it
+    /// and a send addressing it is refused as extra.
+    Pending,
+}
+
+/// An account's devices.
+#[derive(Clone, Default)]
+struct Members {
+    listed: Vec<DeviceId>,
+    pending: Vec<DeviceId>,
 }
 
 /// The sender's view of some accounts' devices is out of date (`SendResult` status 2).
@@ -96,18 +128,30 @@ impl Access {
     };
 }
 
-/// Known devices, their accounts and Ed25519 authentication public keys.
-#[derive(Default)]
+impl From<AccessRow> for Access {
+    fn from(r: AccessRow) -> Self {
+        Self {
+            key: r.key,
+            open: r.open,
+            requests_off: r.requests_off,
+            groups_contacts: r.groups_contacts,
+            approval_key: r.approval_key,
+        }
+    }
+}
+
+/// Known devices, their accounts and Ed25519 authentication public keys. A clone shares
+/// everything it does not change.
+#[derive(Clone, Default)]
 pub struct Directory {
-    devices: HashMap<DeviceId, Device>,
-    accounts: HashMap<AccountId, Vec<DeviceId>>,
+    devices: Shards<DeviceId, Device>,
+    accounts: Shards<AccountId, Members>,
     /// Accounts' send settings (from their profiles and request policy).
-    access: HashMap<AccountId, Access>,
+    access: Shards<AccountId, Access>,
     /// For an account with no entry: open in a static directory, closed from the registry.
     default_access: Access,
-    /// Linked devices not yet in their account's signed list: they authenticate, but
-    /// no sender is asked to encrypt to them and a send addressing one is refused as extra.
-    pending: HashSet<DeviceId>,
+    /// The registry version this reflects at least (0: not from the registry).
+    version: i64,
 }
 
 impl std::fmt::Debug for Directory {
@@ -115,9 +159,9 @@ impl std::fmt::Debug for Directory {
         f.debug_struct("Directory")
             .field("devices", &self.devices.len())
             .field("accounts", &self.accounts.len())
-            .field("pending", &self.pending.len())
             .field("access", &self.access.len())
             .field("default_access", &self.default_access)
+            .field("version", &self.version)
             .finish()
     }
 }
@@ -165,7 +209,7 @@ impl Directory {
             };
             entries.push((id, key, account));
         }
-        let mut dir = Self::from_entries(entries.iter().copied());
+        let dir = Self::from_accounts(entries.iter().copied());
         if dir.devices.len() != entries.len() {
             // A duplicate device ID: report the first repeat.
             let mut seen = HashSet::new();
@@ -175,31 +219,54 @@ impl Directory {
                 .unwrap_or(0);
             return Err(DirectoryError::Entry(i));
         }
-        dir.accounts.values_mut().for_each(|v| v.sort_unstable());
         Ok(dir)
     }
 
-    /// A static directory: every account open (development, CI and tests only; refused in
-    /// staging and production by configuration validation).
-    fn from_entries(
-        entries: impl IntoIterator<Item = (DeviceId, [u8; PUBLIC_KEY_LEN], AccountId)>,
-    ) -> Self {
-        let mut dir = Self {
-            default_access: Access::OPEN,
-            ..Self::default()
-        };
-        for (id, key, account) in entries {
-            if dir.devices.insert(id, Device { key, account }).is_none() {
-                dir.accounts.entry(account).or_default().push(id);
+    fn insert(&mut self, id: DeviceId, device: Device) {
+        self.devices.insert(id, device);
+        if let Some(members) = self.accounts.entry(device.account) {
+            let list = match device.listing {
+                Listing::Listed => &mut members.listed,
+                Listing::Pending => &mut members.pending,
+            };
+            // Kept in order, each once.
+            if let Err(at) = list.binary_search(&id) {
+                list.insert(at, id);
             }
         }
-        dir
+    }
+
+    fn insert_row(&mut self, r: DirectoryRow) {
+        let listing = if r.pending {
+            Listing::Pending
+        } else {
+            Listing::Listed
+        };
+        self.insert(
+            r.device,
+            Device {
+                key: r.key,
+                account: r.account,
+                listing,
+            },
+        );
+    }
+
+    /// Forgets an account: its devices and its send settings.
+    fn remove_account(&mut self, account: &AccountId) {
+        self.access.remove(account);
+        let Some(members) = self.accounts.remove(account) else {
+            return;
+        };
+        for d in members.listed.iter().chain(&members.pending) {
+            self.devices.remove(d);
+        }
     }
 
     /// Builds a directory where every device is an account of its own (tests, load generator).
     #[must_use]
     pub fn from_keys(keys: impl IntoIterator<Item = (DeviceId, [u8; PUBLIC_KEY_LEN])>) -> Self {
-        Self::from_entries(keys.into_iter().map(|(d, k)| (d, k, own_account(&d))))
+        Self::from_accounts(keys.into_iter().map(|(d, k)| (d, k, own_account(&d))))
     }
 
     /// Sets accounts' send settings; an account without one is closed (no key, requests
@@ -207,7 +274,10 @@ impl Directory {
     #[must_use]
     pub fn with_access(mut self, rows: impl IntoIterator<Item = (AccountId, Access)>) -> Self {
         self.default_access = Access::default();
-        self.access = rows.into_iter().collect();
+        self.access = Shards::default();
+        for (account, access) in rows {
+            self.access.insert(account, access);
+        }
         self
     }
 
@@ -220,13 +290,26 @@ impl Directory {
             .unwrap_or(self.default_access)
     }
 
-    /// Builds a directory with explicit accounts (tests).
+    /// Builds a directory with explicit accounts, every one open (static files and tests only;
+    /// refused in staging and production by configuration validation).
     #[must_use]
     pub fn from_accounts(
         entries: impl IntoIterator<Item = (DeviceId, [u8; PUBLIC_KEY_LEN], AccountId)>,
     ) -> Self {
-        let mut dir = Self::from_entries(entries);
-        dir.accounts.values_mut().for_each(|v| v.sort_unstable());
+        let mut dir = Self {
+            default_access: Access::OPEN,
+            ..Self::default()
+        };
+        for (id, key, account) in entries {
+            dir.insert(
+                id,
+                Device {
+                    key,
+                    account,
+                    listing: Listing::Listed,
+                },
+            );
+        }
         dir
     }
 
@@ -234,13 +317,20 @@ impl Directory {
     /// still authenticate, but leave their account's recipient set. Unknown IDs are ignored.
     #[must_use]
     pub fn with_pending(mut self, pending: impl IntoIterator<Item = DeviceId>) -> Self {
-        for d in pending {
-            if let Some(dev) = self.devices.get(&d) {
-                if let Some(list) = self.accounts.get_mut(&dev.account) {
-                    list.retain(|x| *x != d);
-                }
-                self.pending.insert(d);
+        for id in pending {
+            let Some(device) = self.devices.get(&id).copied() else {
+                continue;
+            };
+            if let Some(members) = self.accounts.entry(device.account) {
+                members.listed.retain(|x| *x != id);
             }
+            self.insert(
+                id,
+                Device {
+                    listing: Listing::Pending,
+                    ..device
+                },
+            );
         }
         self
     }
@@ -249,31 +339,55 @@ impl Directory {
     ///
     /// # Errors
     /// The registry failed.
-    pub async fn from_registry(
-        registry: &songbird_accounts::Registry,
-    ) -> Result<Self, songbird_accounts::RegistryError> {
+    pub async fn from_registry(registry: &Registry) -> Result<Self, RegistryError> {
+        // The version first: whatever changes while the rest is read is read again as a change
+        // since that version.
+        let version = registry.directory_version().await?;
         // One query for devices and pending flags, so a device removed in between is never loaded
-        // as a recipient. Access settings are a second query: a profile changed in between is
-        // picked up by the next reload (its version bump).
-        let rows = registry.load_directory_full().await?;
+        // as a recipient.
+        let rows = registry.load_directory().await?;
         let access = registry.load_access().await?;
-        let pending: Vec<DeviceId> = rows.iter().filter(|r| r.3).map(|r| r.0).collect();
-        Ok(
-            Self::from_accounts(rows.into_iter().map(|(d, a, k, _)| (d, k, a)))
-                .with_pending(pending)
-                .with_access(access.into_iter().map(|r| {
-                    (
-                        r.account,
-                        Access {
-                            key: r.key,
-                            open: r.open,
-                            requests_off: r.requests_off,
-                            groups_contacts: r.groups_contacts,
-                            approval_key: r.approval_key,
-                        },
-                    )
-                })),
-        )
+        let mut dir = Self {
+            version,
+            ..Self::default()
+        };
+        for r in rows {
+            dir.insert_row(r);
+        }
+        for r in access {
+            dir.access.insert(r.account, r.into());
+        }
+        Ok(dir)
+    }
+
+    /// This directory at registry version `version`, where `accounts` changed and have exactly
+    /// `devices` and `access` now.
+    #[must_use]
+    pub fn patched(
+        &self,
+        version: i64,
+        accounts: &[AccountId],
+        devices: impl IntoIterator<Item = DirectoryRow>,
+        access: impl IntoIterator<Item = AccessRow>,
+    ) -> Self {
+        let mut next = self.clone();
+        next.version = version;
+        for a in accounts {
+            next.remove_account(a);
+        }
+        for r in devices {
+            next.insert_row(r);
+        }
+        for r in access {
+            next.access.insert(r.account, r.into());
+        }
+        next
+    }
+
+    /// The registry version this directory reflects at least (0: not from the registry).
+    #[must_use]
+    pub const fn version(&self) -> i64 {
+        self.version
     }
 
     /// Number of devices.
@@ -291,7 +405,7 @@ impl Directory {
     /// Whether `device` exists.
     #[must_use]
     pub fn contains(&self, device: &DeviceId) -> bool {
-        self.devices.contains_key(device)
+        self.devices.get(device).is_some()
     }
 
     /// The account `device` belongs to.
@@ -304,10 +418,10 @@ impl Directory {
     /// still pending device (groups admit listed devices only).
     #[must_use]
     pub fn listed_account(&self, device: &DeviceId) -> Option<AccountId> {
-        if self.pending.contains(device) {
-            return None;
-        }
-        self.account_of(device)
+        self.devices
+            .get(device)
+            .filter(|d| d.listing == Listing::Listed)
+            .map(|d| d.account)
     }
 
     /// The devices of `account` its signed list vouches for (pending ones left out): who a call
@@ -319,8 +433,7 @@ impl Directory {
         self.accounts
             .get(account)
             .into_iter()
-            .flatten()
-            .filter(|d| !self.pending.contains(*d))
+            .flat_map(|m| &m.listed)
             .copied()
     }
 
@@ -356,9 +469,8 @@ impl Directory {
         let mut accounts = SmallAccounts::default();
         for r in recipients {
             match self.devices.get(r) {
-                None => m.extra.push(*r),
-                Some(_) if self.pending.contains(r) => m.extra.push(*r),
-                Some(d) => accounts.insert(d.account),
+                Some(d) if d.listing == Listing::Listed => accounts.insert(d.account),
+                _ => m.extra.push(*r),
             }
         }
         let set: Option<HashSet<&DeviceId>> =
@@ -368,7 +480,7 @@ impl Directory {
             None => recipients.contains(d),
         };
         for a in accounts.iter() {
-            for d in self.accounts.get(a).map(Vec::as_slice).unwrap_or_default() {
+            for d in self.accounts.get(a).into_iter().flat_map(|x| &x.listed) {
                 if d != sender && !addressed(d) {
                     m.missing.push(*d);
                 }
@@ -382,17 +494,20 @@ impl Directory {
     }
 }
 
-/// The directory sessions read, swapped whole when the registry changes. Readers take no lock
+/// The directory sessions read, swapped when the registry changes. Readers take no lock
 /// (`arc-swap`): authentication and the device-list check load the current snapshot.
 #[derive(Debug)]
 pub struct LiveDirectory {
     current: arc_swap::ArcSwap<Directory>,
+    /// Another node may have changed the registry.
+    notice: Notify,
 }
 
 impl From<Directory> for LiveDirectory {
     fn from(d: Directory) -> Self {
         Self {
             current: arc_swap::ArcSwap::from_pointee(d),
+            notice: Notify::new(),
         }
     }
 }
@@ -401,64 +516,93 @@ impl LiveDirectory {
     /// The current snapshot, owned (off the hot path: an `Arc` to keep across `await`s or
     /// threads).
     #[must_use]
-    pub fn snapshot(&self) -> std::sync::Arc<Directory> {
+    pub fn snapshot(&self) -> Arc<Directory> {
         self.current.load_full()
     }
 
     /// The current snapshot.
-    pub fn load(&self) -> arc_swap::Guard<std::sync::Arc<Directory>> {
+    pub fn load(&self) -> arc_swap::Guard<Arc<Directory>> {
         self.current.load()
     }
 
     /// Replaces the snapshot.
     pub fn store(&self, d: Directory) {
-        self.current.store(std::sync::Arc::new(d));
+        self.current.store(Arc::new(d));
+    }
+
+    /// Says the registry may have changed: its follower ([`follow_registry`]) looks now instead
+    /// of at its next poll. Never waits, and notices that arrive together count as one.
+    pub fn notice(&self) {
+        self.notice.notify_one();
     }
 }
 
-/// Keeps a [`LiveDirectory`] and the store generation in step with the registry: polls them
-/// every `every` and reloads the directory on a change. A failed poll keeps the last snapshot (sessions keep working; a
-/// deleted device stays authenticated until the registry is back, which the runbook covers).
+/// Keeps a [`LiveDirectory`] and the store generation in step with the registry until `stop`.
+///
+/// It looks as soon as this process changes the registry or [`LiveDirectory::notice`] says
+/// another did, and every `every` regardless, so a lost notice delays a change and never hides
+/// it. Each look reads only what changed; the directory is loaded whole when the registry's
+/// change log does not reach back far enough or the store generation moved (a restore). A failed
+/// look keeps the last snapshot (sessions keep working; a deleted device stays authenticated
+/// until the registry is back, which the runbook covers).
 pub async fn follow_registry(
-    registry: std::sync::Arc<songbird_accounts::Registry>,
-    live: std::sync::Arc<LiveDirectory>,
-    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    mut version: i64,
-    every: std::time::Duration,
-    mut stop: tokio::sync::watch::Receiver<bool>,
+    registry: Arc<Registry>,
+    live: Arc<LiveDirectory>,
+    generation: Arc<AtomicU64>,
+    every: Duration,
+    mut stop: watch::Receiver<bool>,
 ) {
+    let mut here = registry.directory_changed_here();
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_look = Instant::now();
+    // The restore this follower has seen, apart from `generation`, which others raise too.
+    let mut seen_generation = None;
     loop {
         tokio::select! {
             _ = tick.tick() => {}
+            // Never an error: `registry` holds the sender.
+            _ = here.changed() => tokio::time::sleep_until(last_look + NOTICE_GAP).await,
+            () = live.notice.notified() => {
+                tokio::time::sleep_until(last_look + NOTICE_GAP).await;
+            }
             _ = stop.changed() => return,
         }
-        // The store generation: it only ever grows.
-        match registry.store_generation().await {
+        // Changes up to here are in what is read next.
+        here.mark_unchanged();
+        last_look = Instant::now();
+        match look(&registry, &live, &mut seen_generation).await {
             Ok(g) => {
-                generation.fetch_max(g, std::sync::atomic::Ordering::AcqRel);
+                // It only ever grows.
+                generation.fetch_max(g, Ordering::AcqRel);
             }
-            Err(e) => tracing::warn!(error = %e, "store generation poll failed"),
-        }
-        let v = match registry.directory_version().await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(error = %e, "directory version poll failed");
-                continue;
-            }
-        };
-        if v == version {
-            continue;
-        }
-        match Directory::from_registry(&registry).await {
-            Ok(d) => {
-                live.store(d);
-                version = v;
-            }
-            Err(e) => tracing::warn!(error = %e, "directory reload failed"),
+            Err(e) => tracing::warn!(error = %e, "directory poll failed"),
         }
     }
+}
+
+/// One look at the registry; answers its store generation.
+async fn look(
+    registry: &Registry,
+    live: &LiveDirectory,
+    seen_generation: &mut Option<u64>,
+) -> Result<u64, RegistryError> {
+    let current = live.snapshot();
+    let poll = registry.directory_changes(current.version()).await?;
+    let restored = seen_generation.is_some_and(|g| g != poll.generation);
+    match poll.step {
+        // A restored registry may have reached the same version by other changes.
+        _ if restored => live.store(Directory::from_registry(registry).await?),
+        DirectoryStep::Unchanged => {}
+        DirectoryStep::Changed {
+            accounts,
+            devices,
+            access,
+        } => live.store(current.patched(poll.version, &accounts, devices, access)),
+        DirectoryStep::Unknown => live.store(Directory::from_registry(registry).await?),
+    }
+    *seen_generation = Some(poll.generation);
+    Ok(poll.generation)
 }
 
 /// A set of accounts, inline up to [`SmallAccounts::INLINE`] (no allocation for an ordinary send).
@@ -587,5 +731,64 @@ mod tests {
         assert_eq!(m.missing, Vec::<DeviceId>::new());
         // The pending device itself may send to its account's listed devices.
         assert_eq!(dir.check_devices(&dev(4), &[dev(3)]), Ok(()));
+    }
+
+    fn row(device: DeviceId, account: AccountId, pending: bool) -> DirectoryRow {
+        DirectoryRow {
+            device,
+            account,
+            key: [9; 32],
+            pending,
+        }
+    }
+
+    fn access(account: AccountId, requests_off: bool) -> AccessRow {
+        AccessRow {
+            account,
+            key: Some([1; 16]),
+            open: false,
+            requests_off,
+            groups_contacts: false,
+            approval_key: None,
+        }
+    }
+
+    #[test]
+    fn a_patch_replaces_exactly_the_changed_accounts() {
+        let [alice, bob, carol] = [0xA, 0xB, 0xC].map(|b| AccountId::from_bytes([b; 16]));
+        let before = Directory::default().patched(
+            1,
+            &[],
+            [
+                row(dev(1), alice, false),
+                row(dev(3), bob, false),
+                row(dev(4), bob, true),
+                row(dev(5), carol, false),
+            ],
+            [
+                access(alice, false),
+                access(bob, false),
+                access(carol, false),
+            ],
+        );
+        // Bob's device 4 got listed, 3 was removed and 6 linked; Carol deleted her account.
+        let after = before.patched(
+            4,
+            &[bob, carol],
+            [row(dev(4), bob, false), row(dev(6), bob, true)],
+            [access(bob, true)],
+        );
+        assert_eq!(after.version(), 4);
+        assert_eq!(after.listed_devices(&bob).collect::<Vec<_>>(), [dev(4)]);
+        assert_eq!(after.listed_account(&dev(6)), None);
+        assert!(after.contains(&dev(6)), "pending, but it authenticates");
+        assert!(!after.contains(&dev(3)) && !after.contains(&dev(5)));
+        assert!(after.access(&bob).requests_off);
+        assert_eq!(after.access(&carol), Access::default(), "closed");
+        assert_eq!(after.len(), 3);
+        // Alice is untouched, and a reader of the older snapshot sees what it saw.
+        assert_eq!(after.account_of(&dev(1)), Some(alice));
+        assert_eq!(before.listed_devices(&bob).collect::<Vec<_>>(), [dev(3)]);
+        assert!(before.contains(&dev(5)));
     }
 }

@@ -465,7 +465,7 @@ mod tests {
     }
 
     proptest! {
-        /// Any interleaving of stores and acks keeps fetch_after strictly ascending and above
+        /// Any interleaving of stores and acks keeps `fetch_after` strictly ascending and above
         /// the last ack, and every stored seq is fetched exactly once until acknowledged.
         #[test]
         fn fetch_is_ordered_and_complete(ops in proptest::collection::vec((any::<bool>(), 0u64..20), 1..60)) {

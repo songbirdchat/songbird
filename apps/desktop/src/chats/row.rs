@@ -87,6 +87,9 @@ fn presence_of(chat: &ChatItem, cx: &App) -> Option<Presence> {
     if chat.kind != ChatKind::Direct {
         return None;
     }
+    if !chat.blocked && !chat.request && !chat.locked {
+        core(cx).note_visible_contact(chat.id);
+    }
     app_model(cx)
         .read(cx)
         .presence
