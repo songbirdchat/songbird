@@ -6,37 +6,21 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use super::offer::{Endpoint, Offer, Rejection};
 use axum::{
     Router,
     extract::FromRequestParts,
-    http::{
-        HeaderMap, HeaderValue, Method, StatusCode, Version,
-        header::{self, HeaderName},
-        request::Parts,
-    },
+    http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::get,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use sockudo_ws::{Role, WebSocketStream, handshake};
+use sockudo_ws::{Role, WebSocketStream};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower_service::Service as _;
 
-/// Largest upgrade request accepted (the same bound `sockudo-ws` applies).
-pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
-
-/// Why an upgrade failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpgradeError {
-    /// No complete request within the timeout.
-    Timeout,
-    /// The peer went away or the socket failed.
-    Io,
-    /// Answered with this HTTP status and closed.
-    Rejected(u16),
-}
+use super::{MAX_REQUEST_BYTES, UpgradeError};
 
 // One request per socket. The outer deadline also bounds the response flush.
 static HTTP: LazyLock<http1::Builder> = LazyLock::new(|| {
@@ -66,108 +50,6 @@ pub static AUTOBAHN: LazyLock<Router> = LazyLock::new(|| {
         .with_state(Endpoint::Autobahn)
 });
 
-#[derive(Clone, Copy)]
-enum Endpoint {
-    Songbird,
-    Autobahn,
-}
-
-fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next()?.to_str().ok()?;
-    (!value.is_empty() && values.next().is_none()).then_some(value)
-}
-
-fn has_token(headers: &HeaderMap, name: HeaderName, want: &str) -> bool {
-    headers.get_all(name).iter().any(|value| {
-        if value.as_bytes().eq_ignore_ascii_case(want.as_bytes()) {
-            return true;
-        }
-        value.to_str().is_ok_and(|list| {
-            list.split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case(want))
-        })
-    })
-}
-
-// A single songbird.v1 offer is the common case. Allocate a set only for lists.
-fn valid_protocols(headers: &HeaderMap, endpoint: Endpoint) -> bool {
-    let offers = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL);
-    let mut values = offers.iter();
-    match (values.next(), values.next()) {
-        (None, _) => return matches!(endpoint, Endpoint::Autobahn),
-        (Some(value), None) if value == songbird_proto::SUBPROTOCOL => return true,
-        _ => {}
-    }
-    let mut seen = std::collections::HashSet::new();
-    for value in offers {
-        let Ok(list) = value.to_str() else {
-            return false;
-        };
-        for token in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            // HTTP field names and WebSocket subprotocols share the token grammar.
-            if HeaderName::from_bytes(token.as_bytes()).is_err() || !seen.insert(token) {
-                return false;
-            }
-        }
-    }
-    match endpoint {
-        Endpoint::Songbird => seen.contains(songbird_proto::SUBPROTOCOL),
-        Endpoint::Autobahn => !seen.is_empty(),
-    }
-}
-
-// RFC 6455 §9.1 requires malformed offers to fail even when the server
-// negotiates no extensions. Quoted values must unescape to a single token.
-fn valid_extensions(value: &HeaderValue) -> bool {
-    fn token(s: &str) -> bool {
-        HeaderName::from_bytes(s.trim().as_bytes()).is_ok()
-    }
-    fn parameter(s: &str) -> bool {
-        let Some((key, raw)) = s.split_once('=') else {
-            return token(s);
-        };
-        if !token(key) {
-            return false;
-        }
-        let raw = raw.trim();
-        let Some(quoted) = raw.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-            return token(raw);
-        };
-        let mut bytes = quoted.bytes();
-        let mut decoded = Vec::with_capacity(quoted.len());
-        while let Some(b) = bytes.next() {
-            if b == b'\\' {
-                let Some(next) = bytes.next() else {
-                    return false;
-                };
-                decoded.push(next);
-            } else {
-                decoded.push(b);
-            }
-        }
-        HeaderName::from_bytes(&decoded).is_ok()
-    }
-    let Ok(list) = value.to_str() else {
-        return false;
-    };
-    let mut offers = list
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .peekable();
-    offers.peek().is_some()
-        && offers.all(|offer| {
-            let mut parts = offer.split(';');
-            parts.next().is_some_and(token) && parts.all(parameter)
-        })
-}
-
-struct Offer {
-    accept: String,
-    endpoint: Endpoint,
-}
-
 impl FromRequestParts<Endpoint> for Offer {
     type Rejection = Rejection;
 
@@ -179,56 +61,12 @@ impl FromRequestParts<Endpoint> for Offer {
     }
 }
 
-struct Rejection(StatusCode);
-
 impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         if self.0 == StatusCode::UPGRADE_REQUIRED {
             return (self.0, [(header::SEC_WEBSOCKET_VERSION, "13")]).into_response();
         }
         self.0.into_response()
-    }
-}
-
-impl Offer {
-    fn validate(parts: &Parts, endpoint: Endpoint) -> Result<Self, Rejection> {
-        // Routing ignores the query. The wire protocol requires the exact target.
-        if matches!(endpoint, Endpoint::Songbird) && parts.uri.query().is_some() {
-            return Err(Rejection(StatusCode::NOT_FOUND));
-        }
-        let headers = &parts.headers;
-        let bad = || Rejection(StatusCode::BAD_REQUEST);
-        if parts.method != Method::GET
-            || parts.version != Version::HTTP_11
-            || single(headers, header::HOST).is_none()
-            || !has_token(headers, header::CONNECTION, "upgrade")
-            || !has_token(headers, header::UPGRADE, "websocket")
-            || headers.contains_key(header::TRANSFER_ENCODING)
-            || headers
-                .get_all(header::CONTENT_LENGTH)
-                .iter()
-                .any(|v| v != "0")
-        {
-            return Err(bad());
-        }
-        let key = single(headers, header::SEC_WEBSOCKET_KEY).ok_or_else(bad)?;
-        let version = single(headers, header::SEC_WEBSOCKET_VERSION).ok_or_else(bad)?;
-        if version != "13" {
-            return Err(Rejection(StatusCode::UPGRADE_REQUIRED));
-        }
-        if STANDARD.decode_slice(key, &mut [0; 24]) != Ok(16)
-            || !valid_protocols(headers, endpoint)
-            || !headers
-                .get_all(header::SEC_WEBSOCKET_EXTENSIONS)
-                .iter()
-                .all(valid_extensions)
-        {
-            return Err(bad());
-        }
-        Ok(Self {
-            accept: handshake::generate_accept_key(key),
-            endpoint,
-        })
     }
 }
 
@@ -298,7 +136,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "compio-ws")]
+    use crate::ws::validate_direct;
     use crate::ws::{Message, SessionConfig, next, ws_config};
+    use sockudo_ws::handshake;
     use tokio::io::{AsyncWriteExt as _, duplex};
 
     const REQUEST: &str = concat!(
@@ -308,8 +149,33 @@ mod tests {
         "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: songbird.v1\r\n",
     );
 
+    #[cfg(feature = "compio-ws")]
+    #[test]
+    fn direct_upgrade_preserves_pipelined_bytes() {
+        assert_eq!(validate_direct(REQUEST.as_bytes()), Ok(None));
+        let mut buf = format!("{REQUEST}\r\n").into_bytes();
+        let end = buf.len();
+        buf.extend_from_slice(b"\x82\x80\x00\x01\x02\x03");
+        assert_eq!(
+            validate_direct(&buf),
+            Ok(Some((end, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".into())))
+        );
+    }
+
     async fn exchange(routes: &Router, head: &str, expected: u16) -> String {
         use tokio::io::AsyncReadExt as _;
+        #[cfg(feature = "compio-ws")]
+        if std::ptr::eq(routes, &raw const *SONGBIRD) {
+            let input = format!("{head}\r\n");
+            let status = validate_direct(input.as_bytes()).map_or_else(
+                |e| e,
+                |parsed| {
+                    assert!(parsed.is_some());
+                    101
+                },
+            );
+            assert_eq!(status, expected, "direct upgrade for {head:?}");
+        }
         let (mut client, server) = duplex(2 * MAX_REQUEST_BYTES);
         client.write_all(head.as_bytes()).await.unwrap();
         client.write_all(b"\r\n").await.unwrap();

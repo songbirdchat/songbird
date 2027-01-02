@@ -93,7 +93,8 @@ impl Registry {
         let r = self
             .db
             .query(
-                "BEGIN TRANSACTION;
+                concat!(
+                    "BEGIN TRANSACTION;
                  IF account:[$a].deleting != false { THROW 'songbird:gone' };
                  LET $cur = superv:[$a];
                  IF $first AND $cur.pkey != NONE { THROW 'songbird:exists' };
@@ -112,9 +113,10 @@ impl Registry {
                  IF $req { UPDATE account:[$a] SET requests_off = true, uak_open = false
                    RETURN NONE; };
                  IF $hid { UPDATE account:[$a] SET hidden = true RETURN NONE; };
-                 IF $grp { UPDATE account:[$a] SET grp_contacts = true RETURN NONE; };
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 IF $grp { UPDATE account:[$a] SET grp_contacts = true RETURN NONE; };",
+                    directory_changed!("[$a]"),
+                    "COMMIT TRANSACTION;"
+                ),
                 vec![
                     var("a", bytes(policy.child.as_bytes())),
                     var("first", Value::Bool(first)),
@@ -129,7 +131,8 @@ impl Registry {
                     var("grp", has(GROUP_APPROVAL)),
                 ],
             )
-            .await;
+            .await
+            .inspect(|_| self.note_directory_change());
         match r {
             Ok(_) => Ok(()),
             Err(DbError::Statement(k)) => match k.as_str() {
@@ -171,17 +174,20 @@ impl Registry {
     pub async fn end_supervision(&self, child: &AccountId) -> Result<(), RegistryError> {
         self.db
             .query(
-                "BEGIN TRANSACTION;
+                concat!(
+                    "BEGIN TRANSACTION;
                  DELETE superv:[$a] WHERE unlink_at < time::now() RETURN NONE;
                  IF superv:[$a].pkey = NONE {
                    UPDATE account:[$a] SET sv_requests = false, sv_hidden = false,
                      sv_groups = false, grp_approval = NONE RETURN NONE;
-                 };
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 };",
+                    directory_changed!("[$a]"),
+                    "COMMIT TRANSACTION;"
+                ),
                 vec![var("a", bytes(child.as_bytes()))],
             )
-            .await?;
+            .await
+            .inspect(|_| self.note_directory_change())?;
         Ok(())
     }
 }

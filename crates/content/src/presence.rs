@@ -2,11 +2,10 @@
 //!
 //! The server never says who is online. Each app tells its allowed contacts itself:
 //!
-//! - **Presence** (`Content.presence`) goes **sealed** in one batch to every allowed contact's
+//! - **Presence** (`Content.presence`) goes **sealed** in bounded batches to allowed contacts'
 //!   devices (`PUT /v1/ephemeral/sealed`), never stored, delivered to online devices only.
 //! - **Last seen** rides in the same message when the app goes to the background ("offline at
-//!   this minute"). A contact who was offline all along keeps the last value it saw (or shows
-//!   "last seen recently"): no server state (question 4).
+//!   this minute"). Clients age out live observations, keeping only explicit last-seen values.
 //! - **Invisible** sends nothing at all: not "online", not "offline", not a reply.
 //! - **Nudges** (`Content.attention`) go identified, one device at a time, in the server's
 //!   attention class (frame `0x04`), held to budgets per pair of accounts. A nudge to an offline
@@ -178,9 +177,8 @@ impl Presencer {
     }
 
     fn queue(&mut self, p: Option<Presence>) {
-        if let Some(p) = p {
-            self.due = Some(p);
-        }
+        // A privacy change may invalidate an update waiting in the debounce.
+        self.due = p;
     }
 
     /// The app came to the foreground.
@@ -223,6 +221,42 @@ impl Presencer {
     /// The contact list changed (saved contacts, accepted requests).
     pub fn set_contacts(&mut self, contacts: BTreeSet<[u8; 16]>) {
         self.contacts = contacts;
+    }
+
+    /// A delayed seal must not publish after a privacy or focus change.
+    #[must_use]
+    pub fn still_allowed(&self, out: &Outgoing) -> bool {
+        self.current(out.presence.last_seen_ms, out.presence.wants_reply)
+            .is_some_and(|p| p == out.presence)
+            && out.to.is_subset(&self.contacts)
+    }
+
+    /// Refresh only the visible subset. Never displace a pending state change
+    /// or let a view hint expand the authorized audience.
+    pub fn refresh(
+        &mut self,
+        now_ms: u64,
+        active: impl IntoIterator<Item = [u8; 16]>,
+    ) -> Option<Outgoing> {
+        if !self.foreground
+            || self.due.is_some()
+            || self
+                .last_sent_ms
+                .is_some_and(|t| now_ms.saturating_sub(t) < DEBOUNCE_MS)
+        {
+            return None;
+        }
+        let presence = self.current(now_ms, true)?;
+        let to: BTreeSet<_> = active
+            .into_iter()
+            .filter(|a| self.contacts.contains(a))
+            .take(24)
+            .collect();
+        if to.is_empty() {
+            return None;
+        }
+        self.last_sent_ms = Some(now_ms);
+        Some(Outgoing { presence, to })
     }
 
     /// A contact's presence arrived: answer once (a fresh contact asks), at most every
@@ -372,6 +406,33 @@ mod tests {
         assert_eq!(p.received([9; 16], &ask, 20), None, "not a contact");
         p.set_choice(Choice::Invisible, 30);
         assert_eq!(p.received([2; 16], &ask, 30), None);
+    }
+
+    #[test]
+    fn refresh_is_filtered_and_cannot_resurrect_a_hidden_status() {
+        let mut p = Presencer::new(
+            Choice::Online,
+            Audience::Contacts,
+            Audience::Contacts,
+            contacts(),
+        );
+        p.foreground(0);
+        assert!(p.refresh(1, contacts()).is_none());
+        p.poll(1).unwrap();
+        assert!(p.refresh(2, contacts()).is_none());
+        let out = p.refresh(60_000, [[2; 16], [8; 16]]).unwrap();
+        assert!(out.presence.wants_reply);
+        assert!(p.still_allowed(&out));
+        assert_eq!(out.to, BTreeSet::from([[2; 16]]));
+        p.set_choice(Choice::Busy, 60_100);
+        assert!(!p.still_allowed(&out));
+        p.set_audiences(Audience::Nobody, Audience::Contacts, 60_200);
+        assert!(p.poll(66_000).is_none());
+        assert!(p.refresh(120_000, contacts()).is_none());
+        p.set_choice(Choice::Invisible, 120_100);
+        assert!(p.refresh(180_000, contacts()).is_none());
+        p.background(181_000);
+        assert!(p.refresh(240_000, contacts()).is_none());
     }
 
     #[derive(Debug, Clone)]

@@ -29,7 +29,7 @@ stop
 set -a; . ./.env; set +a
 umask 077
 mkdir -p "$W/sec" "$W/keys"
-for k in push-index jobs profiles idempotency cluster franking mailbox-master; do
+for k in push-index jobs profiles idempotency cluster franking; do
   [ -s "$W/sec/$k.hex" ] || openssl rand -hex 32 > "$W/sec/$k.hex"
 done
 [ -s "$W/sec/push-public.hex" ] \
@@ -54,10 +54,6 @@ hot="addr = \"127.0.0.1:47379\"
 pass = { env = \"VALKEY_HOT_PASSWORD\" }"
 jobs="addr = \"127.0.0.1:47380\"
 pass = { env = \"VALKEY_JOBS_PASSWORD\" }"
-mailbox="stream = \"sealedbench\"
-topic = \"mailbox\"
-partitions = 8
-idempotency_secret = { file = \"$W/sec/idempotency.hex\" }"
 link() { printf 'cert_chain = "%s"\nkey = { file = "%s" }\nca = "%s"\n' \
   "$W/pki/leaf/$1.crt" "$W/pki/leaf/$1.key" "$W/pki/leaf/ca.crt"; }
 
@@ -81,15 +77,16 @@ workers = ${DELIVERY_WORKERS:-4}
 pin = false
 storage_threads = 4
 [delivery.mailbox]
-backend = "iggy"
+backend = "surrealdb"
 max_per_device = 100000
-[delivery.mailbox.iggy]
-addr = "127.0.0.1:47890"
-user = "$IGGY_ROOT_USERNAME"
-pass = { env = "IGGY_ROOT_PASSWORD" }
-$mailbox
-key_dir = "$W/mailbox-keys"
-master_key = { file = "$W/sec/mailbox-master.hex" }
+[delivery.mailbox.surrealdb]
+addr = "127.0.0.1:47800"
+host = "localhost"
+user = "root"
+pass = { env = "SURREAL_PASS" }
+namespace = "bench"
+database = "sealedbench"
+idempotency_secret = { file = "$W/sec/idempotency.hex" }
 [delivery.router]
 backend = "valkey"
 [delivery.router.valkey]
@@ -149,7 +146,9 @@ sealed_burst = 100000
 presence_per_hour = 3600000
 presence_burst = 100000
 [api.send]
-$mailbox
+nodes = [{ name = "$DEL", addr = "127.0.0.1:9293" }]
+namespace = "bench"
+database = "sealedbench"
 cluster_secret = { file = "$W/sec/cluster.hex" }
 franking_key = { file = "$W/sec/franking.hex" }
 node_name = "$API"
@@ -158,7 +157,6 @@ $(link "$API")
 $hot
 CONF
 
-mkdir -p "$W/mailbox-keys"
 "$B/songbird-delivery" --config "$W/delivery.toml" >> "$W/delivery.log" 2>&1 &
 echo $! > "$W/delivery.pid"
 for _ in $(seq 1 300); do curl -sf http://127.0.0.1:9191/readyz >/dev/null && break; sleep 0.1; done

@@ -243,11 +243,32 @@ impl ValkeyRouter {
     /// # Errors
     /// [`ValkeyRouterError`]: Valkey unreachable or refused, or key derivation failed.
     pub async fn connect(cfg: ValkeyRouterConfig) -> Result<Self, ValkeyRouterError> {
-        let seal = Arc::new(Seal::new(&cfg.cluster_secret)?);
         let client = client(&cfg)?;
         let publisher = crate::conn::ValkeyConn::connect(client.clone())
             .await
             .map_err(|e| ValkeyRouterError::Valkey(format!("{:?}", e.kind())))?;
+        Self::start(&cfg, &client, publisher)
+    }
+
+    /// Development broker with a publisher callable from Compio sessions.
+    ///
+    /// # Errors
+    /// Returns connection or key derivation errors.
+    #[cfg(feature = "compio-links")]
+    pub async fn connect_compio(cfg: ValkeyRouterConfig) -> Result<Self, ValkeyRouterError> {
+        let client = client(&cfg)?;
+        let publisher = crate::conn::ValkeyConn::connect_compio_gate(client.clone())
+            .await
+            .map_err(|e| ValkeyRouterError::Valkey(format!("{:?}", e.kind())))?;
+        Self::start(&cfg, &client, publisher)
+    }
+
+    fn start(
+        cfg: &ValkeyRouterConfig,
+        client: &redis::Client,
+        publisher: crate::conn::ValkeyConn,
+    ) -> Result<Self, ValkeyRouterError> {
+        let seal = Arc::new(Seal::new(&cfg.cluster_secret)?);
         let publisher = Arc::new(publisher);
         let local = Arc::new(LocalRouter::new());
         let stats = Arc::new(ValkeyRouterStats::default());
@@ -411,6 +432,19 @@ impl Router for ValkeyRouter {
             if let Some(shard) = self.shard(&channel) {
                 let (tx, rx) = oneshot::channel();
                 if shard.send(Cmd::Sub(channel.clone(), device, tx)).is_ok() {
+                    #[cfg(feature = "compio-links")]
+                    if compio::runtime::Runtime::try_with_current(|_| ()).is_ok() {
+                        let (done, wait) = oneshot::channel();
+                        compio::runtime::spawn(async move {
+                            let _ = compio::time::timeout(Duration::from_secs(5), rx).await;
+                            let _ = done.send(());
+                        })
+                        .detach();
+                        let _ = wait.await;
+                    } else {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+                    }
+                    #[cfg(not(feature = "compio-links"))]
                     let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
                 }
             }

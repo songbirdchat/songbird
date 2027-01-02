@@ -15,7 +15,7 @@ use aws_lc_rs::{hkdf, hmac};
 use songbird_surreal::Value;
 use songbird_types::AccountId;
 
-use crate::{Registry, RegistryError, bytes, id16, int, rows, var};
+use crate::{Registry, RegistryError, bytes, id16, id32, int, var};
 
 /// Most blocks an account may hold (the server's rows; a client's list may be longer only in
 /// groups, which need no server row).
@@ -36,6 +36,31 @@ pub struct AccessRow {
     pub groups_contacts: bool,
     /// Group adds need a parent's approval signed by this key.
     pub approval_key: Option<[u8; 32]>,
+}
+
+impl AccessRow {
+    /// Reads selected account rows (the account as `a`).
+    pub(crate) fn read_all(v: &Value) -> Result<Vec<Self>, RegistryError> {
+        let flag = |r: &Value, f: &str| matches!(r.get(f), Some(Value::Bool(true)));
+        v.as_array()
+            .ok_or(RegistryError::Shape)?
+            .iter()
+            .map(|r| {
+                Ok(Self {
+                    account: r
+                        .get("a")
+                        .and_then(id16)
+                        .map(AccountId::from_bytes)
+                        .ok_or(RegistryError::Shape)?,
+                    key: r.get("uak").and_then(id16),
+                    open: flag(r, "uak_open"),
+                    requests_off: flag(r, "requests_off"),
+                    groups_contacts: flag(r, "grp_contacts"),
+                    approval_key: r.get("grp_approval").and_then(id32),
+                })
+            })
+            .collect()
+    }
 }
 
 impl Registry {
@@ -168,11 +193,13 @@ impl Registry {
     ) -> Result<(), RegistryError> {
         // Parental policy checks run again inside each attempt.
         self.retry(
-            "BEGIN TRANSACTION;
+            concat!(
+                "BEGIN TRANSACTION;
                  IF !$off AND (account:[$a].sv_requests ?? false) { THROW 'songbird:supervised' };
-                 UPDATE account:[$a] SET requests_off = $off WHERE deleting = false RETURN NONE;
-                 UPDATE directory:v SET version += 1 RETURN NONE;
-                 COMMIT TRANSACTION;",
+                 UPDATE account:[$a] SET requests_off = $off WHERE deleting = false RETURN NONE;",
+                directory_changed!("[$a]"),
+                "COMMIT TRANSACTION;"
+            ),
             || {
                 vec![
                     var("a", bytes(account.as_bytes())),
@@ -183,6 +210,7 @@ impl Registry {
             |_| Ok(()),
         )
         .await
+        .inspect(|()| self.note_directory_change())
     }
 
     /// Whether an account refuses message requests.
@@ -241,27 +269,7 @@ impl Registry {
                 Vec::new(),
             )
             .await?;
-        let mut out = Vec::new();
-        for r in rows(v) {
-            let Some(a) = r.get("a").and_then(id16) else {
-                return Err(RegistryError::Shape);
-            };
-            out.push(AccessRow {
-                account: AccountId::from_bytes(a),
-                key: r
-                    .get("uak")
-                    .and_then(|b| b.as_bytes())
-                    .and_then(|b| <[u8; 16]>::try_from(b.as_ref()).ok()),
-                open: matches!(r.get("uak_open"), Some(Value::Bool(true))),
-                requests_off: matches!(r.get("requests_off"), Some(Value::Bool(true))),
-                groups_contacts: matches!(r.get("grp_contacts"), Some(Value::Bool(true))),
-                approval_key: r
-                    .get("grp_approval")
-                    .and_then(|b| b.as_bytes())
-                    .and_then(|b| <[u8; 32]>::try_from(b.as_ref()).ok()),
-            });
-        }
-        Ok(out)
+        AccessRow::read_all(&v)
     }
 }
 

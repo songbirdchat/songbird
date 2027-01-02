@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use aws_lc_rs::hmac;
 use bytes::Bytes;
+use futures_util::FutureExt as _;
 use songbird_surreal::cbor::{TAG_RECORD_ID, Value};
 use songbird_surreal::{Client, Config as RpcConfig, RpcError, StatementError};
 use songbird_types::DeviceId;
@@ -212,6 +213,8 @@ fn uint(v: &Value) -> Option<u64> {
 
 /// Holds the current connection and reconnects on demand.
 struct Conn {
+    #[cfg(feature = "compio-rpc")]
+    native: bool,
     cfg: RpcConfig,
     current: watch::Sender<Option<Client>>,
     reconnect: Mutex<()>,
@@ -231,9 +234,15 @@ impl Conn {
         {
             return Ok(c.clone());
         }
-        let c = Client::connect(&self.cfg)
-            .await
-            .map_err(|_| MailboxError::Unavailable)?;
+        #[cfg(feature = "compio-rpc")]
+        let client = if self.native {
+            Client::connect_compio(&self.cfg).await
+        } else {
+            Client::connect(&self.cfg).await
+        };
+        #[cfg(not(feature = "compio-rpc"))]
+        let client = Client::connect(&self.cfg).await;
+        let c = client.map_err(|_| MailboxError::Unavailable)?;
         self.current.send_replace(Some(c.clone()));
         Ok(c)
     }
@@ -277,7 +286,67 @@ impl SurrealMailbox {
     /// # Errors
     /// [`MailboxError::Unavailable`] if SurrealDB cannot be reached or refuses the schema.
     pub async fn connect(cfg: SurrealConfig) -> Result<Self, MailboxError> {
+        Self::start(
+            cfg,
+            false,
+            tokio::time::sleep,
+            |writer, stores, acks, interval| {
+                tokio::spawn(writer.run(stores, acks, interval, tokio::time::sleep));
+            },
+        )
+        .await
+    }
+
+    /// Run the writer and its database RPC connection on Compio.
+    ///
+    /// # Errors
+    /// Returns unavailable on reactor startup, connection or schema failure.
+    #[cfg(feature = "compio-rpc")]
+    pub async fn connect_compio(cfg: SurrealConfig) -> Result<Self, MailboxError> {
+        let (ready, result) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("surreal-writer".into())
+            .spawn(move || {
+                let Ok(rt) = compio::runtime::Runtime::new() else {
+                    return;
+                };
+                rt.block_on(async move {
+                    let mut task = None;
+                    let mailbox = Self::start(
+                        cfg,
+                        true,
+                        compio::time::sleep,
+                        |writer, stores, acks, interval| {
+                            task = Some(compio::runtime::spawn(writer.run(
+                                stores,
+                                acks,
+                                interval,
+                                compio::time::sleep,
+                            )));
+                        },
+                    )
+                    .await;
+                    let _ = ready.send(mailbox);
+                    if let Some(task) = task {
+                        let _ = task.await;
+                    }
+                });
+            })
+            .map_err(|_| MailboxError::Unavailable)?;
+        result.await.map_err(|_| MailboxError::Unavailable)?
+    }
+
+    async fn start<F: Future<Output = ()>>(
+        cfg: SurrealConfig,
+        native: bool,
+        sleep: impl Fn(Duration) -> F,
+        spawn: impl FnOnce(Writer, mpsc::Receiver<Job>, mpsc::Receiver<(DeviceId, u64)>, Duration),
+    ) -> Result<Self, MailboxError> {
+        #[cfg(not(feature = "compio-rpc"))]
+        debug_assert!(!native);
         let conn = Arc::new(Conn {
+            #[cfg(feature = "compio-rpc")]
+            native,
             cfg: cfg.rpc.clone(),
             current: watch::Sender::new(None),
             reconnect: Mutex::new(()),
@@ -289,7 +358,7 @@ impl SurrealMailbox {
                 Ok(r) if r.iter().all(Result::is_ok) => break,
                 _ if attempt < 10 => {
                     attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(100u64 << attempt.min(3))).await;
+                    sleep(Duration::from_millis(100u64 << attempt.min(3))).await;
                 }
                 _ => return Err(MailboxError::Unavailable),
             }
@@ -307,7 +376,7 @@ impl SurrealMailbox {
             pending_acks: HashMap::new(),
             stats: Arc::clone(&stats),
         };
-        tokio::spawn(writer.run(store_rx, ack_rx, cfg.ack_interval));
+        spawn(writer, store_rx, ack_rx, cfg.ack_interval);
         Ok(Self {
             conn,
             store_tx,
@@ -460,7 +529,7 @@ impl Mailbox for SurrealMailbox {
     }
 
     /// Development backend: the writer's cached counters are not dropped, so a later send to a
-    /// forgotten device would continue its `seq`; deployments use Iggy.
+    /// forgotten device would continue its `seq`.
     fn forget(
         &self,
         devices: &[DeviceId],
@@ -574,45 +643,42 @@ struct Writer {
 const CACHE_MAX: usize = 1 << 20;
 
 impl Writer {
-    async fn run(
+    async fn run<F: Future<Output = ()>>(
         mut self,
         mut store_rx: mpsc::Receiver<Job>,
         mut ack_rx: mpsc::Receiver<(DeviceId, u64)>,
         ack_interval: Duration,
+        sleep: impl Fn(Duration) -> F,
     ) {
-        let mut tick = tokio::time::interval(ack_interval.max(Duration::from_millis(1)));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let interval = ack_interval.max(Duration::from_millis(1));
+        let mut next = std::time::Instant::now() + interval;
         loop {
-            tokio::select! {
-                biased;
-                _ = tick.tick() => {
+            let tick = sleep(next.saturating_duration_since(std::time::Instant::now()));
+            futures_util::select_biased! {
+                () = tick.fuse() => {
+                    next = std::time::Instant::now() + interval;
                     self.take_acks(&mut ack_rx);
                     if !self.pending_acks.is_empty() {
                         self.flush_acks().await;
                     }
-                }
-                job = store_rx.recv() => {
+                },
+                job = store_rx.recv().fuse() => {
                     let Some(first) = job else { break };
-                    let batch = self.collect(first, &mut store_rx).await;
-                    self.store(batch).await;
-                    // Steady sends keep this branch ready: take queued ACKs on every wake-up
-                    // so they are never starved (and never dropped on a full queue).
-                    self.take_acks(&mut ack_rx);
-                    if self.pending_acks.len() >= 4096 {
-                        self.flush_acks().await;
-                    }
-                }
-                ack = ack_rx.recv() => {
-                    let Some((d, up)) = ack else { continue };
-                    let e = self.pending_acks.entry(d).or_insert(0);
+                    let batch = self.collect(first, &mut store_rx, &sleep).await;
+                    self.store(batch, &sleep).await;
+                },
+                ack = ack_rx.recv().fuse() => {
+                    let Some((device, up)) = ack else { break };
+                    let e = self.pending_acks.entry(device).or_insert(0);
                     *e = (*e).max(up);
-                    self.take_acks(&mut ack_rx);
-                    if self.pending_acks.len() >= 4096 {
-                        self.flush_acks().await;
-                    }
-                }
+                },
+            }
+            self.take_acks(&mut ack_rx);
+            if self.pending_acks.len() >= 4096 {
+                self.flush_acks().await;
             }
         }
+        self.take_acks(&mut ack_rx);
         if !self.pending_acks.is_empty() {
             self.flush_acks().await;
         }
@@ -626,35 +692,50 @@ impl Writer {
         }
     }
 
-    async fn collect(&self, first: Job, rx: &mut mpsc::Receiver<Job>) -> Vec<Job> {
+    async fn collect<F: Future<Output = ()>>(
+        &self,
+        first: Job,
+        rx: &mut mpsc::Receiver<Job>,
+        sleep: &impl Fn(Duration) -> F,
+    ) -> Vec<Job> {
         let mut batch = vec![first];
-        let deadline = tokio::time::Instant::now() + self.max_wait;
+        let deadline = std::time::Instant::now() + self.max_wait;
         while batch.len() < self.max_batch {
             // Take whatever is already queued; wait for more only until the deadline.
             match rx.try_recv() {
                 Ok(j) => batch.push(j),
                 Err(mpsc::error::TryRecvError::Disconnected) => break,
                 Err(mpsc::error::TryRecvError::Empty) => {
-                    match tokio::time::timeout_at(deadline, rx.recv()).await {
-                        Ok(Some(j)) => batch.push(j),
-                        _ => break,
-                    }
+                    let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        break;
+                    };
+                    let job = futures_util::select_biased! {
+                        () = sleep(left).fuse() => break,
+                        job = rx.recv().fuse() => job,
+                    };
+                    let Some(job) = job else { break };
+                    batch.push(job);
                 }
             }
         }
         batch
     }
 
-    async fn store(&mut self, batch: Vec<Job>) {
+    async fn store<F: Future<Output = ()>>(
+        &mut self,
+        batch: Vec<Job>,
+        sleep: &impl Fn(Duration) -> F,
+    ) {
         // MLS commits run one per transaction: two commits for one group in a batch would
         // abort each other.
         let (mls, plain): (Vec<Job>, Vec<Job>) =
             batch.into_iter().partition(|j| j.req.mls.is_some());
         if !plain.is_empty() {
-            self.commit(plain).await;
+            self.commit(plain, sleep).await;
         }
         for j in mls {
-            self.commit(vec![j]).await;
+            self.commit(vec![j], sleep).await;
         }
     }
 
@@ -725,14 +806,18 @@ impl Writer {
     }
 
     /// Writes `jobs` in one transaction, retrying around partial failures; answers every job.
-    async fn commit(&mut self, mut jobs: Vec<Job>) {
+    async fn commit<F: Future<Output = ()>>(
+        &mut self,
+        mut jobs: Vec<Job>,
+        sleep: &impl Fn(Duration) -> F,
+    ) {
         for attempt in 0..MAX_ATTEMPTS {
             if jobs.is_empty() {
                 return;
             }
             if attempt > 0 {
                 self.stats.retries.fetch_add(1, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_millis(1u64 << attempt.min(6))).await;
+                sleep(Duration::from_millis(1u64 << attempt.min(6))).await;
             }
             if self.load(&jobs).await.is_err() {
                 continue;
@@ -756,7 +841,13 @@ impl Writer {
             let abort = statements
                 .iter()
                 .filter_map(|s| s.as_ref().err())
-                .find_map(classify);
+                .find_map(classify)
+                // A failed COMMIT can return only skipped statements. None
+                // of these proves success, even if the primary error is absent.
+                .or_else(|| {
+                    (statements.is_empty() || statements.iter().any(Result::is_err))
+                        .then_some(Abort::Retry)
+                });
             match abort {
                 None => {
                     self.stats.commits.fetch_add(1, Ordering::Relaxed);
@@ -843,23 +934,20 @@ impl Writer {
         (accepted, next)
     }
 
-    /// The transaction for a batch: three or four bulk statements whatever its size.
+    /// The transaction for a batch: a fixed number of bulk statements.
     fn build(
         &self,
         accepted: &[(Job, Vec<u64>)],
         next: &HashMap<DeviceId, u64>,
     ) -> (String, Vec<(String, Value)>) {
         let now = now_value();
-        let (mut old_ids, mut old, mut new_ids, mut ctrs) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut ids, mut expected, mut ctrs) = (Vec::new(), Vec::new(), Vec::new());
         for (d, last) in next {
             let id = record("seqctr", bytes_value(d.as_bytes()));
-            match self.last.get(d).copied().unwrap_or(0) {
-                0 => new_ids.push(id.clone()),
-                prev => {
-                    old_ids.push(id.clone());
-                    old.push(int(prev));
-                }
+            ids.push(id.clone());
+            let previous = self.last.get(d).copied().unwrap_or(0);
+            if previous != 0 {
+                expected.push(Value::Array(vec![id.clone(), int(previous)]));
             }
             ctrs.push(Value::map([("id", id), ("last", int(*last))]));
         }
@@ -931,6 +1019,11 @@ impl Writer {
             vars.push(("g".to_owned(), bytes_value(&m.group)));
             vars.push(("e".to_owned(), int(m.epoch)));
         }
+        // Compare pairs, including the identity. Bulk SELECT order is unspecified,
+        // and a first insert must also fail if another node got there first.
+        sql.push_str("LET $seen = SELECT VALUE [id, last] FROM $ids; IF array::sort($seen) != array::sort($expected) { THROW 'stale_seq' };");
+        vars.push(("ids".to_owned(), Value::Array(ids)));
+        vars.push(("expected".to_owned(), Value::Array(expected)));
         sql.push_str(S_CTRS);
         vars.push(("ctrs".to_owned(), Value::Array(ctrs)));
         if !bodies.is_empty() {

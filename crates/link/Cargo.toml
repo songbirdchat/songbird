@@ -7,8 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+compio-links = ["dep:compio", "dep:flume", "dep:futures-channel", "futures-util/async-await-macro", "dep:futures-rustls", "futures-util/io"]
+
 [dependencies]
+compio = { version = "0.19.2", default-features = false, features = ["net", "io-compat", "time", "io-uring", "polling"], optional = true }
+flume = { version = "0.12", default-features = false, features = ["async"], optional = true }
+futures-channel = { version = "0.3", optional = true }
+futures-rustls = { version = "0.26", default-features = false, optional = true }
 bytes.workspace = true
+futures-util.workspace = true
 songbird-types.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true

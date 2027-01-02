@@ -56,6 +56,7 @@ pub trait Inbox: Send + Sync + 'static {
 
 /// Who connects: the device and its key's seed.
 struct Device {
+    vault: Option<Arc<crate::vault::Vault>>,
     id: [u8; 16],
     seed: Zeroizing<[u8; 32]>,
 }
@@ -204,6 +205,15 @@ impl Delivery {
         seed: &[u8; 32],
         inbox: Arc<dyn Inbox>,
     ) -> Result<(), EndpointError> {
+        self.prepare_with_vault(device, seed, inbox, None)
+    }
+    pub(crate) fn prepare_with_vault(
+        &self,
+        device: [u8; 16],
+        seed: &[u8; 32],
+        inbox: Arc<dyn Inbox>,
+        vault: Option<Arc<crate::vault::Vault>>,
+    ) -> Result<(), EndpointError> {
         // Checked before anything is kept, so a bad endpoint is said at once.
         self.config()?;
         *self
@@ -212,6 +222,7 @@ impl Delivery {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((
             Arc::new(Device {
+                vault,
                 id: device,
                 seed: Zeroizing::new(*seed),
             }),
@@ -255,6 +266,14 @@ impl Delivery {
         let Ok(key) = DeviceKey::from_seed(DeviceId::from_bytes(device.id), &device.seed) else {
             log::warn!("delivery: this device's key was refused");
             return;
+        };
+        let key = if let Some(vault) = &device.vault {
+            key.with_mailbox_keys(Arc::new(crate::mailbox_keys::Keys {
+                vault: vault.clone(),
+                device: device.id,
+            }))
+        } else {
+            key
         };
         self.inner.waiting.store(0, Ordering::SeqCst);
         self.inner.link.set(Link::Connecting);

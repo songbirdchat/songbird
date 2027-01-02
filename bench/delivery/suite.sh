@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Delivery load suite: one command, on a Linux host, reproduces every scenario on a
-# production-shaped node and compares the results with a stored baseline.
+# development node and compares the results with a stored baseline.
 #
 #   bench/delivery/suite.sh <work dir> [baseline.json]
 #
-# The node: one delivery process with TLS 1.3 (certificates from songbird-admin's CA), the Iggy
-# mailbox (compose's pinned image, a fresh stream per scenario), production session limits
-# (accept-rate limits included). Cores are split three ways (DELIVERY_CPUS, IGGY_CPUS,
+# The node: one delivery process with TLS 1.3 (certificates from songbird-admin's CA), the SurrealDB
+# mailbox (compose's pinned image, a fresh database per scenario), production session limits
+# (accept-rate limits included). Cores are split three ways (DELIVERY_CPUS, DB_CPUS,
 # LOADGEN_CPUS) so the load generator does not take the server's CPU.
 #
 # Scenarios, at the beta's size (DEVICES, PEAK_RATE, GROUP_RATE override):
@@ -23,12 +23,9 @@ cd "$(dirname "$0")/../.."
 W=$(realpath -m "$1"); BASELINE=${2:-}
 DEVICES=${DEVICES:-30000}; PEAK_RATE=${PEAK_RATE:-1000}; GROUP_RATE=${GROUP_RATE:-20}
 SECS=${SECS:-60}; MAX_RATE=${MAX_RATE:-40000}; MAX_DEVICES=${MAX_DEVICES:-5000}
-DELIVERY_CPUS=${DELIVERY_CPUS:-0-5}; IGGY_CPUS=${IGGY_CPUS:-6-7}; LOADGEN_CPUS=${LOADGEN_CPUS:-8-11}
+DELIVERY_CPUS=${DELIVERY_CPUS:-0-5}; DB_CPUS=${DB_CPUS:-6-7}; LOADGEN_CPUS=${LOADGEN_CPUS:-8-11}
 WORKERS=$(( $(echo "$DELIVERY_CPUS" | awk -F- '{print $2-$1+1}') ))
 B=target/release; NAME=delivery.bench.songbird.internal
-# Where the mailbox key stores go (production: the host's persistent disk). KEY_DIR=/dev/shm/...
-# separates the key persister's flushes from the measurement on hosts with slow disk flushes.
-KEY_DIR=${KEY_DIR:-$W}
 # Another delivery build to compare (for example one with --features system-allocator).
 DELIVERY_BIN=${DELIVERY_BIN:-$B/songbird-delivery}
 mkdir -p "$W/results"; chmod 700 "$W"
@@ -38,8 +35,7 @@ ulimit -n 1048576 2>/dev/null || ulimit -n "$(ulimit -Hn)"
 [ -f .env ] || cargo xtask dev-env >/dev/null
 set -a; . ./.env; set +a
 umask 077
-printf %s "$IGGY_ROOT_PASSWORD" > "$W/iggy-pass"
-[ -f "$W/master-key" ] || openssl rand -hex 32 > "$W/master-key"
+printf %s "$SURREAL_PASS" > "$W/surreal-pass"
 [ -f "$W/idem-secret" ] || openssl rand -hex 32 > "$W/idem-secret"
 
 echo "== build"
@@ -53,45 +49,16 @@ if [ ! -f "$W/pki/leaf/ca.crt" ]; then
     --out "$W/pki/leaf" >/dev/null
 fi
 
-# IGGY_TMPFS=1 keeps Iggy's data in memory: the software path alone, for
-# hosts whose disk flushes are not production's (a VM's virtual disk). Without it Iggy's data is
-# on this host's disk, fsync and all, as in production.
 COMPOSE=(docker compose -f deploy/compose/compose.yaml --env-file .env)
-if [ -n "${IGGY_TMPFS:-}" ]; then
-  cat > "$W/iggy-tmpfs.yaml" <<'Y'
-services:
-  iggy:
-    volumes: !reset []
-    tmpfs: ["/data:size=8g"]
-Y
-  COMPOSE+=(-f "$W/iggy-tmpfs.yaml")
-fi
-# Host networking, as Ansible runs Iggy in production (compose publishes the port through
-# Docker's userland proxy, an extra copy each way). Default on; IGGY_HOST_NET=0 for compose's.
-if [ "${IGGY_HOST_NET:-1}" = 1 ]; then
-  cat > "$W/iggy-hostnet.yaml" <<Y
-services:
-  iggy:
-    network_mode: host
-    networks: !reset null
-    ports: !reset []
-    environment:
-      IGGY_TCP_ADDRESS: "127.0.0.1:${SB_PORT_IGGY:-47890}"
-Y
-  COMPOSE+=(-f "$W/iggy-hostnet.yaml")
-fi
-echo "== Iggy (compose's pinned image) on CPUs $IGGY_CPUS${IGGY_TMPFS:+, data in memory}"
-"${COMPOSE[@]}" up -d --force-recreate iggy >/dev/null
-docker update --cpuset-cpus "$IGGY_CPUS" "$("${COMPOSE[@]}" ps -q iggy)" >/dev/null
-for _ in $(seq 1 60); do (exec 3<>/dev/tcp/127.0.0.1/${SB_PORT_IGGY:-47890}) 2>/dev/null && break; sleep 1; done
+"${COMPOSE[@]}" up -d --wait surrealdb >/dev/null
+docker update --cpuset-cpus "$DB_CPUS" "$("${COMPOSE[@]}" ps -q surrealdb)" >/dev/null
 
 echo "== devices: $DEVICES"
 [ -f "$W/keys/seeds.txt" ] && [ "$(wc -l < "$W/keys/seeds.txt")" -eq "$DEVICES" ] \
   || "$B/songbird-loadgen" keys --devices "$DEVICES" --out "$W/keys" >/dev/null
 
 PID=""
-start() { # <stream>
-  mkdir -p "$KEY_DIR/keystore-$1"
+start() { # <database>
   cat > "$W/delivery.toml" <<CONF
 [common]
 environment = "dev"
@@ -112,17 +79,15 @@ file = "$W/keys/devices.toml"
 workers = $WORKERS
 storage_threads = 4
 [delivery.mailbox]
-backend = "iggy"
+backend = "surrealdb"
 max_per_device = 100000
-[delivery.mailbox.iggy]
-addr = "127.0.0.1:${SB_PORT_IGGY:-47890}"
-user = "$IGGY_ROOT_USERNAME"
-pass = { file = "$W/iggy-pass" }
-stream = "$1"
-partitions = 8
+[delivery.mailbox.surrealdb]
+addr = "127.0.0.1:${SB_PORT_SURREALDB:-47800}"
+host = "localhost"
+user = "$SURREAL_USER"
+pass = { file = "$W/surreal-pass" }
+database = "$1"
 idempotency_secret = { file = "$W/idem-secret" }
-key_dir = "$KEY_DIR/keystore-$1"
-master_key = { file = "$W/master-key" }
 CONF
   taskset -c "$DELIVERY_CPUS" "$DELIVERY_BIN" --config "$W/delivery.toml" >> "$W/delivery.log" 2>&1 &
   PID=$!

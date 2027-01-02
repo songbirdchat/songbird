@@ -50,7 +50,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 pub use backoff::{Backoff, BackoffConfig};
-pub use key::{DeviceKey, KeyError};
+pub use key::{DeviceKey, KeyError, MailboxKeys};
+use songbird_mailbox_lock::{lock::Phone, xwing::Secret as MailboxSecret};
 
 /// Client settings.
 #[derive(Debug, Clone)]
@@ -313,6 +314,7 @@ impl Client {
         let (state_tx, state_rx) = watch::channel(State::Connecting);
         let (held, dropped) = oneshot::channel();
         let task = Task {
+            phone: None,
             started: std::time::Instant::now(),
             log_epoch: Instant::now(),
             backoff: Backoff::new(cfg.backoff),
@@ -503,6 +505,7 @@ enum Outcome {
 }
 
 struct Task {
+    phone: Option<Phone>,
     cfg: ClientConfig,
     key: DeviceKey,
     backoff: Backoff,
@@ -852,6 +855,29 @@ impl Task {
         }
     }
 
+    fn activate_mailbox(
+        &mut self,
+        keys: Option<(MailboxSecret, Option<MailboxSecret>)>,
+        rotated: bool,
+    ) -> Result<(), Outcome> {
+        if let Some((current, next)) = keys {
+            let active = if rotated {
+                let next = next.ok_or(Outcome::Error)?;
+                self.key
+                    .mailbox
+                    .as_ref()
+                    .ok_or(Outcome::Error)?
+                    .promote(&next.public().map_err(|_| Outcome::Error)?)
+                    .map_err(|_| Outcome::Error)?;
+                next
+            } else {
+                current
+            };
+            self.phone = Some(Phone::from_secret(active));
+        }
+        Ok(())
+    }
+
     async fn authenticate<S>(&mut self, ws: &mut WebSocketStream<S>) -> Result<(), Outcome>
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -859,7 +885,16 @@ impl Task {
         let ServerFrame::Hello(hello) = self.read_frame(ws).await? else {
             return Err(Outcome::Error);
         };
-        if !hello.protocol_versions.contains(&PROTOCOL_VERSION) {
+        self.phone = None;
+        let locked = hello
+            .protocol_versions
+            .contains(&songbird_proto::MAILBOX_VERSION);
+        let version = if locked {
+            songbird_proto::MAILBOX_VERSION
+        } else {
+            PROTOCOL_VERSION
+        };
+        if !hello.protocol_versions.contains(&version) || (locked && self.key.mailbox.is_none()) {
             return Err(Outcome::Closed(
                 CloseCode::UnsupportedVersion.code(),
                 String::new(),
@@ -873,21 +908,49 @@ impl Task {
             self.inbound.restart();
         }
         let device = self.key.device();
-        let transcript = songbird_proto::auth::transcript(
+        let mut transcript = songbird_proto::auth::transcript(
             &self.cfg.server_name,
             &hello.nonce,
             &device,
-            PROTOCOL_VERSION,
+            version,
             &self.channel_binding,
         )
         .map_err(|_| Outcome::Error)?;
-        let auth = ClientFrame::Auth(control::Auth {
+        let keys = if locked {
+            Some(
+                self.key
+                    .mailbox
+                    .as_ref()
+                    .ok_or(Outcome::Error)?
+                    .load()
+                    .map_err(|_| Outcome::Error)?,
+            )
+        } else {
+            None
+        };
+        let mut auth = control::Auth {
             device_id: device.as_bytes().to_vec(),
-            signature: self.key.sign(&transcript).to_vec(),
+            signature: Vec::new(),
             last_acked_seq: self.inbound.acked(),
             client_version: self.cfg.client_version.clone(),
-            protocol_version: PROTOCOL_VERSION,
-        });
+            protocol_version: version,
+            mailbox_key: keys
+                .as_ref()
+                .map(|(key, _)| key.public())
+                .transpose()
+                .map_err(|_| Outcome::Error)?
+                .unwrap_or_default(),
+            next_mailbox_key: keys
+                .as_ref()
+                .and_then(|(_, key)| key.as_ref())
+                .map(songbird_mailbox_lock::xwing::Secret::public)
+                .transpose()
+                .map_err(|_| Outcome::Error)?
+                .unwrap_or_default(),
+        };
+        songbird_proto::auth::bind_mailbox(&mut transcript, &auth, hello.store_generation);
+        auth.signature = self.key.sign(&transcript).to_vec();
+        let auth = ClientFrame::Auth(auth);
         self.write(ws, &auth).await.map_err(|()| Outcome::Error)?;
         self.inbound.ack_sent(self.inbound.acked());
         let ok = loop {
@@ -898,6 +961,13 @@ impl Task {
                 _ => return Err(Outcome::Error),
             }
         };
+        if ok.store_generation != hello.store_generation
+            || ok.resume_after_seq != self.inbound.acked()
+            || (!locked && ok.mailbox_rotated)
+        {
+            return Err(Outcome::Error);
+        }
+        self.activate_mailbox(keys, ok.mailbox_rotated)?;
         if restored {
             self.resend_due = true;
             let _ = self
@@ -1016,7 +1086,23 @@ impl Task {
 
     async fn on_frame(&mut self, b: &Bytes) -> Result<(), Outcome> {
         match ServerFrame::decode(b, &self.cfg.limits).map_err(|_| Outcome::Error)? {
-            ServerFrame::Deliver { seq, envelope } => {
+            frame @ (ServerFrame::Deliver { .. } | ServerFrame::LockedDeliver { .. }) => {
+                let (seq, envelope) = match frame {
+                    ServerFrame::Deliver { seq, envelope } => (seq, envelope),
+                    ServerFrame::LockedDeliver { seq, packet } => {
+                        let plain = self
+                            .phone
+                            .as_mut()
+                            .ok_or(Outcome::Error)?
+                            .open_delivery(seq, &packet)
+                            .map_err(|_| Outcome::Error)?;
+                        if plain.is_empty() || plain.len() > self.cfg.limits.max_envelope_bytes {
+                            return Err(Outcome::Error);
+                        }
+                        (seq, Bytes::from(plain))
+                    }
+                    _ => return Err(Outcome::Error),
+                };
                 // Already handed to the app (redelivered after a reconnect before the ACK
                 // landed): drop, so the app sees each seq exactly once.
                 if !self.inbound.on_deliver(seq) {

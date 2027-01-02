@@ -104,6 +104,7 @@ Test vectors (from `services/proxy/src/link.rs`):
 | `0x04` | C→S | `Attention` | `to [16]`, `payload` (≥ 1 byte): a nudge, routed within budgets per pair of accounts and blocks (§10.5); the recipient gets `0x84` |
 | `0x10` | C→S | `Auth` | protobuf `Auth` (§2) |
 | `0x81` | S→C | `Deliver` | `seq u64`, `envelope` (≥ 1 byte) |
+| `0x85` | S→C | `LockedDeliver` | v2 only, `seq u64`, chain start and locked envelope |
 | `0x82` | S→C | `SendResult` | `req_id u32`, `status u8`; status 0 accepted; 1 rejected: `reason u16`, `retry_after_ms u32`; 2 device mismatch: protobuf `DeviceMismatch` |
 | `0x83` | S→C | `Ephemeral` | `payload` |
 | `0x84` | S→C | `Attention` | `payload`: an event that came through the attention class (§10.5); apps honour a nudge only from this frame |
@@ -214,7 +215,7 @@ so a sender can't present one link as another. Recipients never fetch the page.
 
 1. After the upgrade the server sends `Hello`:
    `nonce` (bytes, 32, fresh per connection), `server_time_ms` (uint64),
-   `protocol_versions` (repeated uint32, currently `[1]`), `store_generation` (uint64, §3.6),
+   `protocol_versions` (repeated uint32, `[2]` for FoundationDB and `[1]` for development stores), `store_generation` (uint64, §3.6),
    `server_name` (string, informational).
 2. Within 5 s the device sends `Auth`: `device_id` (bytes, 16), `signature` (bytes, 64),
    `last_acked_seq` (uint64), `client_version` (string, ≤ 64 printable ASCII bytes),
@@ -238,6 +239,39 @@ connection (RFC 9266 `tls-exporter`: 32 bytes, label `EXPORTER-Channel-Binding`,
 a signature obtained by relaying the nonce over another TLS session does not verify; TLS
 must end at the delivery server. Without TLS (development only) it is 32 zero bytes. The server
 name is the only variable-length field and is length-prefixed. Test vector: §13.
+
+#### Device-held mailbox keys in version 2
+
+The server advertises exactly one version. A client without a durable mailbox
+key provider cannot use v2. A v1 Auth carries neither mailbox field.
+
+In v2, Auth field 6 is the 1,216-byte X-Wing public key and field 7 is an
+optional 1,216-byte replacement. Append these bytes to the transcript above
+before signing or verifying, with both integers in big-endian order.
+
+```text
+store_generation u64 || last_acked_seq u64 || mailbox_key || next_mailbox_key
+```
+
+The client saves the independent seed in the encrypted device vault before
+first use. After a day it stages a second seed on reconnect. Delivery checks
+the signature, authoritative registry and deletion epoch before accepting
+the public key. An already enrolled key must match in full. A change waits
+for an empty queue. AuthOk field 3 is true if the proposed key is active.
+After a lost reply, reconnect with both keys. The server recognizes an
+already committed proposal. Only the matching confirmation lets the app
+replace its saved seed. A device that loses both seeds needs recovery or
+re-enrollment under a new device identity. A mismatched key fails closed.
+
+A live `Deliver` still carries the original opaque envelope. Each v2 drain
+frame carries a 1,120-byte X-Wing start and a message lock with kind,
+16-byte chain ID, 4-byte step and authenticated ciphertext. Kind 0 wraps
+one envelope. Kind 1 wraps a 32-byte key followed by a sealed shared body.
+The additional space is at most 1,205 bytes. The device checks the chain
+ID, bounded step, sequence and authentication tags before handing the
+envelope to the inbox. Opening failure ends the connection without advancing
+the cursor. ACK still requires durable app processing. See the
+[codec](../crates/mailbox-lock/src/lock.rs).
 
 ### 2.3 One connection per device
 
@@ -303,14 +337,9 @@ recipient devices (after a timeout, a disconnect or a retryable rejection) withi
 stored at most once: the server answers it from a record of the send (a keyed fingerprint of the
 recipient set and where the send is stored), kept under a keyed hash of the key (never the key
 itself) and not linked to the sender; envelopes already acknowledged are not stored or routed
-again. The server detects a changed recipient set when the sends share a mailbox partition and returns reason 7. Disjoint partitions may accept the second send as new. A retry after 6 hours may be stored again;
-recipients drop it by the message ID inside the envelope.
-
-A node keeps the last 5 minutes of sends whole in memory. Of older ones it keeps 12 bytes each: 8
-bytes of the keyed hash and where the idempotency topic holds the rest. A send counts as a retry
-only when the whole record in that topic matches. If the topic can't be read at that moment, the
-send is refused as retryable, never stored twice. See
-[the table of sends](../crates/mailbox/src/iggy/retries.rs).
+again. A retry with different recipients is a conflict (reason 7).
+A retry after 6 hours may be stored again. Recipients drop it by the message ID
+inside the envelope. See the [mailbox contract](../crates/mailbox/src/lib.rs).
 
 ### 3.3 Delivery and ordering
 
@@ -470,9 +499,9 @@ The server checks, cheapest first: length and decoding; throttles; the challenge
 both keys and signatures; then spends the challenge (single use); then verifies the work; then
 consumes the invite and creates the account in one transaction.
 
-**Right after registering**, delivery nodes may not know the new device yet: they reload the
-directory from the registry within `directory_poll_ms` (1 s by default). A client that connects
-in that window gets 4000 like any unknown device. Apps therefore treat 4000 as retryable, with
+**Right after registering**, delivery nodes may not know the new device yet: a notice makes them
+read the change within milliseconds, and if it is lost they find it within `directory_poll_ms`
+(1 s by default). A client that connects in that window gets 4000 like any unknown device. Apps therefore treat 4000 as retryable, with
 backoff, for 10 seconds after registering (`ClientConfig::new_device_grace` in the Rust client).
 The server never looks a device up on behalf of an unauthenticated connection.
 
@@ -1591,10 +1620,8 @@ tag = HMAC-SHA256(franking key, "songbird.v1/franking-stamp\0" || key_id || comm
 **Disappearing envelopes.** An `EXPIRES` send gives each of its envelopes a deadline,
 `expire_after_s` after the store:
 
-- every mailbox (in memory, SurrealDB, Iggy) **never delivers it after the deadline**, and its
-  `seq` is skipped, as §3.3 allows for expired envelopes;
-- the mailbox **deletes it at the next sweep** even if no device ever connected. In Iggy its key is
-  punctured, so it cannot be read again, nor come back on a restart;
+- every mailbox skips the expired envelope and its sequence as permitted in §3.3,
+- the next sweep deletes the entry even if the device never reconnects,
 - apps set it to the chat's disappearing timer for messages in a chat with one, and for view-once
   media. Nothing about such an envelope is kept beyond delivery: the server keeps no copy of any
   delivered envelope, and backups never hold the mailbox. View-once attachments are
@@ -2702,12 +2729,13 @@ bound in, so an old profile cannot be served under a newer version.
 
 ### 10.5 Presence, last seen and nudges
 
-The server never reveals connection state: no answer, header or timing tells a sender whether a
-recipient is online. Apps tell their allowed contacts themselves (`songbird_content::presence`).
+Apps tell their allowed contacts their status directly (`songbird_content::presence`). The
+service reports no per-device result. Transport timing and traffic volume can still reveal
+activity. A device holding a socket may be invisible or running a background task.
 
 **Presence** (`Content.presence`: online, away, busy, or offline with `last_seen_ms` to the
-minute; `wants_reply` when just come online) goes **sealed**, in one batch to every allowed
-contact's devices:
+minute, `wants_reply` on foreground and refresh) goes **sealed**. Split a large audience at
+either wire limit and recompute the combined access key for each resulting batch.
 
 ```text
 PUT /v1/ephemeral/sealed   (no device signature)
@@ -2725,17 +2753,27 @@ group typing over the identified WebSocket.
   cannot probe anyone. A wrong key refuses the whole batch, with the same 204; devices
   that are not listed are left out.
 - Throttle: per IP range, counted per device addressed (1,000,000 an hour, burst 20,000).
-- Never stored; routed to connected devices only; the answer is always 204 with no body.
+- Status payloads are never stored. They reach connected devices only. Valid requests and
+  failed recipient-key checks both return 204 with no body. Rate limits and malformed
+  requests may still produce request-level errors.
 - The server learns who receives presence and when, never who sent it, beyond correlating the
   request's address and time with the sender's own connection (sealed sender's known limit).
 
-**The sender's rules** (`Presencer`): at most one batch per 5 s, the latest state wins and is
-always sent after the debounce; the same state is not sent twice; going background sends
-"offline" with last seen (if shared); contacts that asked get one reply each, at most once a
-minute; **invisible sends nothing at all**, and neither does "Nobody" for both online and last
-seen. A contact who was offline all along keeps the last value it saw, or shows "last seen
-recently": the server keeps no presence state. Reciprocity: a user who shares last seen with
-nobody sees nobody's.
+**Sender rules.** The last change wins a five-second debounce. Background sends offline
+with last seen if allowed. Invisible and hiding both fields suppress all sends and replies.
+Once per minute a foreground session may ask up to 24 allowed contacts to refresh. The
+open chat comes first, then visible mobile rows or recently rendered desktop rows, then pinned and recent direct
+chats. A scroll alone sends nothing. Replies are limited to one per contact per minute.
+
+**Receiver rules.** Use the authenticated sender device and the encrypted content timestamp
+to order updates within that device. A sleeping phone cannot hide an active desktop.
+Busy takes precedence over online, then away. After 180 seconds without a refresh, a live
+observation expires on the next minute tick. Show the latest explicit last seen, if shared
+and reciprocal, or “recently”. Never infer a precise last-seen time from an expiry.
+
+**Routing.** Direct delivery nodes may store a short-lived device-to-node lease in
+FoundationDB. The lease has no status or contact list. It serves only to route live events.
+The [delivery runbook](RUNBOOKS/delivery.md) describes expiry and fallback.
 
 **Nudges** (`Content.attention {NUDGE}`) go identified on the WebSocket in the attention frame
 (`0x04`): the connection's ephemeral bucket, then budgets in `valkey-hot` per (sender,

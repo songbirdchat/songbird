@@ -7,13 +7,11 @@
 # <workdir> holds keys/ (songbird-loadgen keys --devices 10000 --out <workdir>/keys) and the
 # delivery configuration template named by CFG (default delivery-mem.toml), in which WORKERS and
 # STREAM are replaced per run. Environment: WORKERS_LIST (default "1 2 4 8"), DEVICES (2000),
-# LGCPUS (load generator CPUs, default 8-15,24-31), IGGY_FRESH (a script that restarts Iggy with
-# an empty data directory before each run; see iggy-fresh.sh).
+# LGCPUS (load generator CPUs, default 8-15,24-31).
 set -u
 B=$1; OUT=$2; shift 2; RATES="$@"
 : > "$OUT"
 for w in ${WORKERS_LIST:-1 2 4 8}; do
-  [ -n "${IGGY_FRESH:-}" ] && "$IGGY_FRESH"
   sed "s/WORKERS/$w/; s/STREAM/scale$w$RANDOM/" "$B/${CFG:-delivery-mem.toml}" > "$B/d.toml"
   taskset -c 0-7 target/release/songbird-delivery --config "$B/d.toml" > "$B/server.log" 2>&1 &
   PID=$!

@@ -89,7 +89,7 @@ r "install -d -m 0755 $remote/src $remote/deploy"
 rsync -az --delete --exclude target --exclude .git --exclude '.env*' --include '/.cargo/' --include '/.config/' --include '/.github/' --include '/.semgrep/' --exclude '/.*/' \
   --exclude /apps --exclude 'fuzz/corpus' --exclude 'fuzz/artifacts' --exclude '*.key' --exclude '*.pem' \
   ./ "$target:$remote/src/"
-rsync -az deploy/dev-vps/ deploy/compose/iggy-seccomp.json "$target:$remote/deploy/"
+rsync -az deploy/dev-vps/ "$target:$remote/deploy/"
 
 echo "== images (built on the server)"
 r "cd $remote/deploy && docker build -q -t songbird-photon:dev photon" >/dev/null
@@ -171,7 +171,7 @@ echo "== start"
 if [ "$(r "docker network inspect songbird_songbird -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true")" != "172.30.0.0/24" ]; then
   r "$compose down --remove-orphans"
 fi
-r "$compose up -d --wait surrealdb iggy valkey-hot valkey-jobs rustfs"
+r "$compose up -d --wait surrealdb valkey-hot valkey-jobs rustfs"
 # The backup vaults' bucket: nothing in the services makes it (the api makes the attachments').
 r "set -a; . $remote/secrets/env; set +a
    ip=\$(docker inspect -f '{{with index .NetworkSettings.Networks \"songbird_songbird\"}}{{.IPAddress}}{{end}}' songbird-rustfs-1)

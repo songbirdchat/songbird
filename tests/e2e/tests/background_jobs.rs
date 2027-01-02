@@ -1,7 +1,7 @@
 //! Background job delivery with persistent storage. Runs when the whole compose stack is
 //! configured (`SONGBIRD_TEST_SURREALDB` (+ `_USER`, `_PASS`), `SONGBIRD_TEST_VALKEY`,
-//! `SONGBIRD_TEST_VALKEY_JOBS`, `SONGBIRD_TEST_RUSTFS` (+ `_ACCESS_KEY`, `_SECRET_KEY`), and Iggy
-//! for the mailbox when `SONGBIRD_TEST_IGGY` is set); with `SONGBIRD_REQUIRE_STACK=1` a missing
+//! `SONGBIRD_TEST_VALKEY_JOBS`, `SONGBIRD_TEST_RUSTFS` (+ `_ACCESS_KEY`, `_SECRET_KEY`), and SurrealDB
+//! for the mailbox when `SONGBIRD_TEST_SURREALDB` is set); with `SONGBIRD_REQUIRE_STACK=1` a missing
 //! one fails instead of skipping.
 //!
 //! - `account_deletion_is_verified_across_every_store`: an account with messages waiting, a live
@@ -206,16 +206,20 @@ async fn account_deletion_is_verified_across_every_store() {
         .create_account(&bob, &[(b1.id, b1.key().public_key())])
         .await
         .unwrap();
+    // Alice lets anyone write to her: Bob has no access key of hers.
+    registry
+        .put_profile(&alice, 1, b"profile", &[0xA1; 16], true)
+        .await
+        .unwrap();
 
     // Delivery, its directory followed from the registry.
-    let rows = registry.load_directory().await.unwrap();
     let mut cfg = settings();
     cfg.listen = "127.0.0.1:0".parse().unwrap();
     let listener = tokio::net::TcpListener::bind(cfg.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = Arc::new(Shared::new(
         cfg,
-        Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))),
+        Directory::from_registry(&registry).await.unwrap(),
         test_mailbox().await,
         LocalRouter::new(),
         DeliveryMetrics::default(),
@@ -231,7 +235,6 @@ async fn account_deletion_is_verified_across_every_store() {
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(100),
         stop_rx.clone(),
     ));
@@ -464,7 +467,7 @@ async fn account_deletion_is_verified_across_every_store() {
     );
     assert!(registry.device(&a1.id).await.unwrap().is_none());
     assert!(registry.grant(&pending).await.unwrap().is_none());
-    // Mailbox (Iggy in CI): nothing pending, no counters, for either device.
+    // Mailbox (SurrealDB in CI): nothing pending, no counters, for either device.
     for d in [a1.id, a2.id] {
         assert!(!shared.mailbox.knows(&d).await.unwrap());
         assert_eq!(shared.mailbox.count_pending(&d).await.unwrap(), 0);
@@ -572,7 +575,6 @@ async fn device_removal_is_verified_across_every_store_and_spares_the_rest() {
         Arc::clone(&registry),
         Arc::clone(&shared.directory),
         Arc::clone(&shared.generation),
-        registry.directory_version().await.unwrap(),
         Duration::from_millis(100),
         stop_rx.clone(),
     ));
@@ -837,7 +839,7 @@ async fn an_offline_device_receives_a_push_end_to_end() {
     let shared = Arc::new(
         Shared::new(
             cfg,
-            Directory::from_accounts(rows.into_iter().map(|(d, a, k)| (d, k, a))),
+            Directory::from_accounts(rows.into_iter().map(|r| (r.device, r.key, r.account))),
             test_mailbox().await,
             LocalRouter::new(),
             metrics.clone(),

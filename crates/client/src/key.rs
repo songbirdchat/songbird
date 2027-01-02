@@ -8,6 +8,7 @@ use songbird_types::DeviceId;
 pub struct DeviceKey {
     device: DeviceId,
     pair: Ed25519KeyPair,
+    pub(crate) mailbox: Option<std::sync::Arc<dyn MailboxKeys>>,
 }
 
 impl std::fmt::Debug for DeviceKey {
@@ -23,7 +24,24 @@ impl std::fmt::Debug for DeviceKey {
 #[error("invalid device key")]
 pub struct KeyError;
 
+use songbird_mailbox_lock::xwing::Secret;
+
+/// The app must durably persist both keys before offering a rotation.
+pub trait MailboxKeys: Send + Sync {
+    /// Load the active key and any outstanding proposal.
+    fn load(&self) -> Result<(Secret, Option<Secret>), KeyError>;
+    /// Atomically replace the active key with the exact accepted proposal.
+    fn promote(&self, public: &[u8]) -> Result<(), KeyError>;
+}
+
 impl DeviceKey {
+    /// Attach the device's encrypted mailbox key store.
+    #[must_use]
+    pub fn with_mailbox_keys(mut self, keys: std::sync::Arc<dyn MailboxKeys>) -> Self {
+        self.mailbox = Some(keys);
+        self
+    }
+
     /// From a 32-byte Ed25519 seed (the private key). The app keeps the seed in its secure
     /// storage; the server only ever learns the public key.
     ///
@@ -31,7 +49,11 @@ impl DeviceKey {
     /// [`KeyError`] if the seed is rejected.
     pub fn from_seed(device: DeviceId, seed: &[u8; 32]) -> Result<Self, KeyError> {
         let pair = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| KeyError)?;
-        Ok(Self { device, pair })
+        Ok(Self {
+            device,
+            pair,
+            mailbox: None,
+        })
     }
 
     /// A fresh random key for `device`.

@@ -29,7 +29,7 @@ use bytes::Bytes;
 use songbird_accounts::{Registry, push_index};
 use songbird_jobs::{Job, ObjectKey, Outcome, Queue, Work};
 use songbird_link::devices::{DeviceRequest, decode_response};
-use songbird_link::{Handler, LinkClient};
+use songbird_link::{Handler, completion::Client as LinkClient};
 use songbird_service::telemetry::sharded::ShardedCounter as Counter;
 use songbird_types::{AccountId, DeviceId};
 
@@ -72,7 +72,7 @@ impl DeliveryLink {
             }
             Self::Nodes(nodes) => {
                 for node in nodes {
-                    if let Ok(r) = node.call(&payload, LINK_TIMEOUT).await
+                    if let Some(r) = node.call(&payload, LINK_TIMEOUT).await
                         && let Some(Ok(v)) = decode_response(&r, n)
                     {
                         return Ok(v);

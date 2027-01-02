@@ -44,9 +44,8 @@ Use the [delivery runbook](delivery.md) for missing envelopes and the
 
 ## `PUT /v1/messages` refusing sends (`api_sends_rejected` rising, reason 6)
 
-The HTTP send path answers `SendResult` reason 6 (unavailable, retry in 1 s)
-in three degraded modes. Messages are never lost: nothing is stored, and the client retries with
-the same idempotency key (or sends over its WebSocket once it reconnects).
+Reason 6 means unavailable. A commit can succeed even if its reply is lost.
+Retry after one second with the same idempotency key, including on WebSocket reconnect.
 
 - Detection: `api_sends_rejected` rises with `api_sends_accepted` flat; `api_errors` rises when
   the rate limiter is the cause; `api_send_mailbox_errors` when the store is.
@@ -54,14 +53,9 @@ the same idempotency key (or sends over its WebSocket once it reconnects).
   1. **`valkey-hot` unreachable** (rate limiter and nonces): the limiter fails closed, so no send
      passes unmetered (and authentication already fails without nonces: 503). Restore
      `valkey-hot`; nothing to replay.
-  2. **Partition owners unknown or unreachable** (`api` reads the leases from the router's Valkey
-     every third of a lease): check the router Valkey, the delivery nodes' health, and that the
-     delivery nodes list `api.` in `[delivery.cluster] senders` (otherwise every store is refused
-     at the link handshake). During a failover expect a few seconds of reason 6.
-  3. **A delivery node refusing `api`'s requests** (`IggyMailbox::sender_requests_refused`
-     rising on the node): something in `api` asked for more than a store, which a sound `api`
-     never does. Treat it as a possible compromise of the `api` host: rotate its link certificate
-     (runbook `mtls-rotation.md`) and investigate.
+  2. Check reachability and peer certificate names in `api.send.nodes`. Delivery
+     must admit `api.` and use the same mailbox scope. Check the database and
+     router independently. Only submissions are accepted on this link.
 - Verification: `api_sends_accepted` rises again; `api_sends_rejected` back to its usual rate
   (device mismatches and rate limits only).
 
@@ -164,11 +158,22 @@ into `songbird-push` alone. `cargo xtask secret-scope` fails CI if anything else
 - Impact: attachments cannot be sent or fetched; messages unaffected; deletion jobs retry.
 - Recovery: restore RustFS; clients retry uploads with a new grant after expiry.
 
-## Directory reload failing (delivery logs "directory version poll failed")
+## Directory not following the registry (logs "directory poll failed")
 
-- Impact: new accounts cannot connect, and a deleted device could still authenticate until the
-  registry is reachable (its open sessions were already closed by the deletion).
-- Recovery: restore SurrealDB connectivity; the directory reloads within `poll_ms`.
+Every `api` and delivery node keeps the device directory in memory and patches it with what
+changed. A change through `api` publishes an empty notice on `songbird:directory` in
+`valkey-hot`, and the other nodes read the change from SurrealDB at once. Every node also polls
+every `poll_ms` (`directory_poll_ms` in `api`), which finds changes whose notice was lost and
+those the worker makes.
+
+- Registry unreachable. Impact: new accounts cannot connect, and a deleted device could still
+  authenticate until the registry is reachable (its open sessions were already closed by the
+  deletion). Recovery: restore SurrealDB connectivity; nodes catch up within `poll_ms`.
+- `valkey-hot` unreachable. Impact: directory changes take up to `poll_ms` instead of a few
+  milliseconds; nothing is lost. Recovery: none needed for the directory. Nodes subscribe again
+  by themselves and look once when they do.
+- After a restore, bump the store generation as the restore runbook says: a node that sees it
+  move loads the whole directory instead of patching it.
 
 ## Registration refusing or throttling sign-ups
 

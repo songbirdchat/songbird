@@ -9,7 +9,6 @@ images:
   valkey: "valkey/valkey:9.1.3-alpine3.24@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b"
   rustfs: "rustfs/rustfs:1.0.5" # digest pending
   livekit: "livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20"
-  iggy: "apache/iggy:0.10.0@sha256:176125a0580f526b0fee8b98ccf4ed5f77e243066183243d87282abce4851bf3"
   ghostunnel: "ghostunnel/ghostunnel:v1.11.5@sha256:65c4e34ec0ee0f30ea1f72b7411ec70a91c32fc50f067a8466ad2adb1e7420f2"
   # Monitoring on the bastion.
   prometheus: "prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996"
@@ -46,7 +45,7 @@ songbird_admin_ports:
 
 # Internal (private network only) ports by role, opened in nftables from private_cidr only.
 internal_ports_by_role:
-  data: [8000, 8090, 6379, 6380, 9010]
+  data: [8000, 6379, 6380, 9010]
   # LiveKit's tunnel (7880) and Valkey (6381) are opened per source host in nftables.
   calls: []
   edge: [9101, 9102, 9106]
@@ -74,13 +73,12 @@ open_files_limit: 1048576
 # Mutual TLS: one leaf certificate per component per host, issued by the internal intermediate CA
 # (tools/admin, `songbird-admin ca`). Files are owned by the uid the component runs as.
 tls_components_by_role:
-  data: [surrealdb, iggy, valkey-hot, valkey-jobs, rustfs]
+  data: [surrealdb, valkey-hot, valkey-jobs, rustfs]
   edge: [delivery, api, billing]
   worker: [push, worker]
   calls: [calls, livekit, valkey-livekit]
 tls_owner_uid:
   surrealdb: 65532
-  iggy: 0
   valkey-hot: 999
   valkey-jobs: 999
   rustfs: 65532 # read by the ghostunnel in front of RustFS
@@ -95,9 +93,6 @@ tls_owner_uid:
 tls_leaf_days: 30
 tls_renew_within_days: 10
 
-# Iggy (mailbox log): shard threads and buffer pool on the shared beta data host.
-iggy_cpu_allocation: "2"
-iggy_memory_pool: "1 GiB"
 
 valkey_hot_maxmemory: 2gb
 valkey_jobs_maxmemory: 2gb
@@ -120,8 +115,12 @@ livekit_webhook_port: 9106
 livekit_turn_relay_range: [30000, 40000]
 livekit_valkey_maxmemory: 512mb
 
-# Fixed at topic creation. Must match across API and delivery for the topic's lifetime.
-songbird_mailbox_partitions: 64
+# How delivery nodes and api reach sessions on other nodes: valkey or direct. Changing it needs
+# all of them stopped at once (docs/RUNBOOKS/delivery.md, "Routing between nodes").
+songbird_router: direct
+# Provision a separate triple-replicated cluster and a v2-compatible release first.
+songbird_fdb_ready: false
+songbird_fdb_dir: /etc/songbird/foundationdb
 
 # Per-container file allowlists. Push has its own credential task.
 songbird_secret_files:
@@ -143,7 +142,6 @@ songbird_secret_files:
     - storage_secret
     - media_secret
     - requests_secret
-    - idempotency_secret
     - cluster_secret
     - franking_key
     - calls_secret
@@ -154,16 +152,14 @@ songbird_secret_files:
     - kt_vrf_key
     - tokens_secret
   delivery:
+    - fdb_master
     - registry_db_password_delivery
-    - iggy_password
     - jobs_secret
     - valkey_jobs_password
     - valkey_hot_password
     - requests_secret
-    - idempotency_secret
     - cluster_secret
     - franking_key
-    - mailbox_master_key
   worker:
     - registry_db_password_worker
     - push_db_password_worker

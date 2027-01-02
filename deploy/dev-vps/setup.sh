@@ -19,7 +19,7 @@ sec=$base/secrets; cfg=$base/config; push_sec=$base/push-secrets; bill_sec=$base
 install -d -m 0755 "$base" "$cfg" "$base/tls"
 install -d -m 0750 -o root -g 65532 "$sec" "$sec/link" "$push_sec" "$bill_sec"
 install -d -m 0700 "$base/ca" "$base/offline"
-install -d -m 0700 -o 65532 -g 65532 "$base/admin" "$base/mailbox-keys"
+install -d -m 0700 -o 65532 -g 65532 "$base/admin"
 
 own() { chown root:65532 "$1"; chmod 0640 "$1"; }
 hexfile() { # a 32-byte hex key, made once
@@ -28,7 +28,7 @@ hexfile() { # a 32-byte hex key, made once
   own "$f"
 }
 for k in push-index jobs registration usernames keys calls livekit-secret profiles storage media \
-         requests idempotency cluster franking mailbox-master vault kt kt-log kt-vrf tokens \
+         requests idempotency cluster franking vault kt kt-log kt-vrf tokens \
          system-key billing; do
   hexfile "$k"
 done
@@ -44,9 +44,6 @@ RUSTFS_SECRET_KEY=$(openssl rand -hex 24)
 EOF
   )
 fi
-grep -q '^IGGY_ROOT_PASSWORD=' "$sec/env" || echo "IGGY_ROOT_PASSWORD=$(openssl rand -hex 24)" >> "$sec/env"
-iggy_pass=$(sed -n 's/^IGGY_ROOT_PASSWORD=//p' "$sec/env")
-(umask 077; printf 'IGGY_ROOT_USERNAME=iggy\nIGGY_ROOT_PASSWORD=%s\n' "$iggy_pass" > "$sec/iggy.env")
 (umask 077; printf 'LIVEKIT_KEYS=songbird: %s\n' "$(cat "$sec/livekit-secret.hex")" > "$sec/livekit.env")
 
 # Keys whose public half goes into a config: made once by songbird-admin, which prints it.
@@ -134,12 +131,6 @@ livekit_url = \"wss://livekit.$domain\"
 api_url = \"http://songbird-livekit:7880\"
 api_key = \"songbird\"
 api_secret = { file = \"/run/songbird/livekit-secret.hex\" }"
-# The mailbox's partitions are fixed when delivery first makes the topic.
-mailbox='stream = "songbird"
-topic = "mailbox"
-partitions = 4
-idempotency_secret = { file = "/run/songbird/idempotency.hex" }'
-
 { common 9102; cat <<EOF
 
 [api]
@@ -183,7 +174,9 @@ secret = { file = "/run/songbird/requests.hex" }
 moderation_key = "$(cat "$base/offline/moderation.public")"
 $abuse
 [api.send]
-$mailbox
+nodes = [{ name = "delivery.vps.songbird.internal", addr = "172.30.0.10:9211" }]
+namespace = "songbird"
+database = "mailbox"
 cluster_secret = { file = "/run/songbird/cluster.hex" }
 franking_key = { file = "/run/songbird/franking.hex" }
 node_name = "api.vps.songbird.internal"
@@ -216,14 +209,11 @@ franking_key = { file = "/run/songbird/franking.hex" }
 cert_chain = "/etc/songbird/tls/tls.crt"
 key = { file = "/etc/songbird/tls/tls.key" }
 [delivery.mailbox]
-backend = "iggy"
-[delivery.mailbox.iggy]
-addr = "iggy:8090"
-user = "iggy"
-pass = { env = "IGGY_ROOT_PASSWORD" }
-$mailbox
-key_dir = "/var/lib/songbird/mailbox-keys"
-master_key = { file = "/run/songbird/mailbox-master.hex" }
+backend = "surrealdb"
+[delivery.mailbox.surrealdb]
+$(surreal)
+database = "mailbox"
+idempotency_secret = { file = "/run/songbird/idempotency.hex" }
 [delivery.router]
 backend = "valkey"
 [delivery.router.valkey]

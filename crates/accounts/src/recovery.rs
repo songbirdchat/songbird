@@ -156,7 +156,8 @@ impl Registry {
         identity: &[u8; 33],
         job: &Job,
     ) -> Result<Vec<DeviceId>, RegistryError> {
-        let sql = "BEGIN TRANSACTION;
+        let sql = concat!(
+            "BEGIN TRANSACTION;
              LET $tok = (DELETE ONLY ltoken:[$t] RETURN BEFORE);
              IF $tok = NONE OR $tok.expires <= time::now() OR $tok.device != $d
                OR $tok.account != $a OR $tok.kind = NONE { THROW 'songbird:token' };
@@ -169,10 +170,11 @@ impl Registry {
              DELETE ltoken WHERE account = $a RETURN NONE;
              CREATE device:[$d] SET account = $a, key = $k, ik = $ik, prim = true,
                disabled = false, at = time::now() RETURN NONE;
-             UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;
-             UPDATE directory:v SET version += 1 RETURN NONE;
-             RETURN $gone;
-             COMMIT TRANSACTION;";
+             UPSERT outbox:[$j] SET job = $job, at = time::now() RETURN NONE;",
+            directory_changed!("[$a]"),
+            "RETURN $gone;
+             COMMIT TRANSACTION;"
+        );
         self.retry(
             sql,
             || {
@@ -214,5 +216,6 @@ impl Registry {
             },
         )
         .await
+        .inspect(|_| self.note_directory_change())
     }
 }

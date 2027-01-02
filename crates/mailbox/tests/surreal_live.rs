@@ -19,6 +19,14 @@ use songbird_mailbox::{Mailbox, MailboxError, MlsCommit, NewEnvelope, Payload, S
 use songbird_surreal::{Config as RpcConfig, Value};
 use songbird_types::DeviceId;
 
+async fn connect(cfg: SurrealConfig) -> Result<SurrealMailbox, MailboxError> {
+    #[cfg(feature = "compio-rpc")]
+    if std::env::var_os("SONGBIRD_TEST_COMPIO").is_some() {
+        return SurrealMailbox::connect_compio(cfg).await;
+    }
+    SurrealMailbox::connect(cfg).await
+}
+
 fn config(name: &str) -> Option<SurrealConfig> {
     let Ok(addr) = std::env::var("SONGBIRD_TEST_SURREALDB") else {
         assert!(
@@ -91,7 +99,7 @@ async fn wait_pending(m: &SurrealMailbox, dev: &DeviceId, want: u64) {
 #[tokio::test]
 async fn store_fetch_ack_and_seq_rules() {
     let Some(cfg) = config("basic") else { return };
-    let m = SurrealMailbox::connect(cfg).await.unwrap();
+    let m = connect(cfg).await.unwrap();
     assert_eq!(m.store_generation().await.unwrap(), 1);
     let out = m
         .store(per(&[(d(1), "a"), (d(2), "b"), (d(1), "c")]))
@@ -113,7 +121,7 @@ async fn store_fetch_ack_and_seq_rules() {
 #[tokio::test]
 async fn idempotency_replays_and_conflicts() {
     let Some(cfg) = config("idem") else { return };
-    let m = SurrealMailbox::connect(cfg).await.unwrap();
+    let m = connect(cfg).await.unwrap();
     let mut req = per(&[(d(1), "a"), (d(2), "b")]);
     req.idempotency_key = Some([3; 16]);
     let first = m.store(req.clone()).await.unwrap();
@@ -142,7 +150,7 @@ async fn one_bad_send_does_not_fail_its_batch() {
     };
     cfg.max_per_device = 2;
     cfg.max_wait = Duration::from_millis(20);
-    let m = Arc::new(SurrealMailbox::connect(cfg).await.unwrap());
+    let m = Arc::new(connect(cfg).await.unwrap());
     m.store(per(&[(d(9), "x"), (d(9), "y")])).await.unwrap();
     // Sent together so they share a transaction: one full mailbox, one fine send.
     let (a, b) = tokio::join!(m.store(per(&[(d(9), "z")])), m.store(per(&[(d(8), "ok")])));
@@ -154,7 +162,7 @@ async fn one_bad_send_does_not_fail_its_batch() {
 #[tokio::test]
 async fn shared_body_is_stored_once() {
     let Some(cfg) = config("shared") else { return };
-    let m = SurrealMailbox::connect(cfg).await.unwrap();
+    let m = connect(cfg).await.unwrap();
     let devices: Vec<DeviceId> = (0..1000u32)
         .map(|i| {
             let mut b = [0u8; 16];
@@ -218,7 +226,7 @@ async fn shared_body_is_stored_once() {
 #[tokio::test]
 async fn mls_commits_are_ordered_by_epoch() {
     let Some(cfg) = config("mls") else { return };
-    let m = Arc::new(SurrealMailbox::connect(cfg).await.unwrap());
+    let m = Arc::new(connect(cfg).await.unwrap());
     let commit = |epoch, key: u8| StoreRequest {
         expires_after: None,
         idempotency_key: Some([key; 16]),
@@ -257,7 +265,7 @@ async fn concurrent_senders_get_gap_free_unique_seqs() {
     let Some(cfg) = config("concurrent") else {
         return;
     };
-    let m = Arc::new(SurrealMailbox::connect(cfg).await.unwrap());
+    let m = Arc::new(connect(cfg).await.unwrap());
     let mut tasks = Vec::new();
     for t in 0..50u8 {
         let m = Arc::clone(&m);
@@ -294,7 +302,7 @@ async fn concurrent_senders_get_gap_free_unique_seqs() {
 #[tokio::test]
 async fn expiry_deletes_old_entries_and_bodies() {
     let Some(cfg) = config("expiry") else { return };
-    let m = SurrealMailbox::connect(cfg).await.unwrap();
+    let m = connect(cfg).await.unwrap();
     m.store(per(&[(d(1), "old")])).await.unwrap();
     m.store(StoreRequest {
         expires_after: None,
@@ -331,7 +339,7 @@ async fn expiry_deletes_old_entries_and_bodies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_devices_ack_in_bulk() {
     let Some(cfg) = config("bulkack") else { return };
-    let m = Arc::new(SurrealMailbox::connect(cfg).await.unwrap());
+    let m = Arc::new(connect(cfg).await.unwrap());
     let devices: Vec<DeviceId> = (0..500).map(|_| DeviceId::random().unwrap()).collect();
     for round in 0..10u64 {
         let mut tasks = Vec::new();
@@ -369,7 +377,7 @@ async fn the_disappearing_hint_skips_then_deletes() {
     let Some(cfg) = config("disappearing") else {
         return;
     };
-    let m = SurrealMailbox::connect(cfg).await.unwrap();
+    let m = connect(cfg).await.unwrap();
     m.store(per(&[(d(1), "keep")])).await.unwrap();
     let mut short = per(&[(d(1), "gone")]);
     short.expires_after = Some(Duration::from_secs(1));
@@ -411,4 +419,24 @@ async fn the_disappearing_hint_skips_then_deletes() {
         .await
         .unwrap();
     assert_eq!(bodies.as_i64(), Some(0));
+}
+
+#[tokio::test]
+async fn stale_writer_cannot_reuse_an_acknowledged_sequence() {
+    let Some(cfg) = config("stale") else { return };
+    let a = connect(cfg.clone()).await.unwrap();
+    let b = connect(cfg).await.unwrap();
+    let device = d(1);
+    assert_eq!(a.store(per(&[(device, "a")])).await.unwrap().seqs, [1]);
+    assert_eq!(b.store(per(&[(device, "b")])).await.unwrap().seqs, [2]);
+    b.ack_up_to(&device, 2).await.unwrap();
+    wait_pending(&a, &device, 0).await;
+    // The row for 2 can no longer protect us with a duplicate-key error.
+    let result = a
+        .store(per(&[(device, "c"), (d(2), "extra")]))
+        .await
+        .unwrap();
+    assert_eq!(result.seqs, [3, 1]);
+    assert_eq!(a.fetch_after(&device, 2, 1).await.unwrap()[0].envelope, "c");
+    assert_eq!(b.count_pending(&d(2)).await.unwrap(), 1);
 }

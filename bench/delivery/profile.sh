@@ -4,7 +4,7 @@
 #   bench/delivery/profile.sh <suite work dir> <out prefix> [loadgen run args...]
 #
 # Uses the node bench/delivery/suite.sh set up in <suite work dir> (certificates, devices, its last
-# delivery.toml, Iggy still running). Builds delivery with the `profiling` profile (release with
+# delivery.toml, SurrealDB still running). Builds delivery with the `profiling` profile (release with
 # symbols), runs the given load (default: steady at 1,000/s for 40 s), records perf with call
 # stacks for 15 s from second PROFILE_DELAY (default 12; past the connection ramp-up, which takes
 # about 1.5 s per 1,000 TLS devices), and writes <out prefix>.folded (stacks with counts) and

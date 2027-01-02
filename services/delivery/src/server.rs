@@ -4,6 +4,23 @@
 //! connections per second and a cap limits open ones. Refused connections still get a
 //! WebSocket close (4101) with a retry hint, so clients back off instead of hammering.
 
+#[cfg(feature = "compio-ws")]
+mod completion;
+
+#[cfg(feature = "compio-ws")]
+/// Run a native Compio node with an executor-independent mailbox and router.
+/// Dropping the last stop sender begins drain on all sessions.
+pub fn direct_worker<M: Mailbox, R: Router>(
+    listener: std::net::TcpListener,
+    tls: Option<Arc<ServerConfig>>,
+    shared: Arc<Shared<M, R>>,
+    stop: flume::Receiver<()>,
+    core: songbird_runtime::Core,
+    ready: impl FnOnce(std::io::Result<()>) -> bool,
+) {
+    completion::worker(listener, tls, shared, stop, core, ready);
+}
+
 use std::io::BufReader;
 use std::sync::Arc;
 use std::time::Duration;
@@ -226,7 +243,14 @@ pub(crate) async fn connected<S: Socket, M: Mailbox, R: Router>(
     }
     shared.metrics.connections.inc();
     shared.metrics.connections_open.inc();
-    let left = session::run(ws, Arc::clone(&shared), drain.clone(), binding).await;
+    let mut stop = drain.clone();
+    let left = session::run(
+        ws,
+        Arc::clone(&shared),
+        async move { stop.wait_for(|v| *v).await.is_ok() },
+        binding,
+    )
+    .await;
     shared.metrics.connections_open.dec();
     if let Some(left) = left {
         handover::settle(&shared, left, drain).await;

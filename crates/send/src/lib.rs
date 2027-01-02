@@ -1,6 +1,6 @@
 //! The send path as a library: every service that sends — `delivery` for the WebSocket
 //! `Send` frame, `api` for `PUT /v1/messages`, later `calls` and `worker` — links this crate and
-//! takes the same tested path, with no internal network Send API and no extra hop.
+//! takes the same tested path, with a store-only link for HTTP submissions.
 //!
 //! ```text
 //! check (reserved prefix, duplicates, device list) ─▶ store (idempotent, durable) ─▶ acknowledge
@@ -11,7 +11,7 @@
 //!   that addresses an account addresses all of its devices (except the sender's own). On a
 //!   mismatch nothing is stored; the client re-encrypts for the corrected list.
 //! - **Store before acknowledge** (invariant 1): [`SendPath::store`] returns only once the mailbox
-//!   (Iggy) holds the send durably; the caller acknowledges after it and only then calls
+//!   holds the send durably; the caller acknowledges after it and only then calls
 //!   [`SendPath::route`]. Idempotency is the mailbox's (keyed tag plus recipient fingerprint), so
 //!   a retry over another transport (WebSocket, then HTTP) is stored once.
 //! - **Routing never blocks on a recipient**, and a device with no session anywhere gets a
@@ -33,7 +33,10 @@ pub mod config;
 pub mod directory;
 pub mod franking;
 pub mod gate;
+pub mod notices;
 pub mod push;
+mod shards;
+pub mod submit;
 pub mod system;
 
 use std::time::{Duration, Instant};

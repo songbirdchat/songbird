@@ -135,6 +135,8 @@ pub enum DbError {
 
 /// A reconnecting SurrealDB handle.
 pub struct Db {
+    #[cfg(feature = "compio-rpc")]
+    native: bool,
     cfg: Config,
     current: tokio::sync::Mutex<Option<Client>>,
     #[cfg(test)]
@@ -150,6 +152,22 @@ impl std::fmt::Debug for Db {
 }
 
 impl Db {
+    /// Registry RPC on Compio, including reconnects.
+    ///
+    /// # Errors
+    /// Returns connection or scoped login errors.
+    #[cfg(feature = "compio-rpc")]
+    pub async fn connect_compio(cfg: Config) -> Result<Self, DbError> {
+        let c = Client::connect_compio(&cfg).await?;
+        Ok(Self {
+            cfg,
+            native: true,
+            current: tokio::sync::Mutex::new(Some(c)),
+            #[cfg(test)]
+            failures: None,
+        })
+    }
+
     /// Connects now (a bad address or password fails at start-up).
     ///
     /// # Errors
@@ -158,6 +176,8 @@ impl Db {
         let c = Client::connect(&cfg).await?;
         Ok(Self {
             cfg,
+            #[cfg(feature = "compio-rpc")]
+            native: false,
             current: tokio::sync::Mutex::new(Some(c)),
             #[cfg(test)]
             failures: None,
@@ -180,6 +200,13 @@ impl Db {
         {
             return Ok(c.clone());
         }
+        #[cfg(feature = "compio-rpc")]
+        let c = if self.native {
+            Client::connect_compio(&self.cfg).await?
+        } else {
+            Client::connect(&self.cfg).await?
+        };
+        #[cfg(not(feature = "compio-rpc"))]
         let c = Client::connect(&self.cfg).await?;
         *cur = Some(c.clone());
         Ok(c)
@@ -312,13 +339,13 @@ mod publication_tests {
             timeout: Duration::ZERO,
             max_message_bytes: 0,
         };
-        Registry {
-            db: Db {
-                cfg,
-                current: tokio::sync::Mutex::new(None),
-                failures: Some(tokio::sync::Mutex::new(failures.into_iter().collect())),
-            },
-        }
+        Registry::over(Db {
+            cfg,
+            #[cfg(feature = "compio-rpc")]
+            native: false,
+            current: tokio::sync::Mutex::new(None),
+            failures: Some(tokio::sync::Mutex::new(failures.into_iter().collect())),
+        })
     }
 
     fn rpc_conflict() -> DbError {

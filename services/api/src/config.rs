@@ -1266,9 +1266,28 @@ impl Validate for AdminSettings {
     }
 }
 
-/// `[api.send]`: `PUT /v1/messages` through the shared send path. `api` owns no mailbox
-/// partition: it stores on each partition's owner over node links, admitted there for the store
-/// of a send only. Everything that must match the delivery nodes is named so.
+/// How `api` reaches the devices' sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendRouter {
+    /// Over Valkey pub/sub.
+    #[default]
+    Valkey,
+    /// Over node links to the delivery nodes.
+    Direct,
+}
+
+/// Private store-only delivery endpoint with a certificate identity.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmissionNode {
+    /// Certificate name.
+    pub name: String,
+    /// Private address of the submission listener.
+    pub addr: SocketAddr,
+}
+
+/// Settings for the authenticated HTTP send fallback.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendSettings {
@@ -1288,21 +1307,15 @@ pub struct SendSettings {
     /// Group send burst: the delivery nodes' `session.group_send_burst`.
     #[serde(default = "default_group_send_burst")]
     pub group_send_burst: u32,
-    /// Iggy stream of the mailbox: the delivery nodes' `mailbox.iggy.stream`.
-    pub stream: String,
-    /// Iggy topic: the delivery nodes' `mailbox.iggy.topic`.
-    pub topic: String,
-    /// Partitions: the delivery nodes' `mailbox.iggy.partitions`.
-    pub partitions: u32,
-    /// The delivery nodes' `mailbox.iggy.idempotency_secret` (64 hex characters), so a retry
-    /// over the WebSocket after an HTTP attempt is recognised.
-    pub idempotency_secret: SecretRef,
-    /// Longest wait for a partition owner's answer, milliseconds.
+    /// Private delivery nodes with API submission enabled.
+    pub nodes: Vec<SubmissionNode>,
+    /// Routing scope of the shared mailbox.
+    pub namespace: String,
+    /// Routing scope of the shared mailbox.
+    pub database: String,
+    /// Limit on a submission, including connection establishment.
     #[serde(default = "default_send_timeout_ms")]
     pub timeout_ms: u64,
-    /// The delivery nodes' `cluster.lease_ttl_ms`: partition owners are read every third of it.
-    #[serde(default = "default_lease_ttl_ms")]
-    pub lease_ttl_ms: u64,
     /// This service's node-link identity (`api.<host>.songbird.internal`, internal CA).
     pub node_name: String,
     /// PEM chain, leaf first.
@@ -1311,7 +1324,11 @@ pub struct SendSettings {
     pub key: SecretRef,
     /// PEM root of the internal CA.
     pub ca: PathBuf,
-    /// The router's Valkey (`[delivery.router.valkey]`): routing and the partition leases.
+    /// The delivery nodes' `router.backend`.
+    #[serde(default)]
+    pub router: SendRouter,
+    /// The router's Valkey (`[delivery.router.valkey]`): routing (or, with the direct router,
+    /// which nodes are up).
     pub valkey: songbird_valkey::ValkeySettings,
     /// The router's cluster secret (64 hex characters).
     pub cluster_secret: SecretRef,
@@ -1345,9 +1362,6 @@ const fn default_send_burst() -> u32 {
 const fn default_send_timeout_ms() -> u64 {
     5_000
 }
-const fn default_lease_ttl_ms() -> u64 {
-    3_000
-}
 const fn default_directory_poll_ms() -> u64 {
     1_000
 }
@@ -1369,24 +1383,25 @@ impl Validate for SendSettings {
             "must be in 1..=100000",
         );
         v.check(
-            !self.stream.is_empty() && !self.topic.is_empty(),
-            "stream",
-            "and topic must be set",
+            !self.namespace.is_empty() && !self.database.is_empty(),
+            "database",
+            "specify the shared mailbox namespace and database",
         );
         v.check(
-            (1..=4096).contains(&self.partitions),
-            "partitions",
-            "must be in 1..=4096",
+            !self.nodes.is_empty()
+                && self.nodes.iter().all(|n| {
+                    n.name.starts_with("delivery.")
+                        && n.name.ends_with(".songbird.internal")
+                        && n.addr.port() != 0
+                        && songbird_types::config::is_internal_ip(n.addr.ip())
+                }),
+            "nodes",
+            "requires private delivery endpoints and certificate names",
         );
         v.check(
             (100..=60_000).contains(&self.timeout_ms),
             "timeout_ms",
             "must be in 100..=60000",
-        );
-        v.check(
-            (1_000..=60_000).contains(&self.lease_ttl_ms),
-            "lease_ttl_ms",
-            "must be in 1000..=60000",
         );
         v.check(
             self.node_name.starts_with("api.") && self.node_name.ends_with(".songbird.internal"),

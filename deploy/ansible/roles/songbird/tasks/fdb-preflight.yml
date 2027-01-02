@@ -1,0 +1,27 @@
+---
+- name: Require a prepared v2 fleet and a direct router
+  ansible.builtin.assert:
+    that:
+      - songbird_fdb_ready | default(false) | bool
+      - songbird_router == 'direct'
+      - songbird_fdb_dir.startswith('/')
+    fail_msg: "Provision the external FoundationDB cluster, release and clients before enabling delivery. See docs/RUNBOOKS/delivery.md."
+
+- name: Check external cluster files on edge hosts
+  ansible.builtin.stat:
+    path: "{{ songbird_fdb_dir }}/{{ item }}"
+    get_checksum: false
+    get_mime: false
+  loop: [fdb.cluster, ca.pem, client.pem, client.key]
+  register: fdb_inputs
+  when: "'edge' in group_names"
+
+- name: Refuse missing files or an exposed client key
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.item != 'client.key' or (item.stat.mode in ['0400', '0600'] and item.stat.uid == tls_owner_uid.delivery | int)
+  loop: "{{ fdb_inputs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: "'edge' in group_names"

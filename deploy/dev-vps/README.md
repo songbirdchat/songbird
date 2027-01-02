@@ -69,7 +69,7 @@ The certificates for `ws.`, `turn.` and `content.` come from Traefik and are exp
 `certs.py` daily (restarting the service whose certificate changed). No HTTP router may match
 `ws.` or `content.`: Traefik would answer them instead of passing them through.
 
-Inside: SurrealDB, Iggy (the mailbox), valkey-hot, valkey-jobs, RustFS (attachments and the
+Inside: SurrealDB (registry and development mailbox), valkey-hot, valkey-jobs, RustFS (attachments and the
 backup vaults' bucket), LiveKit, and the services api, delivery, calls, worker, push and billing.
 api, delivery and worker speak mTLS to each other with leaves from the stack's own CA
 (`/opt/songbird/ca`); the leaves last 90 days and every deploy re-issues them. The moderation and

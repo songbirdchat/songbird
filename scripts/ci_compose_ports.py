@@ -4,7 +4,7 @@ import socket
 from pathlib import Path
 
 SERVICES = (
-    "SURREALDB", "IGGY", "VALKEY_HOT", "VALKEY_JOBS", "RUSTFS",
+    "SURREALDB", "VALKEY_HOT", "VALKEY_JOBS", "RUSTFS",
     "WEBDAV", "LIVEKIT", "LIVEKIT_TCP", "LIVEKIT_UDP",
 )
 
